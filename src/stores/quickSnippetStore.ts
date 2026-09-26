@@ -245,11 +245,11 @@ export const useQuickSnippetStore = create<QuickSnippetState>((set, get) => ({
     }
 
     try {
+      // 终端原生执行需要发送回车控制符 \r (0x0D, Carriage Return / Enter 键)。
+      // 若发送 \n (0x0A, Line Feed)，在交互式 CLI (如 agy、claude、python 等) 或启用了多行缓冲区的 shell 中会被识别为多行换行而非执行。
       const textToSend = autoExecute
-        ? command.endsWith("\n") || command.endsWith("\r")
-          ? command
-          : command + "\n"
-        : command;
+        ? command.replace(/\r\n|\n/g, "\r").replace(/\r*$/, "\r")
+        : command.replace(/[\r\n]+$/, "");
 
       const bytes = Array.from(new TextEncoder().encode(textToSend));
       await safeInvoke("terminal_write", {

@@ -83,20 +83,23 @@
 | **TASK-072** | 集成 Mermaid 实现 Markdown 阅读器图表动态渲染 (Integrate Mermaid for Markdown Viewer Diagram Rendering) | TASK-067, TASK-071 | **DONE** | `docs/AI/tasks/TASK-072.md` |
 | **TASK-073** | Source Control 远程状态感知与待推送/待拉取提交可视化管理 (Source Control Remote Sync Status & Ahead/Behind Commits Visualization) | TASK-045, TASK-060, TASK-064 | **DONE** | `docs/AI/tasks/TASK-073.md` |
 | **TASK-074** | 修复 Android 平台 arboard 依赖条件编译并触发 GitHub Actions 全平台构建发布 (Fix arboard Android Dependency Conditional Compilation & Trigger GitHub Actions Build) | TASK-050, TASK-065, TASK-066 | **DONE** | `docs/AI/tasks/TASK-074.md` |
+| **TASK-075** | TMUX 默认会话名智能生成与终端快捷命令回车执行修复 (Smart TMUX Default Session Name & Terminal Quick Snippet Execution Fix) | TASK-025, TASK-033, TASK-044 | **DONE** | `docs/AI/tasks/TASK-075.md` |
 
 ---
 
 ## 2. 任务状态统计
 
-- **已完成 (DONE)**: 75
+- **已完成 (DONE)**: 76
 - **进行中 (IN_PROGRESS)**: 0
 - **待处理 (TODO)**: 0
 - **阻塞中 (BLOCKED)**: 0
-- **总任务数**: 75
+- **总任务数**: 76
 
 ---
 
 ## 3. 项目执行总结
+
+- **TASK-075** 圆满完成：TMUX 默认会话名智能生成与终端快捷命令回车执行修复 (Smart TMUX Default Session Name & Terminal Quick Snippet Execution Fix)。1) **TMUX 会话名智能生成与预填**：在 `TmuxManagerModal.tsx` 实现 `getDefaultTmuxSessionName`，基于当前活动终端或工作区路径提取末级目录名（如 `Remora`）并追加安全下划线及 3 位随机字符（如 `Remora_a3f`），弹窗打开时自动填入输入框，内置微型刷新按钮支持随时重新滚动随机后缀，留空创建自动兜底；2) **终端快捷命令回车执行修复**：根除交互式 CLI（如 `agy`、`claude`）及多行 shell 收到 `\n`（Line Feed）仅换行而不执行的缺陷；在 `quickSnippetStore.ts` 的 `sendToTerminal` 中，将自动执行命令中的全部换行归一化为终端真实回车控制符 `\r`（Carriage Return / 0x0D），确保即刻触发 `accept-line` 执行；在非自动执行时剥除尾部换行防止误触；同步优化 `FileTreeNode.tsx` 与 `ProjectExplorer.tsx` 的终端 `cd` 指令；3) 前端 `tsc` 与 Vite 生产构建 0 报错通过。
 
 - **TASK-074** 圆满完成：修复 Android 平台 arboard 依赖条件编译并触发 GitHub Actions 全平台构建发布 (Fix arboard Android Dependency Conditional Compilation & Trigger GitHub Actions Build)。彻底根治 CI 流水线 `build-android` 因缺少 Android 原生剪贴板支持中断的编译缺陷：1) **Cargo 条件编译依赖解耦**：将 `src-tauri/Cargo.toml` 中的 `arboard = "3"` 迁移至 `[target.'cfg(not(target_os = "android"))'.dependencies]` 条件依赖块，确保 Android 交叉编译不再尝试引入桌面平台的 arboard；2) **Rust 端多平台守卫与空实现桩**：为 `src-tauri/src/lib.rs` 中使用 `arboard::Clipboard` 的 `read_clipboard_image_native` 增加 `#[cfg(not(target_os = "android"))]` 平台守卫，并在 Android 端（`#[cfg(target_os = "android")]`）提供返回 `Ok(None)` 的安全桩函数，前端移动端自适应回退；3) **全量静态与动态验证**：42 项 Rust 单元测试与 1 项 E2E 测试全绿灯通过，前端 `tsc` 与 Vite 生产构建无报错通过；4) **GitHub Actions 全平台云端流水线触发**：代码已推送至 GitHub `main` 分支并调用 `gh workflow run release.yml -f target=all` 启动全平台（Linux DEB、Windows NSIS/MSI、Android APK）流水线构建。
 

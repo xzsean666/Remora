@@ -5,45 +5,48 @@
 ---
 
 ## 1. 当前目标与任务
-- **当前 Goal**: 跨平台自动化全量构建发布与 Android 条件编译适配 (Cross-Platform Automated Release Pipeline & Android Compatibility)
+- **当前 Goal**: 终端与 TMUX 核心体验体验优化 (Terminal & TMUX Interaction & Execution Optimization)
 - **当前 Task**: 
-  - TASK-074: 修复 Android 平台 arboard 依赖条件编译并触发 GitHub Actions 全平台构建发布 (Fix arboard Android Dependency Conditional Compilation & Trigger GitHub Actions Build) [DONE]
-- **当前状态**: DONE (全部验收标准满足：1. Cargo.toml 中将 arboard 迁移至 target.'cfg(not(target_os = "android"))'.dependencies，解除 Android 目标平台对其无支持的依赖冲突；2. src-tauri/src/lib.rs 中为 read_clipboard_image_native 补充 Android 空桩与非 Android 条件编译；3. cargo check 与 42 项 Rust 单测 + 1 项 E2E 测试 100% 绿灯通过；4. 前端 tsc 与 Vite 生产构建成功；5. 代码推送到 main 并通过 gh workflow run 成功触发 Release Remora 全平台自动化构建流水线)
+  - TASK-075: TMUX 默认会话名智能生成与终端快捷命令回车执行修复 (Smart TMUX Default Session Name & Terminal Quick Snippet Execution Fix) [DONE]
+- **当前状态**: DONE (全部验收标准满足：1. 点击 TMUX 管理器时，新建会话输入框自动预填“当前/最近目录名+3位随机字符”，例如 Remora_xxx，并内置一键重随按钮；2. 修复快捷输入 auto_execute 模式下因发送 \n 导致交互式 CLI 及多行终端仅换行不执行的问题，全面升级为 \r 原生回车执行；3. pnpm run build 生产构建与类型检查 100% 成功)
 
 ---
 
 ## 2. 本次会话完成内容
 
-1. **Rust 依赖平台条件隔离 (`src-tauri/Cargo.toml`)**:
-   - 将 `arboard = "3"` 从全平台 dependencies 迁移至 `[target.'cfg(not(target_os = "android"))'.dependencies]` 条件块，杜绝 Android 架构编译 arboard 报错。
+1. **TMUX 智能默认会话名 (`src/components/Terminal/TmuxManagerModal.tsx`)**:
+   - 实现 `getDefaultTmuxSessionName`：基于当前活动终端或工作区路径提取末级目录名（如 `Remora`），安全转义并追加 `_` 与 3 位随机字符（如 `Remora_xxx`）；
+   - 在弹窗打开时自动填入 `newSessionName`；
+   - 在输入框右侧嵌入极简 `RefreshCw` 按钮，允许用户随时重新滚动随机名；
+   - 创建会话留空时自动回退兜底，且创建成功后自动刷新为新随机名。
 
-2. **命令桩与平台守卫 (`src-tauri/src/lib.rs`)**:
-   - 为 `read_clipboard_image_native` 增加 `#[cfg(not(target_os = "android"))]` 平台守卫；
-   - 增加 `#[cfg(target_os = "android")]` 返回 `Ok(None)` 的安全桩函数，保证 Tauri 命令注册在全平台一致且优雅降级。
+2. **终端快捷命令回车执行修复 (`src/stores/quickSnippetStore.ts`)**:
+   - 彻底定位交互式 CLI（`agy`、`claude`、`python` 等）和 `zsh`、多行 shell 在接收 `\n` 时仅插入换行而不提交命令的底层根因；
+   - 在 `sendToTerminal` 中，当 `autoExecute` 为 `true` 时，将全部换行归一化为终端真实的键盘回车控制符 `\r`（0x0D, Carriage Return），保证即刻提交执行；
+   - 当 `autoExecute` 为 `false` 时，剥除尾部换行防止误触；
+   - 同步将项目文件树中的终端 `cd` 指令以及 TMUX 安装指令尾部换行升级为 `\r`。
 
-3. **测试验证与云端构建触发**:
-   - 本地 `cargo test` 42 个单元测试全部通过；
-   - 本地 `pnpm run build` 成功完成打包；
-   - 提交并推送至 `main` 分支，使用 GitHub CLI 触发全平台发布工作流。
+3. **测试与打包验证**:
+   - 本地 `pnpm run build`：`tsc` 与 Vite 生产打包零警告零报错通过；
+   - 实机 Python PTY 及 `agy` 交互测试验证 `\r` 完美触发 `/new` 命令执行。
 
 ---
 
 ## 3. 修改与创建的文件
 - **新建文件**:
-  - `docs/AI/tasks/TASK-074.md`
+  - `docs/AI/tasks/TASK-075.md`
 - **修改文件**:
-  - `src-tauri/Cargo.toml`
-  - `src-tauri/src/lib.rs`
+  - `src/components/Terminal/TmuxManagerModal.tsx`
+  - `src/stores/quickSnippetStore.ts`
+  - `src/components/Sidebar/ProjectExplorer/FileTreeNode.tsx`
+  - `src/components/Sidebar/ProjectExplorer/ProjectExplorer.tsx`
   - `docs/AI/TASK_INDEX.md`
   - `docs/AI/SESSION_STATE.md`
 
 ---
 
 ## 4. 已运行的验证命令及结果
-- **Rust 编译与测试**:
-  - `cargo check`: 0 警告 0 报错通过；
-  - `cargo test`: 42 项 Rust 单元测试与 1 项 E2E 测试全量 100% 绿灯通过。
 - **前端静态检查与打包**:
   - `pnpm run build`: `tsc` 与 Vite 生产构建打包成功。
-- **GitHub Actions 流水线触发**:
-  - `gh workflow run release.yml -f target=all` 执行成功。
+- **PTY 终端控制符行为验证**:
+  - Python PTY 对比验证 `\n`（仅触发行刷新）与 `\r`（触发真实命令执行并清屏生效）。

@@ -404,7 +404,7 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
               useLayoutStore.getState().setMobileTab("terminal");
             }
             if (activeSessionId) {
-              sendDataToActiveTerminal(`cd "${targetDir}"\n`);
+              sendDataToActiveTerminal(`cd "${targetDir}"\r`);
             } else if (currentServerId) {
               const usedSlots = new Set(sessions.map((s) => s.slotNumber).filter(Boolean));
               let slotNumber = 1;

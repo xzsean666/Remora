@@ -1444,7 +1444,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
               useLayoutStore.getState().setMobileTab("terminal");
             }
             if (activeSessionId) {
-              sendDataToActiveTerminal(`cd "${rootPath}"\n`);
+              sendDataToActiveTerminal(`cd "${rootPath}"\r`);
             } else if (currentServerId || activeServerId) {
               const targetSrv = currentServerId || activeServerId!;
               const usedSlots = new Set(sessions.map((s) => s.slotNumber).filter(Boolean));

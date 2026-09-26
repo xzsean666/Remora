@@ -29,6 +29,21 @@ interface TmuxManagerModalProps {
   onClose: () => void;
 }
 
+function getDefaultTmuxSessionName(dirPath: string): string {
+  const clean = (dirPath || "").trim().replace(/[/\\]+$/, "");
+  let folder = "";
+  if (clean && clean !== "~") {
+    const parts = clean.split(/[/\\]/);
+    folder = parts[parts.length - 1] || "";
+  }
+  if (!folder || folder === "." || folder === "..") {
+    folder = "Remora";
+  }
+  const sanitized = folder.replace(/[^\w-]/g, "_");
+  const randomSuffix = Math.random().toString(36).substring(2, 5);
+  return `${sanitized}_${randomSuffix}`;
+}
+
 export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
   isOpen,
   onClose,
@@ -57,6 +72,7 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
   const [customDir, setCustomDir] = useState(detectedCwd);
   const [isCreating, setIsCreating] = useState(false);
   const [deletingName, setDeletingName] = useState<string | null>(null);
+  const wasOpenRef = React.useRef(false);
 
   const fetchSessions = useCallback(async () => {
     if (!effectiveServerId) {
@@ -82,9 +98,13 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
+      if (!wasOpenRef.current) {
+        setCustomDir(detectedCwd);
+        setNewSessionName(getDefaultTmuxSessionName(detectedCwd));
+      }
       fetchSessions();
-      setCustomDir(detectedCwd);
     }
+    wasOpenRef.current = isOpen;
   }, [isOpen, fetchSessions, detectedCwd]);
 
   if (!isOpen) return null;
@@ -113,8 +133,7 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
     if (!effectiveServerId) return;
     const raw = newSessionName.trim();
     const finalName =
-      raw ||
-      `remora_${Date.now().toString(36).slice(-4)}`;
+      raw || getDefaultTmuxSessionName(customDir || detectedCwd);
 
     const targetDir = customDir.trim() || undefined;
 
@@ -122,7 +141,7 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
     setError(null);
     try {
       await createTmuxSession(effectiveServerId, finalName, targetDir);
-      setNewSessionName("");
+      setNewSessionName(getDefaultTmuxSessionName(targetDir || detectedCwd));
       if (openImmediately) {
         handleEnterSession(finalName, targetDir);
       } else {
@@ -157,7 +176,7 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
   };
 
   const handleInstallTmux = () => {
-    const installCmd = `if command -v apt-get >/dev/null 2>&1; then (which sudo >/dev/null 2>&1 && sudo apt-get update -qq && sudo apt-get install -y tmux) || (apt-get update -qq && apt-get install -y tmux); elif command -v yum >/dev/null 2>&1; then (which sudo >/dev/null 2>&1 && sudo yum install -y tmux) || yum install -y tmux; elif command -v dnf >/dev/null 2>&1; then (which sudo >/dev/null 2>&1 && sudo dnf install -y tmux) || dnf install -y tmux; elif command -v apk >/dev/null 2>&1; then (which sudo >/dev/null 2>&1 && sudo apk add tmux) || apk add tmux; elif command -v pacman >/dev/null 2>&1; then (which sudo >/dev/null 2>&1 && sudo pacman -Sy --noconfirm tmux) || pacman -Sy --noconfirm tmux; fi\n`;
+    const installCmd = `if command -v apt-get >/dev/null 2>&1; then (which sudo >/dev/null 2>&1 && sudo apt-get update -qq && sudo apt-get install -y tmux) || (apt-get update -qq && apt-get install -y tmux); elif command -v yum >/dev/null 2>&1; then (which sudo >/dev/null 2>&1 && sudo yum install -y tmux) || yum install -y tmux; elif command -v dnf >/dev/null 2>&1; then (which sudo >/dev/null 2>&1 && sudo dnf install -y tmux) || dnf install -y tmux; elif command -v apk >/dev/null 2>&1; then (which sudo >/dev/null 2>&1 && sudo apk add tmux) || apk add tmux; elif command -v pacman >/dev/null 2>&1; then (which sudo >/dev/null 2>&1 && sudo pacman -Sy --noconfirm tmux) || pacman -Sy --noconfirm tmux; fi\r`;
     sendDataToActiveTerminal(installCmd);
     onClose();
   };
@@ -258,14 +277,24 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
               <span>新建独立 TMUX 会话</span>
             </div>
             <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={newSessionName}
-                onChange={(e) => setNewSessionName(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && handleCreateSession(true)}
-                placeholder="会话名 (留空自动生成，如 dev, worker, test)"
-                className="flex-1 px-3 py-1.5 bg-[#1e1e1e] border border-[#3e3e3e] focus:border-amber-500 rounded text-xs text-white placeholder-gray-500 outline-none"
-              />
+              <div className="relative flex-1 flex items-center">
+                <input
+                  type="text"
+                  value={newSessionName}
+                  onChange={(e) => setNewSessionName(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && handleCreateSession(true)}
+                  placeholder={`会话名 (如 ${getDefaultTmuxSessionName(customDir || detectedCwd)})`}
+                  className="w-full px-3 py-1.5 pr-8 bg-[#1e1e1e] border border-[#3e3e3e] focus:border-amber-500 rounded text-xs text-white placeholder-gray-500 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setNewSessionName(getDefaultTmuxSessionName(customDir || detectedCwd))}
+                  title="重新随机生成名称 (Re-roll random name)"
+                  className="absolute right-1.5 p-1 rounded hover:bg-[#333333] text-gray-400 hover:text-amber-400 transition-colors cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => handleCreateSession(true)}
