@@ -87,4 +87,12 @@ impl TerminalManager {
             }
         }
     }
+
+    pub async fn close_all(&self) {
+        let mut sessions = self.sessions.write().await;
+        let all_sessions: Vec<Arc<TerminalSession>> = sessions.drain().map(|(_, s)| s).collect();
+        for session in all_sessions {
+            let _ = session.close().await;
+        }
+    }
 }

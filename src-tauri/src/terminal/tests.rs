@@ -22,6 +22,9 @@ mod tests {
 
         // close_all_for_server on empty manager should not panic
         terminal.close_all_for_server("srv-1").await;
+
+        // close_all on empty manager should not panic
+        terminal.close_all().await;
     }
 
     #[test]

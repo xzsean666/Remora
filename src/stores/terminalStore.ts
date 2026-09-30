@@ -40,6 +40,7 @@ interface TerminalState {
   }) => string;
   closeTmuxTerminals: (serverId: string, sessionName: string) => void;
   clearAllSessions: () => void;
+  resetForProject: (serverId: string, projectPath: string, serverName?: string, remoteProxy?: string) => Promise<void>;
   sendDataToActiveTerminal: (data: string | number[]) => Promise<void>;
   initTerminalListener: () => Promise<() => void>;
 }
@@ -325,7 +326,43 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   },
 
   clearAllSessions: () => {
+    const { sessions } = get();
+    for (const session of sessions) {
+      if (session.backendSessionId) {
+        safeInvoke("terminal_close", { sessionId: session.backendSessionId }).catch(() => {});
+      }
+    }
+    safeInvoke("terminal_close_all").catch(() => {});
     set({ sessions: [], activeSessionId: null });
+  },
+
+  resetForProject: async (serverId: string, projectPath: string, serverName?: string, remoteProxy?: string) => {
+    const { sessions } = get();
+    for (const session of sessions) {
+      if (session.backendSessionId) {
+        safeInvoke("terminal_close", { sessionId: session.backendSessionId }).catch(() => {});
+      }
+    }
+    safeInvoke("terminal_close_all").catch(() => {});
+
+    const srvLabel = serverName ? `[${serverName}] ` : "";
+    const newId = `term-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const newSession: TerminalSession = {
+      id: newId,
+      title: `${srvLabel}1: bash`,
+      serverId,
+      serverName,
+      initialDir: projectPath,
+      currentDir: projectPath,
+      remoteProxy,
+      status: "connecting",
+      slotNumber: 1,
+    };
+
+    set({
+      sessions: [newSession],
+      activeSessionId: newId,
+    });
   },
 
   sendDataToActiveTerminal: async (data: string | number[]) => {

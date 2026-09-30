@@ -63,17 +63,28 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
     };
   }, [onClose]);
 
-  // Adjust coordinates if menu overflows window
-  const menuWidth = 192;
-  const menuHeight = 260;
-  const adjustedX = Math.max(8, Math.min(x, window.innerWidth - menuWidth - 8));
-  const adjustedY = Math.max(8, Math.min(y, window.innerHeight - menuHeight - 8));
+  // Dynamic measurement to adjust coordinates if menu overflows window
+  const [coords, setCoords] = React.useState({
+    x: Math.max(8, Math.min(x, typeof window !== "undefined" ? window.innerWidth - 200 : x)),
+    y: Math.max(8, Math.min(y, typeof window !== "undefined" ? window.innerHeight - 380 : y)),
+  });
+
+  React.useLayoutEffect(() => {
+    if (menuRef.current) {
+      const rect = menuRef.current.getBoundingClientRect();
+      const menuWidth = rect.width || 192;
+      const menuHeight = rect.height || 360;
+      const nextX = Math.max(8, Math.min(x, window.innerWidth - menuWidth - 8));
+      const nextY = Math.max(8, Math.min(y, window.innerHeight - menuHeight - 8));
+      setCoords({ x: nextX, y: nextY });
+    }
+  }, [x, y]);
 
   return (
     <div
       ref={menuRef}
-      style={{ left: `${adjustedX}px`, top: `${adjustedY}px` }}
-      className="fixed z-50 w-48 bg-vscode-sidebar border border-vscode-border rounded-md shadow-2xl py-1 text-xs text-vscode-text select-none backdrop-blur-md"
+      style={{ left: `${coords.x}px`, top: `${coords.y}px` }}
+      className="fixed z-50 w-48 max-h-[calc(100vh-16px)] overflow-y-auto bg-vscode-sidebar border border-vscode-border rounded-md shadow-2xl py-1 text-xs text-vscode-text select-none backdrop-blur-md scrollbar-thin"
     >
       {isDir && onNewFile && (
         <button

@@ -84,20 +84,23 @@
 | **TASK-073** | Source Control 远程状态感知与待推送/待拉取提交可视化管理 (Source Control Remote Sync Status & Ahead/Behind Commits Visualization) | TASK-045, TASK-060, TASK-064 | **DONE** | `docs/AI/tasks/TASK-073.md` |
 | **TASK-074** | 修复 Android 平台 arboard 依赖条件编译并触发 GitHub Actions 全平台构建发布 (Fix arboard Android Dependency Conditional Compilation & Trigger GitHub Actions Build) | TASK-050, TASK-065, TASK-066 | **DONE** | `docs/AI/tasks/TASK-074.md` |
 | **TASK-075** | TMUX 默认会话名智能生成与终端快捷命令回车执行修复 (Smart TMUX Default Session Name & Terminal Quick Snippet Execution Fix) | TASK-025, TASK-033, TASK-044 | **DONE** | `docs/AI/tasks/TASK-075.md` |
+| **TASK-076** | 修复文件浏览下载菜单溢出、传输断开终端缺陷与新项目打开终端及工作区布局优化 (Fix File Explorer Download Menu Overflow, Terminal Disconnect on Transfer, & Project Open Terminal/Layout Experience) | TASK-004, TASK-005, TASK-006, TASK-007, TASK-009, TASK-010, TASK-075 | **DONE** | `docs/AI/tasks/TASK-076.md` |
 
 ---
 
 ## 2. 任务状态统计
 
-- **已完成 (DONE)**: 76
+- **已完成 (DONE)**: 77
 - **进行中 (IN_PROGRESS)**: 0
 - **待处理 (TODO)**: 0
 - **阻塞中 (BLOCKED)**: 0
-- **总任务数**: 76
+- **总任务数**: 77
 
 ---
 
 ## 3. 项目执行总结
+
+- **TASK-076** 圆满完成：修复文件浏览下载菜单溢出、传输断开终端缺陷与新项目打开终端及工作区布局优化 (Fix File Explorer Download Menu Overflow, Terminal Disconnect on Transfer, & Project Open Terminal/Layout Experience)。1) **右键菜单视口自适应防溢出**：在 `ContextMenu.tsx` 中使用 `useLayoutEffect` 获取菜单实际 `getBoundingClientRect()` 尺寸，动态纠偏 `adjustedX` 与 `adjustedY`，并增加 `max-h-[calc(100vh-16px)] overflow-y-auto` 视口滚动兜底，确保在屏幕底部右键时“打包下载 / 下载...”和“删除”等项始终完整呈现并可点击；2) **根治文件传输导致终端断连缺陷**：放宽 `open_channel` 通道协商超时至 15s，且超时不再暴力置空 SSH 句柄（仅在底连接确实 closed 时才断开）；在 `TransferManager` 中为文件传输创建专属独立的 SFTP 子系统通道，彻底解耦 UI 文件浏览；将分块对齐为 32KB 并在传输循环中注入 `tokio::task::yield_now().await` 保证 PTY 调度流畅；将 `lib.rs` 中所有 SFTP 失败重试改为仅在底层连接断开时才重连 SSH 服务器，保全所有终端稳定长连；3) **新项目终端残留彻底清理与专属终端启动**：在后端实现并注册 `terminal_close_all` Tauri 命令；在 `terminalStore.ts` 增加 `resetForProject` 清理后端全部旧终端 PTY 进程，并为当前项目启动唯一定制终端；4) **文件浏览+终端默认沉浸布局与按需读文件**：`setRoot` 打开新项目时，自动收起编辑器（`isEditorOpen = false`）、清空旧 Tab、展开左侧文件树与满屏终端；用户在文件树点击具体文件时，`editorStore.openFile` 自动唤醒编辑器并展示文件内容；5) 42 项 Rust 单元测试与 1 项 E2E 测试全绿灯通过，前端 Vite 生产构建 0 报错通过。
 
 - **TASK-075** 圆满完成：TMUX 默认会话名智能生成与终端快捷命令回车执行修复 (Smart TMUX Default Session Name & Terminal Quick Snippet Execution Fix)。1) **TMUX 会话名智能生成与预填**：在 `TmuxManagerModal.tsx` 实现 `getDefaultTmuxSessionName`，基于当前活动终端或工作区路径提取末级目录名（如 `Remora`）并追加安全下划线及 3 位随机字符（如 `Remora_a3f`），弹窗打开时自动填入输入框，内置微型刷新按钮支持随时重新滚动随机后缀，留空创建自动兜底；2) **终端快捷命令回车执行修复**：根除交互式 CLI（如 `agy`、`claude`）及多行 shell 收到 `\n`（Line Feed）仅换行而不执行的缺陷；在 `quickSnippetStore.ts` 的 `sendToTerminal` 中，将自动执行命令中的全部换行归一化为终端真实回车控制符 `\r`（Carriage Return / 0x0D），确保即刻触发 `accept-line` 执行；在非自动执行时剥除尾部换行防止误触；同步优化 `FileTreeNode.tsx` 与 `ProjectExplorer.tsx` 的终端 `cd` 指令；3) 前端 `tsc` 与 Vite 生产构建 0 报错通过。
 

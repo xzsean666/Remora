@@ -1,6 +1,9 @@
 import { create } from "zustand";
 import { safeInvoke as invoke, formatErrorMessage, setAppWindowTitle } from "../utils/tauriBridge";
 import { useConnectionStore } from "./connectionStore";
+import { useTerminalStore } from "./terminalStore";
+import { useEditorStore } from "./editorStore";
+import { useLayoutStore } from "./layoutStore";
 
 export interface FileEntry {
   name: string;
@@ -143,6 +146,22 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
     }));
 
     setAppWindowTitle(`${projectName} - Remora`);
+
+    // Reset layout & editor tabs for the new project:
+    // Only open file explorer and terminal by default; close old file tabs and hide editor until a file is clicked.
+    useEditorStore.getState().closeAllTabs();
+    const layout = useLayoutStore.getState();
+    layout.setEditorOpen(false);
+    layout.setTerminalOpen(true);
+    layout.setSidebarOpen(true);
+    layout.setActiveSidebarTab("explorer");
+    if (layout.isMobile) {
+      layout.setMobileTab("terminal");
+    }
+
+    // Reset terminals: terminate all previous terminals (prevent orphaned sessions) and open 1 default terminal for this project
+    const remoteProxy = useConnectionStore.getState().connectedServerProxy || undefined;
+    await useTerminalStore.getState().resetForProject(serverId, cleanPath, serverName, remoteProxy);
 
     try {
       localStorage.setItem("remora_last_workspace_server", serverId);

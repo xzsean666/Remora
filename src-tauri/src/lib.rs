@@ -303,7 +303,9 @@ async fn sftp_read_dir(
                 e
             );
             state.sftp.close_session(&server_id).await;
-            do_connect_server(&server_id, &state, Some(&app)).await?;
+            if state.connection.get_state(&server_id).await != ConnectionState::Connected {
+                let _ = do_connect_server(&server_id, &state, Some(&app)).await;
+            }
             state.sftp.read_dir(&server_id, &path).await
         }
     }
@@ -328,7 +330,9 @@ async fn sftp_read_file(
                 e
             );
             state.sftp.close_session(&server_id).await;
-            do_connect_server(&server_id, &state, Some(&app)).await?;
+            if state.connection.get_state(&server_id).await != ConnectionState::Connected {
+                let _ = do_connect_server(&server_id, &state, Some(&app)).await;
+            }
             state.sftp.read_file(&server_id, &path).await
         }
     }
@@ -353,7 +357,9 @@ async fn sftp_read_binary_file(
                 e
             );
             state.sftp.close_session(&server_id).await;
-            do_connect_server(&server_id, &state, Some(&app)).await?;
+            if state.connection.get_state(&server_id).await != ConnectionState::Connected {
+                let _ = do_connect_server(&server_id, &state, Some(&app)).await;
+            }
             state.sftp.read_binary_file(&server_id, &path).await
         }
     }
@@ -389,7 +395,9 @@ async fn sftp_write_file(
                 e
             );
             state.sftp.close_session(&server_id).await;
-            do_connect_server(&server_id, &state, Some(&app)).await?;
+            if state.connection.get_state(&server_id).await != ConnectionState::Connected {
+                let _ = do_connect_server(&server_id, &state, Some(&app)).await;
+            }
             state
                 .sftp
                 .write_file(&server_id, &path, &content, expected_mtime)
@@ -422,7 +430,9 @@ async fn sftp_write_binary_file(
                 e
             );
             state.sftp.close_session(&server_id).await;
-            do_connect_server(&server_id, &state, Some(&app)).await?;
+            if state.connection.get_state(&server_id).await != ConnectionState::Connected {
+                let _ = do_connect_server(&server_id, &state, Some(&app)).await;
+            }
             state
                 .sftp
                 .write_binary_file(&server_id, &path, &data_base64)
@@ -502,7 +512,9 @@ async fn sftp_create_file(
                 e
             );
             state.sftp.close_session(&server_id).await;
-            do_connect_server(&server_id, &state, Some(&app)).await?;
+            if state.connection.get_state(&server_id).await != ConnectionState::Connected {
+                let _ = do_connect_server(&server_id, &state, Some(&app)).await;
+            }
             state.sftp.create_file(&server_id, &path).await
         }
     }
@@ -526,7 +538,9 @@ async fn sftp_create_dir(
                 e
             );
             state.sftp.close_session(&server_id).await;
-            do_connect_server(&server_id, &state, Some(&app)).await?;
+            if state.connection.get_state(&server_id).await != ConnectionState::Connected {
+                let _ = do_connect_server(&server_id, &state, Some(&app)).await;
+            }
             state.sftp.create_dir(&server_id, &path).await
         }
     }
@@ -550,7 +564,9 @@ async fn sftp_rename(
                 e
             );
             state.sftp.close_session(&server_id).await;
-            do_connect_server(&server_id, &state, Some(&app)).await?;
+            if state.connection.get_state(&server_id).await != ConnectionState::Connected {
+                let _ = do_connect_server(&server_id, &state, Some(&app)).await;
+            }
             state.sftp.rename(&server_id, &old_path, &new_path).await
         }
     }
@@ -574,7 +590,9 @@ async fn sftp_remove(
                 e
             );
             state.sftp.close_session(&server_id).await;
-            do_connect_server(&server_id, &state, Some(&app)).await?;
+            if state.connection.get_state(&server_id).await != ConnectionState::Connected {
+                let _ = do_connect_server(&server_id, &state, Some(&app)).await;
+            }
             state.sftp.remove(&server_id, &path, is_dir).await
         }
     }
@@ -597,7 +615,9 @@ async fn sftp_trash(
                 e
             );
             state.sftp.close_session(&server_id).await;
-            do_connect_server(&server_id, &state, Some(&app)).await?;
+            if state.connection.get_state(&server_id).await != ConnectionState::Connected {
+                let _ = do_connect_server(&server_id, &state, Some(&app)).await;
+            }
             state.sftp.trash(&server_id, &path).await
         }
     }
@@ -622,7 +642,9 @@ async fn sftp_stat(
                 e
             );
             state.sftp.close_session(&server_id).await;
-            do_connect_server(&server_id, &state, Some(&app)).await?;
+            if state.connection.get_state(&server_id).await != ConnectionState::Connected {
+                let _ = do_connect_server(&server_id, &state, Some(&app)).await;
+            }
             state.sftp.stat(&server_id, &path).await
         }
     }
@@ -704,6 +726,23 @@ async fn terminal_close(
     state: State<'_, Arc<AppState>>,
 ) -> Result<()> {
     state.terminal.close(&session_id).await
+}
+
+#[tauri::command]
+async fn terminal_close_all(
+    state: State<'_, Arc<AppState>>,
+) -> Result<()> {
+    state.terminal.close_all().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn terminal_close_all_for_server(
+    server_id: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<()> {
+    state.terminal.close_all_for_server(&server_id).await;
+    Ok(())
 }
 
 // --- Transfer Commands ---
@@ -1878,6 +1917,8 @@ pub fn run() {
             terminal_write,
             terminal_resize,
             terminal_close,
+            terminal_close_all,
+            terminal_close_all_for_server,
             transfer_upload,
             transfer_download,
             transfer_download_folder,

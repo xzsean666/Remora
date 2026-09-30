@@ -341,7 +341,7 @@ impl ConnectionManager {
             self.set_state(server_id, ConnectionState::Disconnected).await;
             return Err(AppError::Connection(format!("SSH connection for {} has terminated", server_id)));
         }
-        match tokio::time::timeout(Duration::from_secs(3), handle.channel_open_session()).await {
+        match tokio::time::timeout(Duration::from_secs(15), handle.channel_open_session()).await {
             Ok(Ok(ch)) => Ok(ch),
             Ok(Err(e)) => {
                 if handle.is_closed() {
@@ -351,9 +351,11 @@ impl ConnectionManager {
                 Err(AppError::Connection(format!("Failed to open SSH channel: {}", e)))
             }
             Err(_) => {
-                *guard = None;
-                self.set_state(server_id, ConnectionState::Disconnected).await;
-                Err(AppError::Connection("SSH channel open timed out after 3s. Remote host or connection may be stalled.".to_string()))
+                if handle.is_closed() {
+                    *guard = None;
+                    self.set_state(server_id, ConnectionState::Disconnected).await;
+                }
+                Err(AppError::Connection("SSH channel open timed out after 15s. Remote host or connection may be temporarily busy.".to_string()))
             }
         }
     }
