@@ -206,6 +206,7 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
       return;
     }
 
+    useConnectionStore.getState().setActiveServerId(serverId);
     const { serverRoots } = get();
     const existingRoot = serverRoots[serverId];
 

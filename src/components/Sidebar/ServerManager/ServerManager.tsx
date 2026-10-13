@@ -255,6 +255,7 @@ export const ServerManager: React.FC = () => {
   };
 
   const handleActivate = (srv: ServerConfig) => {
+    setActiveServerId(srv.id);
     switchServer(srv.id);
   };
 
@@ -453,7 +454,10 @@ export const ServerManager: React.FC = () => {
                         <span>Projects / 最近项目 ({srvProjects.length})</span>
                       </span>
                       <button
-                        onClick={() => setOpenFolderServerId(srv.id)}
+                        onClick={() => {
+                          setActiveServerId(srv.id);
+                          setOpenFolderServerId(srv.id);
+                        }}
                         className="text-[10px] text-vscode-activityBarActive hover:underline flex items-center gap-1 font-medium cursor-pointer"
                         title={`Open a directory on ${srv.name}`}
                       >

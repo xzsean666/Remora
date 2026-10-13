@@ -85,20 +85,23 @@
 | **TASK-074** | 修复 Android 平台 arboard 依赖条件编译并触发 GitHub Actions 全平台构建发布 (Fix arboard Android Dependency Conditional Compilation & Trigger GitHub Actions Build) | TASK-050, TASK-065, TASK-066 | **DONE** | `docs/AI/tasks/TASK-074.md` |
 | **TASK-075** | TMUX 默认会话名智能生成与终端快捷命令回车执行修复 (Smart TMUX Default Session Name & Terminal Quick Snippet Execution Fix) | TASK-025, TASK-033, TASK-044 | **DONE** | `docs/AI/tasks/TASK-075.md` |
 | **TASK-076** | 修复文件浏览下载菜单溢出、传输断开终端缺陷与新项目打开终端及工作区布局优化 (Fix File Explorer Download Menu Overflow, Terminal Disconnect on Transfer, & Project Open Terminal/Layout Experience) | TASK-004, TASK-005, TASK-006, TASK-007, TASK-009, TASK-010, TASK-075 | **DONE** | `docs/AI/tasks/TASK-076.md` |
+| **TASK-077** | 移除未激活 SSH 服务器及项目展示、多连接下仅呈现激活服务器与专属项目 (Filter Out Inactive SSH Servers & Projects in Project Explorer and Open Folder Modal) | TASK-002, TASK-004, TASK-010, TASK-076 | **DONE** | `docs/AI/tasks/TASK-077.md` |
 
 ---
 
 ## 2. 任务状态统计
 
-- **已完成 (DONE)**: 77
+- **已完成 (DONE)**: 78
 - **进行中 (IN_PROGRESS)**: 0
 - **待处理 (TODO)**: 0
 - **阻塞中 (BLOCKED)**: 0
-- **总任务数**: 77
+- **总任务数**: 78
 
 ---
 
 ## 3. 项目执行总结
+
+- **TASK-077** 圆满完成：移除未激活 SSH 服务器及项目展示、多连接下仅呈现激活服务器与专属项目 (Filter Out Inactive SSH Servers & Projects in Project Explorer and Open Folder Modal)。彻底满足用户在多 SSH 服务器连接场景下“仅在 SSH SERVERS 激活，其他地方只看激活服务器与项目”的刚性诉求：1) **Project Explorer 状态与专属项目收敛**：在工作区未打开时，彻底移除原遍历渲染 `serversList` 所有服务器及项目的行为，仅呈现当前激活服务器卡片（连接状态、快捷目录、打开远程项目入口）及其专属最近项目历史；未激活任何服务器时呈现规范引导卡片并支持一键直达 `SSH SERVERS`；2) **OpenFolderModal 激活卡片与专属过滤**：移除顶部多服务器网格切换栏，改为单一呈现当前激活服务器的卡片与状态；Tab 2“最近项目看板”严格过滤仅展示属于该激活服务器的项目历史，无激活服务器时阻断浏览并引导激活；3) **激活状态全链路双向强化**：在 `ServerManager`（点击 Set Active 或 Open Project）以及 `fileTreeStore.switchServer` 中全面同步更新 `useConnectionStore.activeServerId`，确保激活上下文全局强一致；4) 前端 TypeScript 0 报错，`pnpm run build` 成功，Rust 后端全量测试 100% 通过。
 
 - **TASK-076** 圆满完成：修复文件浏览下载菜单溢出、传输断开终端缺陷与新项目打开终端及工作区布局优化 (Fix File Explorer Download Menu Overflow, Terminal Disconnect on Transfer, & Project Open Terminal/Layout Experience)。1) **右键菜单视口自适应防溢出**：在 `ContextMenu.tsx` 中使用 `useLayoutEffect` 获取菜单实际 `getBoundingClientRect()` 尺寸，动态纠偏 `adjustedX` 与 `adjustedY`，并增加 `max-h-[calc(100vh-16px)] overflow-y-auto` 视口滚动兜底，确保在屏幕底部右键时“打包下载 / 下载...”和“删除”等项始终完整呈现并可点击；2) **根治文件传输导致终端断连缺陷**：放宽 `open_channel` 通道协商超时至 15s，且超时不再暴力置空 SSH 句柄（仅在底连接确实 closed 时才断开）；在 `TransferManager` 中为文件传输创建专属独立的 SFTP 子系统通道，彻底解耦 UI 文件浏览；将分块对齐为 32KB 并在传输循环中注入 `tokio::task::yield_now().await` 保证 PTY 调度流畅；将 `lib.rs` 中所有 SFTP 失败重试改为仅在底层连接断开时才重连 SSH 服务器，保全所有终端稳定长连；3) **新项目终端残留彻底清理与专属终端启动**：在后端实现并注册 `terminal_close_all` Tauri 命令；在 `terminalStore.ts` 增加 `resetForProject` 清理后端全部旧终端 PTY 进程，并为当前项目启动唯一定制终端；4) **文件浏览+终端默认沉浸布局与按需读文件**：`setRoot` 打开新项目时，自动收起编辑器（`isEditorOpen = false`）、清空旧 Tab、展开左侧文件树与满屏终端；用户在文件树点击具体文件时，`editorStore.openFile` 自动唤醒编辑器并展示文件内容；5) 42 项 Rust 单元测试与 1 项 E2E 测试全绿灯通过，前端 Vite 生产构建 0 报错通过。
 

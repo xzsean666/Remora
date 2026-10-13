@@ -8,11 +8,8 @@ import {
   FolderOpen,
   Server,
   Sparkles,
-  Clock,
   ChevronRight,
   FolderX,
-  Plus,
-  Radio,
   Wifi,
   Loader2,
   Trash2,
@@ -22,7 +19,7 @@ import {
   Search,
   X,
 } from "lucide-react";
-import { useFileTreeStore, RecentProject } from "../../../stores/fileTreeStore";
+import { useFileTreeStore } from "../../../stores/fileTreeStore";
 import { useConnectionStore } from "../../../stores/connectionStore";
 import { useLayoutStore } from "../../../stores/layoutStore";
 import { useGitStore } from "../../../stores/gitStore";
@@ -90,7 +87,6 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
   const { uploadFile, downloadFolder } = useTransferStore();
 
   const {
-    serversList,
     serverStates,
     activeServerId,
     loadServers,
@@ -678,33 +674,30 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
   };
 
   const handleOpenModalForServer = (srvId?: string) => {
-    setModalTargetServerId(srvId || activeServerId || (serversList[0]?.id ?? null));
+    const target = srvId || activeServerId;
+    if (!target) {
+      setActiveSidebarTab("servers");
+      return;
+    }
+    setModalTargetServerId(target);
     setShowOpenModal(true);
   };
 
-  // Group recent projects by server_id
-  const { categorizedProjects, uncategorizedProjects } = useMemo(() => {
-    const categorized: Record<string, RecentProject[]> = {};
-    const uncategorized: RecentProject[] = [];
-    const knownServerIds = new Set(serversList.map((s) => s.id));
-
-    for (const p of recentProjects) {
-      if (knownServerIds.has(p.server_id)) {
-        if (!categorized[p.server_id]) categorized[p.server_id] = [];
-        categorized[p.server_id].push(p);
-      } else {
-        uncategorized.push(p);
-      }
-    }
-
-    return { categorizedProjects: categorized, uncategorizedProjects: uncategorized };
-  }, [recentProjects, serversList]);
+  // Recent projects filtered strictly for active server
+  const activeServerProjects = useMemo(() => {
+    if (!activeServerId) return [];
+    return recentProjects.filter((p) => p.server_id === activeServerId);
+  }, [recentProjects, activeServerId]);
 
   // ==========================================
   // CASE 1: No Folder / Project Opened Yet
   // Render Categorized View by SSH Server
   // ==========================================
   if (!rootPath) {
+    const isActiveConn = activeServerId ? isServerConnected(activeServerId) : false;
+    const activeStatus = activeServerId ? serverStates[activeServerId] || "disconnected" : "disconnected";
+    const isConnectingActive = activeStatus === "connecting" || connectingServerId === activeServerId;
+
     return (
       <div className="flex flex-col h-full overflow-y-auto select-none text-xs">
         {/* Section Header */}
@@ -714,13 +707,15 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
             <span className="truncate">Remote Projects / 远程项目</span>
           </div>
           <div className="flex items-center gap-1 flex-shrink-0">
-            <button
-              onClick={() => handleOpenModalForServer()}
-              title="Open Remote Folder / 打开项目"
-              className="p-1 hover:text-white hover:bg-vscode-hover rounded flex items-center gap-1 text-[11px] text-vscode-activityBarActive font-medium transition-colors"
-            >
-              <FolderOpen className="w-3.5 h-3.5" />
-            </button>
+            {activeServerId && (
+              <button
+                onClick={() => handleOpenModalForServer()}
+                title="Open Remote Folder / 打开项目"
+                className="p-1 hover:text-white hover:bg-vscode-hover rounded flex items-center gap-1 text-[11px] text-vscode-activityBarActive font-medium transition-colors cursor-pointer"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+              </button>
+            )}
             <button
               disabled={isRefreshing}
               onClick={async () => {
@@ -739,30 +734,90 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
           </div>
         </div>
 
-        <div className="p-3 flex flex-col gap-3 flex-1">
-          {/* Primary Action Button */}
-          <button
-            onClick={() => handleOpenModalForServer()}
-            className="w-full py-2.5 px-3 bg-vscode-activityBarActive text-white rounded-xl font-medium hover:brightness-110 transition-all flex items-center justify-center gap-2 shadow-xs text-xs group"
-          >
-            <FolderOpen className="w-4 h-4 group-hover:scale-105 transition-transform" />
-            <span>Open Remote Folder / 打开远程项目</span>
-          </button>
+        {!activeServerId || !activeMeta ? (
+          /* Empty State: No Active Server Selected */
+          <div className="p-4 flex flex-col items-center justify-center text-center gap-3 flex-1 my-auto">
+            <div className="p-3 rounded-2xl bg-vscode-bg border border-vscode-border text-vscode-textMuted">
+              <Server className="w-8 h-8 opacity-60" />
+            </div>
+            <div className="space-y-1">
+              <p className="font-semibold text-vscode-textBright text-xs">
+                未激活 SSH 服务器 / No Active Server
+              </p>
+              <p className="text-[11px] text-vscode-textMuted max-w-xs leading-relaxed">
+                当前未激活任何 SSH 服务器。请前往“SSH SERVERS”选择并激活目标服务器以查看和打开远程项目。
+              </p>
+            </div>
+            <button
+              onClick={() => setActiveSidebarTab("servers")}
+              className="mt-2 px-3.5 py-1.5 bg-vscode-activityBarActive text-white rounded-lg text-xs font-medium hover:brightness-110 transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
+            >
+              <Server className="w-3.5 h-3.5" />
+              <span>前往 SSH SERVERS 激活</span>
+            </button>
+          </div>
+        ) : (
+          /* Active Server View: ONLY Show Active Server & Its Projects */
+          <div className="p-3 flex flex-col gap-3 flex-1">
+            {/* Active Server Card */}
+            <div className="p-3 rounded-xl bg-vscode-selected/10 border border-vscode-activityBarActive/40 flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <div
+                    className={`p-1 rounded-md flex-shrink-0 ${
+                      isActiveConn
+                        ? "bg-emerald-500/20 text-emerald-400"
+                        : "bg-vscode-border/40 text-vscode-textMuted"
+                    }`}
+                  >
+                    <Server className="w-3.5 h-3.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-semibold text-vscode-textBright truncate text-xs" title={activeMeta.name}>
+                        {activeMeta.name}
+                      </span>
+                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-vscode-activityBarActive text-white font-medium flex-shrink-0">
+                        Active
+                      </span>
+                      {isActiveConn && (
+                        <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-medium flex-shrink-0">
+                          Online
+                        </span>
+                      )}
+                      {!isActiveConn && !isConnectingActive && (
+                        <span className="text-[9px] px-1.5 py-0.2 rounded bg-vscode-border text-vscode-textMuted font-mono flex-shrink-0">
+                          Offline
+                        </span>
+                      )}
+                      {isConnectingActive && (
+                        <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 font-mono flex-shrink-0 flex items-center gap-1">
+                          <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                          Connecting
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10px] font-mono text-vscode-textMuted truncate">
+                      {activeMeta.username}@{activeMeta.host}:{activeMeta.port}
+                    </div>
+                  </div>
+                </div>
 
-          {/* Active Server Quick Bar (if active and connected) */}
-          {activeServerId && isServerConnected(activeServerId) && activeMeta && (
-            <div className="p-2.5 rounded-xl bg-vscode-selected/10 border border-vscode-activityBarActive/40 flex flex-col gap-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-vscode-activityBarActive flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  Active Server: {activeMeta.name}
-                </span>
-                <button
-                  onClick={() => handleOpenModalForServer(activeServerId)}
-                  className="text-[10px] text-vscode-activityBarActive hover:underline font-medium"
-                >
-                  Browse...
-                </button>
+                {!isActiveConn && (
+                  <button
+                    onClick={() => handleConnectServer(activeServerId)}
+                    disabled={isConnectingActive}
+                    className="px-2 py-1 rounded bg-vscode-hover hover:bg-vscode-selected text-vscode-text hover:text-white text-[10px] font-medium transition-colors flex items-center gap-1 flex-shrink-0 cursor-pointer"
+                    title="Connect to active SSH server"
+                  >
+                    {isConnectingActive ? (
+                      <Loader2 className="w-3 h-3 animate-spin text-vscode-activityBarActive" />
+                    ) : (
+                      <Wifi className="w-3 h-3 text-emerald-400" />
+                    )}
+                    <span>Connect</span>
+                  </button>
+                )}
               </div>
 
               {/* Quick Shortcuts */}
@@ -776,7 +831,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
                         activeMeta.name
                       )
                     }
-                    className="p-1.5 rounded-lg bg-vscode-bg/70 border border-vscode-border hover:border-vscode-activityBarActive text-left flex items-center gap-1.5 group transition-colors truncate"
+                    className="p-1.5 rounded-lg bg-vscode-bg/70 border border-vscode-border hover:border-vscode-activityBarActive text-left flex items-center gap-1.5 group transition-colors truncate cursor-pointer"
                     title={`Default: ${activeMeta.defaultWorkspace}`}
                   >
                     <Sparkles className="w-3 h-3 text-amber-400 flex-shrink-0" />
@@ -794,7 +849,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
                         : `/home/${activeMeta.username || "ubuntu"}`;
                     handleOpenProject(activeServerId, p, activeMeta.name);
                   }}
-                  className="p-1.5 rounded-lg bg-vscode-bg/70 border border-vscode-border hover:border-vscode-activityBarActive text-left flex items-center gap-1.5 group transition-colors truncate"
+                  className="p-1.5 rounded-lg bg-vscode-bg/70 border border-vscode-border hover:border-vscode-activityBarActive text-left flex items-center gap-1.5 group transition-colors truncate cursor-pointer"
                   title="User Home Directory (~)"
                 >
                   <Folder className="w-3 h-3 text-sky-400 flex-shrink-0" />
@@ -804,261 +859,103 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
                 </button>
               </div>
             </div>
-          )}
 
-          {/* Categorized Projects by SSH Server */}
-          <div className="flex flex-col gap-2.5">
-            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-vscode-textMuted px-0.5">
-              <span>Projects by SSH Server (按服务器分类)</span>
-              <span className="text-[10px] text-vscode-textMuted/60">
-                {serversList.length} servers
-              </span>
-            </div>
+            {/* Primary Action Button */}
+            <button
+              onClick={() => handleOpenModalForServer(activeServerId)}
+              className="w-full py-2.5 px-3 bg-vscode-activityBarActive text-white rounded-xl font-medium hover:brightness-110 transition-all flex items-center justify-center gap-2 shadow-xs text-xs group cursor-pointer"
+            >
+              <FolderOpen className="w-4 h-4 group-hover:scale-105 transition-transform" />
+              <span>Open Remote Folder / 打开远程项目</span>
+            </button>
 
-            {serversList.length === 0 ? (
-              <div className="p-4 rounded-xl border border-dashed border-vscode-border bg-vscode-bg/40 text-center flex flex-col items-center gap-2">
-                <Server className="w-7 h-7 text-vscode-textMuted/50" />
-                <div>
-                  <p className="font-semibold text-vscode-textBright text-xs">
-                    No SSH Servers Configured
-                  </p>
-                  <p className="text-[11px] text-vscode-textMuted mt-0.5 leading-relaxed">
-                    Add and connect an SSH server to view and open remote project directories.
-                  </p>
-                </div>
-                <button
-                  onClick={() => setActiveSidebarTab("servers")}
-                  className="mt-1 px-3 py-1.5 bg-vscode-selected text-white rounded-lg text-xs font-medium hover:brightness-110 transition-all flex items-center gap-1.5"
-                >
-                  <Server className="w-3.5 h-3.5" />
-                  Configure SSH Servers
-                </button>
+            {/* Recent Projects for Active Server */}
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-vscode-textMuted px-0.5">
+                <span>Recent Projects / 最近项目</span>
+                <span className="text-[10px] text-vscode-textMuted/60">
+                  {activeServerProjects.length} {activeServerProjects.length === 1 ? "project" : "projects"}
+                </span>
               </div>
-            ) : (
-              serversList.map((srv) => {
-                const status = serverStates[srv.id] || "disconnected";
-                const isConn = status === "connected";
-                const isAct = activeServerId === srv.id && isConn;
-                const isConnecting =
-                  status === "connecting" || connectingServerId === srv.id;
-                const srvProjects = categorizedProjects[srv.id] || [];
 
-                return (
-                  <div
-                    key={srv.id}
-                    className={`rounded-xl border transition-all overflow-hidden ${
-                      isAct
-                        ? "bg-vscode-selected/10 border-vscode-activityBarActive/70 shadow-xs"
-                        : isConn
-                        ? "bg-vscode-bg/60 border-emerald-500/30"
-                        : "bg-vscode-bg/40 border-vscode-border"
-                    }`}
-                  >
-                    {/* Server Group Header */}
-                    <div className="p-2.5 border-b border-vscode-border/40 bg-vscode-sidebar/40 flex items-center justify-between gap-1.5">
-                      <div className="flex items-center gap-2 min-w-0 flex-1">
-                        <div
-                          className={`p-1 rounded-md flex-shrink-0 ${
-                            isAct
-                              ? "bg-vscode-activityBarActive/20 text-vscode-activityBarActive"
-                              : isConn
-                              ? "bg-emerald-500/20 text-emerald-400"
-                              : "bg-vscode-border/40 text-vscode-textMuted"
-                          }`}
-                        >
-                          <Server className="w-3.5 h-3.5" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className="font-semibold text-vscode-textBright truncate text-xs"
-                              title={srv.name}
-                            >
-                              {srv.name}
-                            </span>
-                            {isAct && (
-                              <span className="text-[9px] px-1.5 py-0.2 rounded bg-vscode-activityBarActive text-white font-medium flex-shrink-0">
-                                Active
-                              </span>
-                            )}
-                            {!isAct && isConn && (
-                              <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-medium flex-shrink-0">
-                                Online
-                              </span>
-                            )}
-                            {!isConn && !isConnecting && (
-                              <span className="text-[9px] px-1.5 py-0.2 rounded bg-vscode-border text-vscode-textMuted font-mono flex-shrink-0">
-                                Offline
-                              </span>
-                            )}
-                            {isConnecting && (
-                              <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 font-mono flex-shrink-0 flex items-center gap-1">
-                                <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                                Connecting
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[10px] font-mono text-vscode-textMuted truncate">
-                            {srv.username}@{srv.host}:{srv.port}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Header Server Actions */}
-                      <div className="flex items-center gap-1 flex-shrink-0">
-                        {!isConn && (
-                          <button
-                            onClick={() => handleConnectServer(srv.id)}
-                            disabled={isConnecting}
-                            className="px-2 py-1 rounded bg-vscode-hover hover:bg-vscode-selected text-vscode-text hover:text-white text-[10px] font-medium transition-colors flex items-center gap-1"
-                            title="Connect to this SSH server"
-                          >
-                            {isConnecting ? (
-                              <Loader2 className="w-3 h-3 animate-spin text-vscode-activityBarActive" />
-                            ) : (
-                              <Wifi className="w-3 h-3 text-emerald-400" />
-                            )}
-                            <span>Connect</span>
-                          </button>
-                        )}
-
-                        {isConn && !isAct && (
-                          <button
-                            onClick={() => setActiveServerId(srv.id)}
-                            className="px-1.5 py-1 rounded bg-vscode-activityBarActive/20 text-vscode-activityBarActive hover:bg-vscode-activityBarActive hover:text-white text-[10px] font-medium transition-colors flex items-center gap-1"
-                            title="Set as active server"
-                          >
-                            <Radio className="w-3 h-3" />
-                            <span>Set Active</span>
-                          </button>
-                        )}
-
-                        <button
-                          onClick={() => handleOpenModalForServer(srv.id)}
-                          className="p-1 rounded text-vscode-textMuted hover:text-white hover:bg-vscode-hover transition-colors"
-                          title={`Open a directory on ${srv.name}`}
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Categorized Projects under this server */}
-                    <div className="p-1.5 flex flex-col gap-1">
-                      {srvProjects.length > 0 ? (
-                        srvProjects.map((p) => (
-                          <div
-                            key={p.id}
-                            onClick={() =>
-                              handleOpenProject(srv.id, p.remote_path, srv.name)
-                            }
-                            className="p-2 rounded-lg bg-vscode-bg/50 border border-vscode-border/50 hover:border-vscode-activityBarActive hover:bg-vscode-selected/10 cursor-pointer flex items-center justify-between group transition-all"
-                          >
-                            <div className="flex items-center gap-2 min-w-0 flex-1">
-                              <Folder className="w-3.5 h-3.5 text-vscode-activityBarActive flex-shrink-0" />
-                              <div className="min-w-0 flex-1">
-                                <div className="font-medium text-vscode-textBright truncate text-xs">
-                                  {p.project_name}
-                                </div>
-                                <div
-                                  className="text-[10px] font-mono text-vscode-textMuted truncate"
-                                  title={p.remote_path}
-                                >
-                                  {p.remote_path}
-                                </div>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-1.5 flex-shrink-0">
-                              {p.last_opened_at && (
-                                <span className="text-[9px] text-vscode-textMuted/70 font-mono hidden sm:inline">
-                                  {formatTimeAgo(p.last_opened_at)}
-                                </span>
-                              )}
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  removeRecentProject(p.id);
-                                }}
-                                title="Remove project from history"
-                                className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-rose-400 hover:bg-vscode-border text-vscode-textMuted transition-all"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                              <ChevronRight className="w-3.5 h-3.5 text-vscode-textMuted group-hover:text-vscode-activityBarActive transition-transform group-hover:translate-x-0.5" />
-                            </div>
-                          </div>
-                        ))
-                      ) : (
-                        <div className="px-2.5 py-2 rounded-lg bg-vscode-bg/20 border border-dashed border-vscode-border/50 text-[10px] text-vscode-textMuted flex items-center justify-between">
-                          <span>No recent projects on this server</span>
-                          <button
-                            onClick={() => handleOpenModalForServer(srv.id)}
-                            className="text-vscode-activityBarActive hover:underline font-medium flex items-center gap-1 text-[10px]"
-                          >
-                            <FolderOpen className="w-3 h-3" />
-                            Open Folder
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
-            )}
-
-            {/* Uncategorized / Legacy Projects (if any) */}
-            {uncategorizedProjects.length > 0 && (
-              <div className="rounded-xl border border-vscode-border bg-vscode-bg/30 overflow-hidden mt-1">
-                <div className="p-2 border-b border-vscode-border/40 text-[10px] font-semibold text-vscode-textMuted uppercase flex items-center gap-1.5">
-                  <Clock className="w-3 h-3" />
-                  <span>Other / Archived Projects</span>
-                </div>
-                <div className="p-1.5 flex flex-col gap-1">
-                  {uncategorizedProjects.map((p) => (
+              {activeServerProjects.length > 0 ? (
+                <div className="flex flex-col gap-1">
+                  {activeServerProjects.map((p) => (
                     <div
                       key={p.id}
                       onClick={() =>
-                        handleOpenProject(p.server_id, p.remote_path, p.server_name)
+                        handleOpenProject(activeServerId, p.remote_path, activeMeta.name)
                       }
-                      className="p-2 rounded-lg bg-vscode-bg/50 border border-vscode-border/50 hover:border-vscode-activityBarActive cursor-pointer flex items-center justify-between group transition-all"
+                      className="p-2 rounded-lg bg-vscode-bg/50 border border-vscode-border/50 hover:border-vscode-activityBarActive hover:bg-vscode-selected/10 cursor-pointer flex items-center justify-between group transition-all"
                     >
                       <div className="flex items-center gap-2 min-w-0 flex-1">
-                        <Folder className="w-3.5 h-3.5 text-vscode-textMuted flex-shrink-0" />
+                        <Folder className="w-3.5 h-3.5 text-vscode-activityBarActive flex-shrink-0" />
                         <div className="min-w-0 flex-1">
                           <div className="font-medium text-vscode-textBright truncate text-xs">
-                            {p.project_name}{" "}
-                            <span className="text-[10px] text-vscode-textMuted font-normal">
-                              ({p.server_name})
-                            </span>
+                            {p.project_name}
                           </div>
-                          <div className="text-[10px] font-mono text-vscode-textMuted truncate">
+                          <div
+                            className="text-[10px] font-mono text-vscode-textMuted truncate"
+                            title={p.remote_path}
+                          >
                             {p.remote_path}
                           </div>
                         </div>
                       </div>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          removeRecentProject(p.id);
-                        }}
-                        title="Remove project from history"
-                        className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-rose-400 hover:bg-vscode-border text-vscode-textMuted transition-all"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
+
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        {p.last_opened_at && (
+                          <span className="text-[9px] text-vscode-textMuted/70 font-mono hidden sm:inline">
+                            {formatTimeAgo(p.last_opened_at)}
+                          </span>
+                        )}
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeRecentProject(p.id);
+                          }}
+                          title="Remove project from history"
+                          className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-rose-400 hover:bg-vscode-border text-vscode-textMuted transition-all cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                        <ChevronRight className="w-3.5 h-3.5 text-vscode-textMuted group-hover:text-vscode-activityBarActive transition-transform group-hover:translate-x-0.5" />
+                      </div>
                     </div>
                   ))}
                 </div>
-              </div>
-            )}
+              ) : (
+                <div className="px-3 py-3 rounded-lg bg-vscode-bg/30 border border-dashed border-vscode-border/60 text-[11px] text-vscode-textMuted flex items-center justify-between">
+                  <span>当前激活服务器暂无最近项目记录</span>
+                  <button
+                    onClick={() => handleOpenModalForServer(activeServerId)}
+                    className="text-vscode-activityBarActive hover:underline font-medium flex items-center gap-1 text-[11px] cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    打开目录
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Bottom Switch Note */}
+            <div className="mt-auto pt-2 border-t border-vscode-border/40 text-[10px] text-vscode-textMuted/70 flex items-center justify-between px-0.5">
+              <span>如需切换或激活其他服务器：</span>
+              <button
+                onClick={() => setActiveSidebarTab("servers")}
+                className="text-vscode-activityBarActive hover:underline font-medium flex items-center gap-1 cursor-pointer"
+              >
+                <span>前往 SSH SERVERS</span>
+                <ChevronRight className="w-3 h-3" />
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         <OpenFolderModal
           isOpen={showOpenModal}
           onClose={() => setShowOpenModal(false)}
-          targetServerId={modalTargetServerId}
+          targetServerId={modalTargetServerId || activeServerId}
         />
       </div>
     );
