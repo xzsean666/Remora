@@ -6,6 +6,7 @@ interface DeleteConfirmModalProps {
     path: string;
     name: string;
     isDir: boolean;
+    paths?: string[];
   } | null;
   onConfirm: (permanent: boolean) => void;
   onCancel: () => void;
@@ -59,7 +60,9 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-vscode-textBright">
-                Delete {target.isDir ? "Folder" : "File"} / 删除确认
+                {target.paths && target.paths.length > 1
+                  ? `Delete ${target.paths.length} Items / 批量删除确认`
+                  : `Delete ${target.isDir ? "Folder" : "File"} / 删除确认`}
               </h3>
               <button
                 onClick={onCancel}
@@ -70,19 +73,33 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
               </button>
             </div>
             <p className="text-vscode-textMuted mt-1 leading-relaxed text-[11px]">
-              确定要删除远端服务器上的此项吗？
+              {target.paths && target.paths.length > 1
+                ? `确定要删除远端服务器上的这 ${target.paths.length} 个项目吗？`
+                : "确定要删除远端服务器上的此项吗？"}
             </p>
             <div
               className="mt-2 p-2 bg-vscode-bg/80 rounded border border-vscode-border font-mono text-[11px] text-vscode-textBright break-all"
               title={target.path}
             >
               <div className="text-vscode-textMuted text-[10px] uppercase font-sans tracking-wider mb-0.5">
-                {target.isDir ? "Folder to delete" : "File to delete"}:
+                {target.paths && target.paths.length > 1
+                  ? "Items to delete"
+                  : target.isDir
+                  ? "Folder to delete"
+                  : "File to delete"}:
               </div>
               <span className="text-amber-300 font-semibold">{target.name}</span>
-              <div className="text-vscode-textMuted text-[10px] truncate mt-0.5 opacity-80 font-normal">
-                {target.path}
-              </div>
+              {target.paths && target.paths.length > 1 ? (
+                <div className="text-vscode-textMuted text-[10px] max-h-20 overflow-y-auto mt-1 space-y-0.5 opacity-80 font-normal">
+                  {target.paths.map((p) => (
+                    <div key={p} className="truncate">• {p}</div>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-vscode-textMuted text-[10px] truncate mt-0.5 opacity-80 font-normal">
+                  {target.path}
+                </div>
+              )}
             </div>
           </div>
         </div>

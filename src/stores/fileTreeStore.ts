@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { safeInvoke as invoke, formatErrorMessage, setAppWindowTitle } from "../utils/tauriBridge";
+import { showClipboardToast } from "../utils/clipboard";
 import { useConnectionStore } from "./connectionStore";
 import { useTerminalStore } from "./terminalStore";
 import { useEditorStore } from "./editorStore";
@@ -23,6 +24,18 @@ export interface RecentProject {
   last_opened_at: number;
 }
 
+export interface CopiedItem {
+  path: string;
+  name: string;
+  isDir: boolean;
+}
+
+export interface TreeClipboard {
+  serverId: string;
+  items: CopiedItem[];
+  op: "copy";
+}
+
 interface FileTreeState {
   currentServerId: string | null;
   rootPath: string | null;
@@ -31,10 +44,13 @@ interface FileTreeState {
   tree: Record<string, FileEntry[]>;
   expandedPaths: string[];
   selectedPath: string | null;
+  selectedPaths: string[];
+  lastSelectedPath: string | null;
+  clipboard: TreeClipboard | null;
   loadingPaths: string[];
   dirErrors: Record<string, string>;
   dragOverPath: string | null;
-  deleteTarget: { path: string; name: string; isDir: boolean } | null;
+  deleteTarget: { path: string; name: string; isDir: boolean; paths?: string[] } | null;
 
   setRoot: (serverId: string, rootPath: string, serverName?: string) => Promise<void>;
   switchServer: (serverId: string | null) => Promise<void>;
@@ -45,8 +61,21 @@ interface FileTreeState {
   toggleExpand: (dirPath: string) => Promise<void>;
   collapseAll: () => void;
   setSelectedPath: (path: string | null) => void;
+  selectItem: (
+    path: string,
+    options?: {
+      shiftKey?: boolean;
+      ctrlKey?: boolean;
+      metaKey?: boolean;
+      visiblePaths?: string[];
+    }
+  ) => void;
+  clearSelection: () => void;
+  setSelectedPaths: (paths: string[]) => void;
+  setClipboard: (clipboard: TreeClipboard | null) => void;
+  copySelectedItemsToClipboard: (serverId: string) => Promise<boolean>;
   setDragOverPath: (path: string | null) => void;
-  requestDelete: (path: string, name: string, isDir: boolean) => void;
+  requestDelete: (path: string, name: string, isDir: boolean, allSelected?: boolean) => void;
   cancelDelete: () => void;
   confirmDelete: (permanent: boolean) => Promise<void>;
   checkFileExists: (serverId: string, remotePath: string) => Promise<boolean>;
@@ -90,6 +119,9 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
   tree: {},
   expandedPaths: [],
   selectedPath: null,
+  selectedPaths: [],
+  lastSelectedPath: null,
+  clipboard: null,
   loadingPaths: [],
   dirErrors: {},
   dragOverPath: null,
@@ -141,6 +173,8 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
       tree: {},
       expandedPaths: [cleanPath],
       selectedPath: null,
+      selectedPaths: [],
+      lastSelectedPath: null,
       loadingPaths: [cleanPath],
       dirErrors: {},
     }));
@@ -200,6 +234,8 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
         tree: {},
         expandedPaths: [],
         selectedPath: null,
+        selectedPaths: [],
+        lastSelectedPath: null,
         loadingPaths: [],
         dirErrors: {},
       });
@@ -219,6 +255,8 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
         tree: {},
         expandedPaths: [existingRoot],
         selectedPath: null,
+        selectedPaths: [],
+        lastSelectedPath: null,
         loadingPaths: [existingRoot],
         dirErrors: {},
       });
@@ -231,6 +269,8 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
         tree: {},
         expandedPaths: [],
         selectedPath: null,
+        selectedPaths: [],
+        lastSelectedPath: null,
         loadingPaths: [],
         dirErrors: {},
       });
@@ -255,6 +295,8 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
       tree: {},
       expandedPaths: [],
       selectedPath: null,
+      selectedPaths: [],
+      lastSelectedPath: null,
       loadingPaths: [],
       dirErrors: {},
     });
@@ -340,7 +382,116 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
   },
 
   setSelectedPath: (path: string | null) => {
-    set({ selectedPath: path });
+    set({
+      selectedPath: path,
+      selectedPaths: path ? [path] : [],
+      lastSelectedPath: path,
+    });
+  },
+
+  selectItem: (path, options) => {
+    const { shiftKey, ctrlKey, metaKey, visiblePaths } = options || {};
+    const { selectedPaths, lastSelectedPath } = get();
+
+    if (shiftKey && lastSelectedPath && visiblePaths && visiblePaths.length > 0) {
+      const anchorIdx = visiblePaths.indexOf(lastSelectedPath);
+      const targetIdx = visiblePaths.indexOf(path);
+
+      if (anchorIdx !== -1 && targetIdx !== -1) {
+        const start = Math.min(anchorIdx, targetIdx);
+        const end = Math.max(anchorIdx, targetIdx);
+        const range = visiblePaths.slice(start, end + 1);
+
+        set({
+          selectedPaths: Array.from(new Set(range)),
+          selectedPath: path,
+        });
+        return;
+      }
+    }
+
+    if (ctrlKey || metaKey) {
+      const exists = selectedPaths.includes(path);
+      const nextSelected = exists
+        ? selectedPaths.filter((p) => p !== path)
+        : [...selectedPaths, path];
+
+      set({
+        selectedPaths: nextSelected,
+        selectedPath: nextSelected.length > 0 ? path : null,
+        lastSelectedPath: path,
+      });
+      return;
+    }
+
+    // Normal click
+    set({
+      selectedPaths: [path],
+      selectedPath: path,
+      lastSelectedPath: path,
+    });
+  },
+
+  clearSelection: () => {
+    set({
+      selectedPaths: [],
+      selectedPath: null,
+      lastSelectedPath: null,
+    });
+  },
+
+  setSelectedPaths: (paths: string[]) => {
+    set({
+      selectedPaths: paths,
+      selectedPath: paths[0] || null,
+      lastSelectedPath: paths[paths.length - 1] || null,
+    });
+  },
+
+  setClipboard: (clipboard) => {
+    set({ clipboard });
+  },
+
+  copySelectedItemsToClipboard: async (serverId: string) => {
+    const { selectedPaths, tree, rootPath } = get();
+    if (selectedPaths.length === 0) return false;
+
+    // Build items metadata
+    const items: CopiedItem[] = [];
+    for (const p of selectedPaths) {
+      const parts = p.split("/");
+      const name = parts.pop() || "file";
+      const parent = parts.join("/") || rootPath || "/";
+      const entry = tree[parent]?.find((e) => e.path === p);
+      items.push({
+        path: p,
+        name,
+        isDir: entry ? entry.is_dir : false,
+      });
+    }
+
+    set({
+      clipboard: {
+        serverId,
+        items,
+        op: "copy",
+      },
+    });
+
+    try {
+      showClipboardToast(`正在复制 ${selectedPaths.length} 个项目到本地剪贴板...`, 3000);
+      const res = await invoke<string[]>("copy_remote_files_to_clipboard", {
+        serverId,
+        paths: selectedPaths,
+      });
+      const count = res?.length || selectedPaths.length;
+      showClipboardToast(`已复制 ${count} 个项目到系统剪贴板，可在本地直接粘贴 (Ctrl+V)`, 2500);
+      return true;
+    } catch (err) {
+      console.error("copy_remote_files_to_clipboard failed:", err);
+      showClipboardToast(`复制到剪贴板失败: ${formatErrorMessage(err)}`, 3000);
+      return false;
+    }
   },
 
   setDragOverPath: (path: string | null) => {
@@ -499,8 +650,20 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
     await get().loadDirectory(parentPath);
   },
 
-  requestDelete: (path: string, name: string, isDir: boolean) => {
-    set({ deleteTarget: { path, name, isDir } });
+  requestDelete: (path: string, name: string, isDir: boolean, allSelected = false) => {
+    const { selectedPaths } = get();
+    if (allSelected && selectedPaths.length > 1 && selectedPaths.includes(path)) {
+      set({
+        deleteTarget: {
+          path,
+          name: `${selectedPaths.length} items (项)`,
+          isDir,
+          paths: selectedPaths,
+        },
+      });
+    } else {
+      set({ deleteTarget: { path, name, isDir } });
+    }
   },
 
   cancelDelete: () => {
@@ -508,8 +671,45 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
   },
 
   confirmDelete: async (permanent: boolean) => {
-    const { deleteTarget, deleteItem } = get();
+    const { deleteTarget, deleteItem, currentServerId, rootPath, loadDirectory } = get();
     if (!deleteTarget) return;
+
+    if (deleteTarget.paths && deleteTarget.paths.length > 1 && currentServerId) {
+      const pathsToDelete = [...deleteTarget.paths];
+      set({ deleteTarget: null, selectedPaths: [], selectedPath: null });
+
+      const affectedParents = new Set<string>();
+
+      for (const p of pathsToDelete) {
+        const parts = p.split("/");
+        parts.pop();
+        const parentPath = parts.join("/") || rootPath || "/";
+        affectedParents.add(parentPath);
+
+        try {
+          if (permanent) {
+            await invoke("sftp_remove", {
+              serverId: currentServerId,
+              path: p,
+              isDir: false,
+            });
+          } else {
+            await invoke("sftp_trash", {
+              serverId: currentServerId,
+              path: p,
+            });
+          }
+        } catch (e) {
+          console.warn(`Failed to delete item ${p}:`, e);
+        }
+      }
+
+      for (const parent of affectedParents) {
+        await loadDirectory(parent);
+      }
+      return;
+    }
+
     const { path, isDir } = deleteTarget;
     set({ deleteTarget: null });
     await deleteItem(path, isDir, permanent);
@@ -536,9 +736,11 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
       });
     }
 
-    if (selectedPath === path) {
-      set({ selectedPath: null });
-    }
+    const { selectedPaths } = get();
+    set({
+      selectedPath: selectedPath === path ? null : selectedPath,
+      selectedPaths: selectedPaths.filter((p) => p !== path),
+    });
 
     await get().loadDirectory(parentPath);
   },

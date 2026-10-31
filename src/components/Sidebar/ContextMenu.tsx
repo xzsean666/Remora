@@ -12,6 +12,7 @@ interface ContextMenuProps {
   x: number;
   y: number;
   onClose: () => void;
+  onCopy?: () => void | Promise<any>;
   onNewFile?: () => void;
   onNewFolder?: () => void;
   onPaste?: () => void | Promise<any>;
@@ -23,12 +24,14 @@ interface ContextMenuProps {
   onOpenInTerminal?: () => void;
   onDownload?: () => void;
   isDir: boolean;
+  selectedCount?: number;
 }
 
 export const ContextMenu: React.FC<ContextMenuProps> = ({
   x,
   y,
   onClose,
+  onCopy,
   onNewFile,
   onNewFolder,
   onPaste,
@@ -40,6 +43,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onOpenInTerminal,
   onDownload,
   isDir,
+  selectedCount,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -112,6 +116,25 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
         </button>
       )}
 
+      {onCopy && (
+        <button
+          onClick={async () => {
+            try {
+              await onCopy();
+            } finally {
+              onClose();
+            }
+          }}
+          className="w-full px-3 py-1.5 flex items-center justify-between hover:bg-vscode-selected hover:text-white transition-colors text-left"
+        >
+          <div className="flex items-center gap-2">
+            <Copy className="w-4 h-4 opacity-80" />
+            <span>{selectedCount && selectedCount > 1 ? `Copy (复制 ${selectedCount} 项)` : "Copy (复制)"}</span>
+          </div>
+          <span className="text-[10px] text-vscode-textMuted opacity-70 font-mono">Ctrl+C</span>
+        </button>
+      )}
+
       {onPaste && (
         <button
           onClick={async () => {
@@ -131,11 +154,11 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
         </button>
       )}
 
-      {((isDir && (onNewFile || onNewFolder)) || onPaste) && (
+      {((isDir && (onNewFile || onNewFolder)) || onCopy || onPaste) && (
         <div className="my-1 border-t border-vscode-border/60" />
       )}
 
-      {onRename && (
+      {onRename && (!selectedCount || selectedCount <= 1) && (
         <button
           onClick={() => {
             onRename();
@@ -160,11 +183,11 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
           className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-vscode-selected hover:text-white transition-colors text-left"
         >
           <Copy className="w-4 h-4 opacity-80" />
-          <span>Copy Path</span>
+          <span>{selectedCount && selectedCount > 1 ? `Copy Paths (复制 ${selectedCount} 条路径)` : "Copy Path"}</span>
         </button>
       )}
 
-      {onCopyRelativePath && (
+      {onCopyRelativePath && (!selectedCount || selectedCount <= 1) && (
         <button
           onClick={async () => {
             try {
@@ -219,7 +242,13 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
           ) : (
             <Download className="w-4 h-4 opacity-80" />
           )}
-          <span>{isDir ? "Download Folder (打包下载)" : "Download..."}</span>
+          <span>
+            {selectedCount && selectedCount > 1
+              ? `Download (${selectedCount} items / 下载)`
+              : isDir
+              ? "Download Folder (打包下载)"
+              : "Download..."}
+          </span>
         </button>
       )}
 
@@ -234,7 +263,11 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-red-600 hover:text-white text-red-400 transition-colors text-left"
           >
             <Trash2 className="w-4 h-4 opacity-80" />
-            <span>Delete</span>
+            <span>
+              {selectedCount && selectedCount > 1
+                ? `Delete (${selectedCount} items / 删除)`
+                : "Delete"}
+            </span>
           </button>
         </>
       )}

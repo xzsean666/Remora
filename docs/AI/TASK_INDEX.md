@@ -86,20 +86,30 @@
 | **TASK-075** | TMUX 默认会话名智能生成与终端快捷命令回车执行修复 (Smart TMUX Default Session Name & Terminal Quick Snippet Execution Fix) | TASK-025, TASK-033, TASK-044 | **DONE** | `docs/AI/tasks/TASK-075.md` |
 | **TASK-076** | 修复文件浏览下载菜单溢出、传输断开终端缺陷与新项目打开终端及工作区布局优化 (Fix File Explorer Download Menu Overflow, Terminal Disconnect on Transfer, & Project Open Terminal/Layout Experience) | TASK-004, TASK-005, TASK-006, TASK-007, TASK-009, TASK-010, TASK-075 | **DONE** | `docs/AI/tasks/TASK-076.md` |
 | **TASK-077** | 移除未激活 SSH 服务器及项目展示、多连接下仅呈现激活服务器与专属项目 (Filter Out Inactive SSH Servers & Projects in Project Explorer and Open Folder Modal) | TASK-002, TASK-004, TASK-010, TASK-076 | **DONE** | `docs/AI/tasks/TASK-077.md` |
+| **TASK-078** | SSH 服务器最近项目折叠支持与文件下载终端防断线传输稳定性治理 (SSH Server Recent Projects Collapsible & File Download Terminal Disconnect Fix) | TASK-002, TASK-004, TASK-005, TASK-076 | **DONE** | `docs/AI/tasks/TASK-078.md` |
+| **TASK-079** | 左侧文件浏览多选 (Shift/Ctrl+Click) 与右键复制到本地系统剪贴板 (File Explorer Multi-Selection & Copy to Local OS Clipboard) | TASK-004, TASK-007, TASK-010, TASK-065, TASK-078 | **DONE** | `docs/AI/tasks/TASK-079.md` |
 
 ---
 
 ## 2. 任务状态统计
 
-- **已完成 (DONE)**: 78
+- **已完成 (DONE)**: 80
 - **进行中 (IN_PROGRESS)**: 0
 - **待处理 (TODO)**: 0
 - **阻塞中 (BLOCKED)**: 0
-- **总任务数**: 78
+- **总任务数**: 80
 
 ---
 
 ## 3. 项目执行总结
+
+- **TASK-079** 圆满完成：左侧文件浏览多选 (Shift/Ctrl+Click) 与右键复制到本地系统剪贴板 (File Explorer Multi-Selection & Copy to Local OS Clipboard)。精准实现：1) **文件树连续与离散多选支持**：`fileTreeStore` 引入 `selectedPaths`、`lastSelectedPath` 和 `selectItem` 机制，结合 `ProjectExplorer` 的 `getVisibleTreePaths` 扁平前序遍历算法，完美支持 Shift + Click 连续区间划选、Ctrl/Cmd + Click 离散多选切换，节点清晰高亮；2) **右键复制到宿主机操作系统原生剪贴板**：右键菜单增加“Copy (复制)”/“Copy (复制 N 项)”（支持快捷键 `Ctrl+C`），后端 `copy_remote_files_to_clipboard` 命令采用传输长会话与 128KB 呼吸微节流将远端文件/文件夹递归下载至本地暂存区，并通过 `arboard::Clipboard::set().file_list` 注入原生系统剪贴板（Windows `CF_HDROP` / macOS `NSPasteboard` / Linux `text/uri-list`），让用户可在宿主机桌面或资源管理器直接按 `Ctrl+V` 粘贴；同时内部通过 `remote_copy_items` 支持远端不同目录间直接粘贴；3) **多选操作聚合**：多选项右键菜单自动升级复制路径、打包下载、批量删除为聚合模式；4) 前端构建与后端 44 项单元测试 100% 全绿通过。
+
+---
+
+## 3. 项目执行总结
+
+- **TASK-078** 圆满完成：SSH 服务器最近项目折叠支持与文件下载终端防断线传输稳定性治理 (SSH Server Recent Projects Collapsible & File Download Terminal Disconnect Fix)。精准落地两大优化诉求：1) **SSH SERVERS 最近项目可折叠与本地持久化**：在 `ServerManager.tsx` 引入 `collapsedServers` 状态与 `localStorage` 同步（`remora_collapsed_server_projects`）；标题栏改造为交互式折叠控制按钮，配备 `ChevronDown`/`ChevronRight` 平滑切换图标与项目计数徽标；右侧 `+ Open Project` 增加 `e.stopPropagation()` 防冒泡，折叠时收起项目列表与空状态，大幅提升多服务器浏览效率；2) **根治文件下载导致终端断线缺陷**：在 `TransferManager` 中引入 `transfer_sessions` 传输专用长连接通道池，同一服务器传输复用专用 SFTP 通道，彻底解耦 UI 文件浏览并杜绝通道秒开秒关震荡；优化 `start_download` 单次下载会话平滑接力，避免通道二次开启；在密集传输循环中引入自适应微节流呼吸机制（每 128KB 释放 1ms 时间片），保证底层 TCP 接收窗口与 Tokio 调度器有充裕空间调度终端 PTY 数据流与 SSH 心跳包，彻底防止终端饿死；在终端 reader 循环中对 IPC 发送增加弹性重试与日志记录；在 `ClientHandler` 中实现 `disconnected` 回调规范化连接诊断；3) 前端 `tsc` 与 Vite 生产构建 0 报错通过，后端 43 项 Rust 单元测试与 1 项 E2E 测试全绿灯通过。
 
 - **TASK-077** 圆满完成：移除未激活 SSH 服务器及项目展示、多连接下仅呈现激活服务器与专属项目 (Filter Out Inactive SSH Servers & Projects in Project Explorer and Open Folder Modal)。彻底满足用户在多 SSH 服务器连接场景下“仅在 SSH SERVERS 激活，其他地方只看激活服务器与项目”的刚性诉求：1) **Project Explorer 状态与专属项目收敛**：在工作区未打开时，彻底移除原遍历渲染 `serversList` 所有服务器及项目的行为，仅呈现当前激活服务器卡片（连接状态、快捷目录、打开远程项目入口）及其专属最近项目历史；未激活任何服务器时呈现规范引导卡片并支持一键直达 `SSH SERVERS`；2) **OpenFolderModal 激活卡片与专属过滤**：移除顶部多服务器网格切换栏，改为单一呈现当前激活服务器的卡片与状态；Tab 2“最近项目看板”严格过滤仅展示属于该激活服务器的项目历史，无激活服务器时阻断浏览并引导激活；3) **激活状态全链路双向强化**：在 `ServerManager`（点击 Set Active 或 Open Project）以及 `fileTreeStore.switchServer` 中全面同步更新 `useConnectionStore.activeServerId`，确保激活上下文全局强一致；4) 前端 TypeScript 0 报错，`pnpm run build` 成功，Rust 后端全量测试 100% 通过。
 

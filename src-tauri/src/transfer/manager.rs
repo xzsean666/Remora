@@ -26,6 +26,7 @@ pub struct TransferManager {
     sftp: Arc<SftpService>,
     connection: Option<Arc<ConnectionManager>>,
     tasks: Arc<RwLock<HashMap<String, Arc<TaskHandle>>>>,
+    transfer_sessions: Arc<RwLock<HashMap<String, Arc<Mutex<russh_sftp::client::SftpSession>>>>>,
 }
 
 impl TransferManager {
@@ -34,6 +35,7 @@ impl TransferManager {
             sftp,
             connection: None,
             tasks: Arc::new(RwLock::new(HashMap::new())),
+            transfer_sessions: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -42,19 +44,51 @@ impl TransferManager {
             sftp,
             connection: Some(connection),
             tasks: Arc::new(RwLock::new(HashMap::new())),
+            transfer_sessions: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
-    async fn open_transfer_sftp_session(
+    pub async fn close_session(&self, server_id: &str) {
+        let mut sessions = self.transfer_sessions.write().await;
+        sessions.remove(server_id);
+    }
+
+    pub async fn get_transfer_sftp_session(
+        &self,
+        server_id: &str,
+    ) -> Result<Arc<Mutex<russh_sftp::client::SftpSession>>> {
+        Self::get_or_open_transfer_sftp_session(
+            &self.transfer_sessions,
+            &self.connection,
+            &self.sftp,
+            server_id,
+        )
+        .await
+    }
+
+    async fn get_or_open_transfer_sftp_session(
+        transfer_sessions: &Arc<RwLock<HashMap<String, Arc<Mutex<russh_sftp::client::SftpSession>>>>>,
         connection: &Option<Arc<ConnectionManager>>,
         sftp_service: &Arc<SftpService>,
         server_id: &str,
     ) -> Result<Arc<Mutex<russh_sftp::client::SftpSession>>> {
+        {
+            let sessions = transfer_sessions.read().await;
+            if let Some(session) = sessions.get(server_id) {
+                return Ok(session.clone());
+            }
+        }
+
         if let Some(conn) = connection {
             match conn.open_channel(server_id).await {
                 Ok(channel) => match channel.request_subsystem(true, "sftp").await {
                     Ok(_) => match russh_sftp::client::SftpSession::new(channel.into_stream()).await {
-                        Ok(sftp) => return Ok(Arc::new(Mutex::new(sftp))),
+                        Ok(sftp) => {
+                            let session_arc = Arc::new(Mutex::new(sftp));
+                            let mut sessions = transfer_sessions.write().await;
+                            sessions.insert(server_id.to_string(), session_arc.clone());
+                            return Ok(session_arc);
+                        }
                         Err(e) => {
                             warn!("Failed to initialize dedicated SFTP session for transfer, falling back: {}", e);
                         }
@@ -69,6 +103,14 @@ impl TransferManager {
             }
         }
         sftp_service.get_or_create_session(server_id).await
+    }
+
+    async fn invalidate_transfer_session(
+        transfer_sessions: &Arc<RwLock<HashMap<String, Arc<Mutex<russh_sftp::client::SftpSession>>>>>,
+        server_id: &str,
+    ) {
+        let mut sessions = transfer_sessions.write().await;
+        sessions.remove(server_id);
     }
 
     pub async fn list_transfers(&self) -> Vec<TransferItem> {
@@ -154,6 +196,7 @@ impl TransferManager {
 
         let sftp_service = self.sftp.clone();
         let connection = self.connection.clone();
+        let transfer_sessions = self.transfer_sessions.clone();
         let server_id_owned = server_id.to_string();
         let local_path_owned = local_path.to_string();
         let remote_path_owned = remote_path.to_string();
@@ -161,6 +204,7 @@ impl TransferManager {
 
         tokio::spawn(async move {
             Self::execute_upload(
+                transfer_sessions,
                 connection,
                 sftp_service,
                 server_id_owned,
@@ -177,6 +221,7 @@ impl TransferManager {
     }
 
     async fn execute_upload(
+        transfer_sessions: Arc<RwLock<HashMap<String, Arc<Mutex<russh_sftp::client::SftpSession>>>>>,
         connection: Option<Arc<ConnectionManager>>,
         sftp_service: Arc<SftpService>,
         server_id: String,
@@ -203,6 +248,7 @@ impl TransferManager {
 
         if is_dir {
             if let Err(e) = Self::upload_directory_recursive(
+                &transfer_sessions,
                 &connection,
                 sftp_service,
                 &server_id,
@@ -225,7 +271,7 @@ impl TransferManager {
             return;
         }
 
-        let session_res = Self::open_transfer_sftp_session(&connection, &sftp_service, &server_id).await;
+        let session_res = Self::get_or_open_transfer_sftp_session(&transfer_sessions, &connection, &sftp_service, &server_id).await;
         let session = match session_res {
             Ok(s) => s,
             Err(e) => {
@@ -306,8 +352,12 @@ impl TransferManager {
                 last_emit = Instant::now();
             }
 
-            // Yield to Tokio runtime so terminal PTY readers and other channels remain responsive
-            tokio::task::yield_now().await;
+            // Adaptive breathing: yield and briefly sleep every 128KB to prevent starving terminal and other channels
+            if transferred % (128 * 1024) < (CHUNK_SIZE as u64) {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            } else {
+                tokio::task::yield_now().await;
+            }
         }
 
         if let Err(e) = remote_file.flush().await {
@@ -324,6 +374,7 @@ impl TransferManager {
     }
 
     async fn upload_directory_recursive(
+        transfer_sessions: &Arc<RwLock<HashMap<String, Arc<Mutex<russh_sftp::client::SftpSession>>>>>,
         connection: &Option<Arc<ConnectionManager>>,
         sftp_service: Arc<SftpService>,
         server_id: &str,
@@ -357,6 +408,7 @@ impl TransferManager {
 
             if file_type.is_dir() {
                 Box::pin(Self::upload_directory_recursive(
+                    transfer_sessions,
                     connection,
                     sftp_service.clone(),
                     server_id,
@@ -368,6 +420,7 @@ impl TransferManager {
                 .await?;
             } else {
                 Self::upload_file_stream(
+                    transfer_sessions,
                     connection,
                     sftp_service.clone(),
                     server_id,
@@ -383,6 +436,7 @@ impl TransferManager {
     }
 
     async fn upload_file_stream(
+        transfer_sessions: &Arc<RwLock<HashMap<String, Arc<Mutex<russh_sftp::client::SftpSession>>>>>,
         connection: &Option<Arc<ConnectionManager>>,
         sftp_service: Arc<SftpService>,
         server_id: &str,
@@ -391,7 +445,7 @@ impl TransferManager {
         task: &Arc<TaskHandle>,
         app_handle: &Option<tauri::AppHandle>,
     ) -> Result<()> {
-        let session = Self::open_transfer_sftp_session(connection, &sftp_service, server_id).await?;
+        let session = Self::get_or_open_transfer_sftp_session(transfer_sessions, connection, &sftp_service, server_id).await?;
         let mut local_file = tokio::fs::File::open(local_path)
             .await
             .map_err(|e| AppError::Sftp(format!("Failed to open local file: {}", e)))?;
@@ -409,6 +463,7 @@ impl TransferManager {
             .map_err(|e| AppError::Sftp(format!("Failed to open remote file: {}", e)))?;
 
         let mut buffer = vec![0u8; CHUNK_SIZE];
+        let mut transferred = 0u64;
         loop {
             if task.cancelled.load(Ordering::SeqCst) {
                 return Ok(());
@@ -425,6 +480,8 @@ impl TransferManager {
                 .await
                 .map_err(|e| AppError::Sftp(format!("Write SFTP file error: {}", e)))?;
 
+            transferred += read_bytes as u64;
+
             {
                 let mut item = task.item.write().await;
                 item.transferred_bytes += read_bytes as u64;
@@ -432,8 +489,12 @@ impl TransferManager {
                 Self::emit_progress(app_handle, &item);
             }
 
-            // Yield to Tokio runtime so terminal PTY readers and other channels remain responsive
-            tokio::task::yield_now().await;
+            // Adaptive breathing: yield and briefly sleep every 128KB to prevent starving terminal
+            if transferred % (128 * 1024) < (CHUNK_SIZE as u64) {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            } else {
+                tokio::task::yield_now().await;
+            }
         }
 
         remote_file
@@ -586,6 +647,7 @@ fi"#,
         }
 
         let sftp_service = self.sftp.clone();
+        let transfer_sessions = self.transfer_sessions.clone();
         let server_id_owned = server_id.to_string();
         let remote_path_owned = remote_path.to_string();
         let local_path_owned = effective_local_path;
@@ -593,6 +655,7 @@ fi"#,
 
         tokio::spawn(async move {
             Self::execute_download_folder(
+                transfer_sessions,
                 connection,
                 sftp_service,
                 server_id_owned,
@@ -614,14 +677,43 @@ fi"#,
         local_path: &str,
         app_handle: Option<tauri::AppHandle>,
     ) -> Result<String> {
-        let session = Self::open_transfer_sftp_session(&self.connection, &self.sftp, server_id).await?;
-        let total_bytes = {
+        let session = match Self::get_or_open_transfer_sftp_session(
+            &self.transfer_sessions,
+            &self.connection,
+            &self.sftp,
+            server_id,
+        )
+        .await
+        {
+            Ok(s) => s,
+            Err(e) => return Err(e),
+        };
+
+        let total_bytes = match {
             let sftp = session.lock().await;
-            let meta = sftp
-                .metadata(remote_path)
-                .await
-                .map_err(|e| AppError::Sftp(format!("Stat remote file failed: {}", e)))?;
-            meta.len()
+            sftp.metadata(remote_path).await
+        } {
+            Ok(meta) => meta.len(),
+            Err(e) => {
+                warn!(
+                    "Metadata fetch failed on transfer session for {}: {}. Invalidating session and retrying...",
+                    server_id, e
+                );
+                Self::invalidate_transfer_session(&self.transfer_sessions, server_id).await;
+                let fresh_session = Self::get_or_open_transfer_sftp_session(
+                    &self.transfer_sessions,
+                    &self.connection,
+                    &self.sftp,
+                    server_id,
+                )
+                .await?;
+                let sftp = fresh_session.lock().await;
+                let meta = sftp
+                    .metadata(remote_path)
+                    .await
+                    .map_err(|err| AppError::Sftp(format!("Stat remote file failed: {}", err)))?;
+                meta.len()
+            }
         };
 
         let filename = Path::new(remote_path)
@@ -668,6 +760,7 @@ fi"#,
 
         let sftp_service = self.sftp.clone();
         let connection = self.connection.clone();
+        let transfer_sessions = self.transfer_sessions.clone();
         let server_id_owned = server_id.to_string();
         let remote_path_owned = remote_path.to_string();
         let local_path_owned = effective_local_path;
@@ -675,6 +768,7 @@ fi"#,
 
         tokio::spawn(async move {
             Self::execute_download(
+                transfer_sessions,
                 connection,
                 sftp_service,
                 server_id_owned,
@@ -691,6 +785,7 @@ fi"#,
     }
 
     async fn execute_download(
+        transfer_sessions: Arc<RwLock<HashMap<String, Arc<Mutex<russh_sftp::client::SftpSession>>>>>,
         connection: Option<Arc<ConnectionManager>>,
         sftp_service: Arc<SftpService>,
         server_id: String,
@@ -707,7 +802,7 @@ fi"#,
             Self::emit_progress(&app_handle, &item);
         }
 
-        let session_res = Self::open_transfer_sftp_session(&connection, &sftp_service, &server_id).await;
+        let session_res = Self::get_or_open_transfer_sftp_session(&transfer_sessions, &connection, &sftp_service, &server_id).await;
         let session = match session_res {
             Ok(s) => s,
             Err(e) => {
@@ -795,8 +890,12 @@ fi"#,
                 last_emit = Instant::now();
             }
 
-            // Yield to Tokio runtime so terminal PTY readers and other channels remain responsive
-            tokio::task::yield_now().await;
+            // Adaptive breathing: yield and briefly sleep every 128KB to prevent starving terminal and other channels
+            if transferred % (128 * 1024) < (CHUNK_SIZE as u64) {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            } else {
+                tokio::task::yield_now().await;
+            }
         }
 
         if let Err(e) = local_file.flush().await {
@@ -813,6 +912,7 @@ fi"#,
     }
 
     async fn execute_download_folder(
+        transfer_sessions: Arc<RwLock<HashMap<String, Arc<Mutex<russh_sftp::client::SftpSession>>>>>,
         connection: Arc<ConnectionManager>,
         sftp_service: Arc<SftpService>,
         server_id: String,
@@ -878,7 +978,7 @@ fi"#,
             Self::emit_progress(&app_handle, &item);
         }
 
-        let session_res = Self::open_transfer_sftp_session(&Some(connection.clone()), &sftp_service, &server_id).await;
+        let session_res = Self::get_or_open_transfer_sftp_session(&transfer_sessions, &Some(connection.clone()), &sftp_service, &server_id).await;
         let session = match session_res {
             Ok(s) => s,
             Err(e) => {
@@ -997,8 +1097,12 @@ fi"#,
                 last_emit = Instant::now();
             }
 
-            // Yield to Tokio runtime so terminal PTY readers and other channels remain responsive
-            tokio::task::yield_now().await;
+            // Adaptive breathing: yield and briefly sleep every 128KB to prevent starving terminal and other channels
+            if transferred % (128 * 1024) < (CHUNK_SIZE as u64) {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            } else {
+                tokio::task::yield_now().await;
+            }
         }
 
         if let Err(e) = local_file.flush().await {

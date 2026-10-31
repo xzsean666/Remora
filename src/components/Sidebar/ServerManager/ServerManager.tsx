@@ -21,6 +21,7 @@ import {
   Radio,
   FolderTree,
   ChevronRight,
+  ChevronDown,
 } from "lucide-react";
 import { useFileTreeStore } from "../../../stores/fileTreeStore";
 import { useConnectionStore } from "../../../stores/connectionStore";
@@ -56,6 +57,26 @@ export const ServerManager: React.FC = () => {
   const [showKeyManagerModal, setShowKeyManagerModal] = useState(false);
   const [editingServerId, setEditingServerId] = useState<string | null>(null);
   const [openFolderServerId, setOpenFolderServerId] = useState<string | null>(null);
+  const [collapsedServers, setCollapsedServers] = useState<Record<string, boolean>>(() => {
+    try {
+      const saved = localStorage.getItem("remora_collapsed_server_projects");
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const toggleServerCollapse = (serverId: string) => {
+    setCollapsedServers((prev) => {
+      const next = { ...prev, [serverId]: !prev[serverId] };
+      try {
+        localStorage.setItem("remora_collapsed_server_projects", JSON.stringify(next));
+      } catch (e) {
+        console.error("Failed to persist collapsed server projects state:", e);
+      }
+      return next;
+    });
+  };
 
   const { keys: sshKeys, loadKeys: loadSshKeys } = useSshKeyStore();
 
@@ -445,16 +466,28 @@ export const ServerManager: React.FC = () => {
               {/* Categorized Projects for this Server */}
               {(() => {
                 const srvProjects = recentProjects.filter((p) => p.server_id === srv.id);
+                const isCollapsed = Boolean(collapsedServers[srv.id]);
 
                 return (
                   <div className="pt-2 border-t border-vscode-border/50 flex flex-col gap-1.5">
                     <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-semibold text-vscode-textBright flex items-center gap-1.5">
-                        <FolderTree className="w-3.5 h-3.5 text-vscode-activityBarActive" />
-                        <span>Projects / 最近项目 ({srvProjects.length})</span>
-                      </span>
                       <button
-                        onClick={() => {
+                        type="button"
+                        onClick={() => toggleServerCollapse(srv.id)}
+                        className="flex items-center gap-1.5 font-semibold text-vscode-textBright hover:text-white transition-colors cursor-pointer select-none group/toggle text-left"
+                        title={isCollapsed ? "点击展开最近项目" : "点击折叠最近项目"}
+                      >
+                        {isCollapsed ? (
+                          <ChevronRight className="w-3.5 h-3.5 text-vscode-textMuted group-hover/toggle:text-vscode-activityBarActive transition-transform" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 text-vscode-textMuted group-hover/toggle:text-vscode-activityBarActive transition-transform" />
+                        )}
+                        <FolderTree className="w-3.5 h-3.5 text-vscode-activityBarActive flex-shrink-0" />
+                        <span>Projects / 最近项目 ({srvProjects.length})</span>
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
                           setActiveServerId(srv.id);
                           setOpenFolderServerId(srv.id);
                         }}
@@ -466,78 +499,80 @@ export const ServerManager: React.FC = () => {
                       </button>
                     </div>
 
-                    {srvProjects.length > 0 ? (
-                      <div className="flex flex-col gap-1">
-                        {srvProjects.map((p) => {
-                          const isOpened = currentWorkspace === p.remote_path;
-                          return (
-                            <div
-                              key={p.id}
-                              onClick={async () => {
-                                if (!isConnected) {
-                                  await handleConnect(srv);
-                                }
-                                setActiveServerId(srv.id);
-                                await setRoot(srv.id, p.remote_path, srv.name);
-                                setActiveSidebarTab("explorer");
-                              }}
-                              className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between group cursor-pointer transition-all ${
-                                isOpened
-                                  ? "bg-vscode-selected/20 border-vscode-activityBarActive text-white"
-                                  : "bg-vscode-bg/70 border-vscode-border hover:border-vscode-activityBarActive/80 hover:bg-vscode-hover text-vscode-text"
-                              }`}
-                            >
-                              <div className="flex items-center gap-2 min-w-0 flex-1">
-                                <FolderOpen
-                                  className={`w-3.5 h-3.5 flex-shrink-0 ${
-                                    isOpened ? "text-emerald-400" : "text-vscode-activityBarActive"
-                                  }`}
-                                />
-                                <div className="min-w-0 flex-1">
-                                  <div className="font-medium truncate flex items-center gap-1.5">
-                                    <span className="text-vscode-textBright">{p.project_name}</span>
-                                    {isOpened && (
-                                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-mono">
-                                        Opened
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div
-                                    className="text-[10px] font-mono text-vscode-textMuted truncate"
-                                    title={p.remote_path}
-                                  >
-                                    {p.remote_path}
+                    {!isCollapsed && (
+                      srvProjects.length > 0 ? (
+                        <div className="flex flex-col gap-1 animate-in fade-in duration-100">
+                          {srvProjects.map((p) => {
+                            const isOpened = currentWorkspace === p.remote_path;
+                            return (
+                              <div
+                                key={p.id}
+                                onClick={async () => {
+                                  if (!isConnected) {
+                                    await handleConnect(srv);
+                                  }
+                                  setActiveServerId(srv.id);
+                                  await setRoot(srv.id, p.remote_path, srv.name);
+                                  setActiveSidebarTab("explorer");
+                                }}
+                                className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between group cursor-pointer transition-all ${
+                                  isOpened
+                                    ? "bg-vscode-selected/20 border-vscode-activityBarActive text-white"
+                                    : "bg-vscode-bg/70 border-vscode-border hover:border-vscode-activityBarActive/80 hover:bg-vscode-hover text-vscode-text"
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0 flex-1">
+                                  <FolderOpen
+                                    className={`w-3.5 h-3.5 flex-shrink-0 ${
+                                      isOpened ? "text-emerald-400" : "text-vscode-activityBarActive"
+                                    }`}
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="font-medium truncate flex items-center gap-1.5">
+                                      <span className="text-vscode-textBright">{p.project_name}</span>
+                                      {isOpened && (
+                                        <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-mono">
+                                          Opened
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div
+                                      className="text-[10px] font-mono text-vscode-textMuted truncate"
+                                      title={p.remote_path}
+                                    >
+                                      {p.remote_path}
+                                    </div>
                                   </div>
                                 </div>
-                              </div>
 
-                              <div className="flex items-center gap-1 flex-shrink-0">
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    removeRecentProject(p.id);
-                                  }}
-                                  title="Remove from history"
-                                  className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-rose-400 hover:bg-vscode-border text-vscode-textMuted transition-all"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                </button>
-                                <ChevronRight className="w-3.5 h-3.5 text-vscode-textMuted group-hover:text-white transition-transform group-hover:translate-x-0.5" />
+                                <div className="flex items-center gap-1 flex-shrink-0">
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      removeRecentProject(p.id);
+                                    }}
+                                    title="Remove from history"
+                                    className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-rose-400 hover:bg-vscode-border text-vscode-textMuted transition-all"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                  <ChevronRight className="w-3.5 h-3.5 text-vscode-textMuted group-hover:text-white transition-transform group-hover:translate-x-0.5" />
+                                </div>
                               </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div className="p-2 rounded-lg bg-vscode-bg/40 border border-vscode-border/50 text-[11px] text-vscode-textMuted flex items-center justify-between">
-                        <span>No projects opened yet</span>
-                        <button
-                          onClick={() => setOpenFolderServerId(srv.id)}
-                          className="text-vscode-activityBarActive hover:underline text-[11px] font-medium"
-                        >
-                          + Open folder...
-                        </button>
-                      </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="p-2 rounded-lg bg-vscode-bg/40 border border-vscode-border/50 text-[11px] text-vscode-textMuted flex items-center justify-between">
+                          <span>No projects opened yet</span>
+                          <button
+                            onClick={() => setOpenFolderServerId(srv.id)}
+                            className="text-vscode-activityBarActive hover:underline text-[11px] font-medium"
+                          >
+                            + Open folder...
+                          </button>
+                        </div>
+                      )
                     )}
                   </div>
                 );

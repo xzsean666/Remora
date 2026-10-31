@@ -55,6 +55,53 @@ function formatTimeAgo(timestamp: number): string {
   return new Date(timestamp).toLocaleDateString();
 }
 
+function hasMatchingChild(
+  dirPath: string,
+  query: string,
+  tree: Record<string, any[]>
+): boolean {
+  const children = tree[dirPath] || [];
+  for (const child of children) {
+    if (child.name.toLowerCase().includes(query)) return true;
+    if (child.is_dir && hasMatchingChild(child.path, query, tree)) return true;
+  }
+  return false;
+}
+
+export function getVisibleTreePaths(
+  rootPath: string,
+  tree: Record<string, any[]>,
+  expandedPaths: string[],
+  filterQuery = ""
+): string[] {
+  const result: string[] = [];
+  const cleanQuery = filterQuery.trim().toLowerCase();
+
+  function walk(dirPath: string) {
+    const entries = tree[dirPath] || [];
+    for (const entry of entries) {
+      const nameMatches = !cleanQuery || entry.name.toLowerCase().includes(cleanQuery);
+      const childMatches =
+        entry.is_dir && cleanQuery
+          ? hasMatchingChild(entry.path, cleanQuery, tree)
+          : false;
+      if (cleanQuery && !nameMatches && !childMatches) {
+        continue;
+      }
+      result.push(entry.path);
+      const isExpanded = cleanQuery
+        ? childMatches || expandedPaths.includes(entry.path)
+        : expandedPaths.includes(entry.path);
+      if (entry.is_dir && isExpanded) {
+        walk(entry.path);
+      }
+    }
+  }
+
+  walk(rootPath);
+  return result;
+}
+
 interface ProjectExplorerProps {
   onOpenFile?: (path: string, isPreview?: boolean) => void;
 }
@@ -64,6 +111,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
     rootPath,
     currentServerId,
     tree,
+    expandedPaths,
     collapseAll,
     createFile,
     createDir,
@@ -107,6 +155,11 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [filterQuery, setFilterQuery] = useState("");
+
+  const visiblePaths = useMemo(() => {
+    if (!rootPath) return [];
+    return getVisibleTreePaths(rootPath, tree, expandedPaths, filterQuery);
+  }, [rootPath, tree, expandedPaths, filterQuery]);
 
   // Sync Git and .gitignore status whenever workspace or active server changes
   useEffect(() => {
@@ -204,6 +257,30 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
     isPastingRef.current = true;
     try {
       let handled = false;
+
+      // 0. Priority 0: Check internal remote copied items on same server
+      const { clipboard } = useFileTreeStore.getState();
+      if (!handled && clipboard && clipboard.items.length > 0 && clipboard.serverId === targetServer) {
+        if (clipboardEvent) {
+          clipboardEvent.preventDefault();
+        }
+        const sourcePaths = clipboard.items.map((i) => i.path);
+        try {
+          await invoke("remote_copy_items", {
+            serverId: targetServer,
+            sourcePaths,
+            targetDir: cleanTargetDir,
+          });
+          await refreshPath(cleanTargetDir);
+          showClipboardToast(
+            `已粘贴 ${sourcePaths.length} 个项目到 ${cleanTargetDir.split("/").filter(Boolean).pop() || cleanTargetDir}`
+          );
+          handled = true;
+        } catch (err) {
+          console.error("remote_copy_items failed:", err);
+          showClipboardToast(`远程粘贴失败: ${formatErrorMessage(err)}`);
+        }
+      }
 
       // 1. Priority 1: Check native OS clipboard (supports Slack, WeChat, snipping tools, browser copy without webview permission issues)
       try {
@@ -549,9 +626,39 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
     };
   }, [rootPath, currentServerId, activeServerId]);
 
-  // Global Paste & Keyboard shortcut listener (Ctrl+V / Cmd+V)
+  // Global Copy & Paste Keyboard shortcut listener (Ctrl+C / Ctrl+V / Cmd+C / Cmd+V)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      // Handle Ctrl+C / Cmd+C for file copying
+      if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C")) {
+        const activeEl = document.activeElement;
+        const isEditable =
+          activeEl &&
+          (activeEl.tagName === "INPUT" ||
+            activeEl.tagName === "TEXTAREA" ||
+            (activeEl as HTMLElement).isContentEditable ||
+            activeEl.closest(".cm-editor") ||
+            activeEl.closest(".xterm") ||
+            activeEl.closest("[data-terminal-container]"));
+
+        if (isEditable) {
+          return;
+        }
+
+        const selection = window.getSelection();
+        if (selection && selection.toString().length > 0) {
+          return;
+        }
+
+        const { selectedPaths, copySelectedItemsToClipboard, currentServerId } = useFileTreeStore.getState();
+        const targetServer = currentServerId || activeServerId;
+        if (targetServer && selectedPaths.length > 0) {
+          e.preventDefault();
+          copySelectedItemsToClipboard(targetServer);
+        }
+        return;
+      }
+
       if ((e.ctrlKey || e.metaKey) && (e.key === "v" || e.key === "V")) {
         const activeEl = document.activeElement;
         const isEditable =
@@ -1163,6 +1270,11 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
       {/* Tree Content */}
       <div
         data-explorer-container="true"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) {
+            useFileTreeStore.getState().clearSelection();
+          }
+        }}
         onContextMenu={handleRootContextMenu}
         onDragOver={handleContainerDragOver}
         onDragLeave={handleContainerDragLeave}
@@ -1290,6 +1402,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
                 onInternalDrop={handleInternalDrop}
                 onPaste={(targetDir) => handlePasteToDirectory(targetDir)}
                 filterQuery={filterQuery}
+                visiblePaths={visiblePaths}
               />
             ))}
 

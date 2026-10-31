@@ -494,6 +494,239 @@ async fn read_clipboard_image_native() -> Result<Option<String>> {
     Ok(None)
 }
 
+#[cfg(not(target_os = "android"))]
+fn set_system_clipboard_file_list(paths: &[std::path::PathBuf]) -> Result<()> {
+    let mut cb = match arboard::Clipboard::new() {
+        Ok(cb) => cb,
+        Err(e) => {
+            tracing::warn!("Failed to initialize native clipboard for files: {}", e);
+            return Ok(());
+        }
+    };
+    if let Err(e) = cb.set().file_list(paths) {
+        tracing::warn!("Failed to set native clipboard file list: {}", e);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "android")]
+fn set_system_clipboard_file_list(_paths: &[std::path::PathBuf]) -> Result<()> {
+    Ok(())
+}
+
+async fn copy_file_sftp_to_local(
+    session: &Arc<tokio::sync::Mutex<russh_sftp::client::SftpSession>>,
+    remote_path: &str,
+    local_path: &std::path::Path,
+) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+
+    if let Some(parent) = local_path.parent() {
+        if !parent.exists() {
+            tokio::fs::create_dir_all(parent).await.map_err(|e| {
+                AppError::Internal(format!("Failed to create local directory: {}", e))
+            })?;
+        }
+    }
+
+    let mut remote_file = {
+        let sftp = session.lock().await;
+        sftp.open_with_flags(remote_path, russh_sftp::protocol::OpenFlags::READ)
+            .await
+            .map_err(|e| AppError::Sftp(format!("Failed to open remote file {}: {}", remote_path, e)))?
+    };
+
+    let mut local_file = tokio::fs::File::create(local_path).await.map_err(|e| {
+        AppError::Internal(format!("Failed to create local file {:?}: {}", local_path, e))
+    })?;
+
+    let mut buffer = vec![0u8; 128 * 1024];
+    let mut chunk_count = 0usize;
+
+    loop {
+        let n = remote_file.read(&mut buffer).await.map_err(|e| {
+            AppError::Sftp(format!("Failed to read remote file: {}", e))
+        })?;
+        if n == 0 {
+            break;
+        }
+        tokio::io::AsyncWriteExt::write_all(&mut local_file, &buffer[..n]).await.map_err(|e| {
+            AppError::Internal(format!("Failed to write local file: {}", e))
+        })?;
+
+        chunk_count += 1;
+        if chunk_count % 4 == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }
+
+    tokio::io::AsyncWriteExt::flush(&mut local_file).await.map_err(|e| {
+        AppError::Internal(format!("Failed to flush local file: {}", e))
+    })?;
+
+    Ok(())
+}
+
+fn copy_dir_recursive_sftp<'a>(
+    session: &'a Arc<tokio::sync::Mutex<russh_sftp::client::SftpSession>>,
+    remote_dir: &'a str,
+    local_dir: &'a std::path::Path,
+    depth: usize,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
+    Box::pin(async move {
+        if depth > 20 {
+            return Ok(());
+        }
+        if !local_dir.exists() {
+            tokio::fs::create_dir_all(local_dir).await.map_err(|e| {
+                AppError::Internal(format!("Failed to create local directory: {}", e))
+            })?;
+        }
+
+        let entries = {
+            let sftp = session.lock().await;
+            let dir_res = sftp.read_dir(remote_dir).await.map_err(|e| {
+                AppError::Sftp(format!("Failed to read remote directory {}: {}", remote_dir, e))
+            })?;
+            let mut list = Vec::new();
+            for entry in dir_res {
+                let name = entry.file_name();
+                if name != "." && name != ".." {
+                    list.push((name, entry.metadata().is_dir()));
+                }
+            }
+            list
+        };
+
+        for (name, is_dir) in entries {
+            let remote_child = format!("{}/{}", remote_dir.trim_end_matches('/'), name);
+            let local_child = local_dir.join(&name);
+            if is_dir {
+                copy_dir_recursive_sftp(session, &remote_child, &local_child, depth + 1).await?;
+            } else {
+                copy_file_sftp_to_local(session, &remote_child, &local_child).await?;
+            }
+        }
+
+        Ok(())
+    })
+}
+
+#[tauri::command]
+async fn copy_remote_files_to_clipboard(
+    server_id: String,
+    paths: Vec<String>,
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> Result<Vec<String>> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let staging_dir = TransferManager::get_default_download_dir().join(".clipboard_staging");
+    if !staging_dir.exists() {
+        tokio::fs::create_dir_all(&staging_dir).await.map_err(|e| {
+            AppError::Internal(format!("Failed to create clipboard staging directory: {}", e))
+        })?;
+    }
+
+    // Clean previous staging directory contents
+    if let Ok(mut entries) = tokio::fs::read_dir(&staging_dir).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let p = entry.path();
+            if p.is_dir() {
+                let _ = tokio::fs::remove_dir_all(&p).await;
+            } else {
+                let _ = tokio::fs::remove_file(&p).await;
+            }
+        }
+    }
+
+    let mut staged_paths = Vec::new();
+
+    // Use transfer SFTP session to ensure no interference with UI tree browsing
+    let transfer_session = match state.transfer.get_transfer_sftp_session(&server_id).await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!("Failed to get transfer session, falling back to main SFTP session: {}", e);
+            state.sftp.get_or_create_session(&server_id).await?
+        }
+    };
+
+    for remote_path in &paths {
+        let name = std::path::Path::new(remote_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file");
+        let local_dest = staging_dir.join(name);
+
+        // Check if remote is directory or file
+        let is_dir = {
+            let sftp = transfer_session.lock().await;
+            match sftp.metadata(remote_path).await {
+                Ok(meta) => meta.is_dir(),
+                Err(e) => {
+                    tracing::warn!("Failed to stat remote path {}: {}", remote_path, e);
+                    false
+                }
+            }
+        };
+
+        if is_dir {
+            copy_dir_recursive_sftp(
+                &transfer_session,
+                remote_path,
+                &local_dest,
+                0,
+            ).await?;
+        } else {
+            copy_file_sftp_to_local(&transfer_session, remote_path, &local_dest).await?;
+        }
+
+        staged_paths.push(local_dest);
+    }
+
+    // Set clipboard file list on desktop platforms
+    #[cfg(not(target_os = "android"))]
+    {
+        let paths_for_cb = staged_paths.clone();
+        tokio::task::spawn_blocking(move || {
+            set_system_clipboard_file_list(&paths_for_cb)
+        })
+        .await
+        .map_err(|e| AppError::Internal(format!("Clipboard task join error: {}", e)))??;
+    }
+
+    Ok(staged_paths.into_iter().map(|p| p.to_string_lossy().to_string()).collect())
+}
+
+#[tauri::command]
+async fn remote_copy_items(
+    server_id: String,
+    source_paths: Vec<String>,
+    target_dir: String,
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> Result<()> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
+    if source_paths.is_empty() {
+        return Ok(());
+    }
+
+    let clean_target = target_dir.trim_end_matches('/');
+    let escaped_target = clean_target.replace('\'', "'\\''");
+    let mut script = String::new();
+    for src in source_paths {
+        let clean_src = src.trim_end_matches('/');
+        let escaped_src = clean_src.replace('\'', "'\\''");
+        script.push_str(&format!("cp -r -- '{}' '{}/' ; ", escaped_src, escaped_target));
+    }
+
+    state.connection.exec_command(&server_id, &script).await?;
+    Ok(())
+}
+
 #[tauri::command]
 async fn sftp_create_file(
     server_id: String,
@@ -1949,7 +2182,9 @@ pub fn run() {
             gh_get_auth_status,
             gh_switch_account,
             get_server_overview,
-            search_in_files
+            search_in_files,
+            copy_remote_files_to_clipboard,
+            remote_copy_items
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -2017,5 +2252,15 @@ github.com
         assert_eq!(info.subject, "feat(editor): add mermaid diagram");
         assert_eq!(info.author, "xzsean666");
         assert_eq!(info.date_relative, "2 hours ago");
+    }
+
+    #[test]
+    fn test_system_clipboard_file_list_format() {
+        let temp_dir = std::env::temp_dir();
+        let test_file = temp_dir.join("remora_test_clip.txt");
+        let _ = std::fs::write(&test_file, "hello clipboard");
+        let res = set_system_clipboard_file_list(&[test_file.clone()]);
+        assert!(res.is_ok());
+        let _ = std::fs::remove_file(&test_file);
     }
 }

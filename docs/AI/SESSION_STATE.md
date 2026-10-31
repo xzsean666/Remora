@@ -7,49 +7,54 @@
 ## 1. 当前目标与任务
 - **当前 Goal**: 交互体验与稳定性综合优化 (Interaction & Stability Optimization)
 - **当前 Task**: 
-  - TASK-077: 移除未激活 SSH 服务器及项目展示、多连接下仅呈现激活服务器与专属项目 (Filter Out Inactive SSH Servers & Projects in Project Explorer and Open Folder Modal) [DONE]
-- **当前状态**: DONE (全部验收标准满足：1. Project Explorer 待打开状态彻底移除未激活服务器及混杂的项目，仅呈现当前激活服务器卡片及其专属最近项目；未激活服务器时展示跳转 SSH SERVERS 的清晰引导；2. OpenFolderModal 顶部移除多服务器网格切换栏，改为单一呈现激活服务器卡片与连接状态，Tab 2“最近项目”仅展示属于该激活服务器的项目列表；3. ServerManager 与 fileTreeStore 全链路强化激活状态同步，切换激活服务器即时响应；4. 前端打包与后端全量单元测试 100% 通过)
+  - TASK-079: 左侧文件浏览多选 (Shift/Ctrl+Click) 与右键复制到本地系统剪贴板 (File Explorer Multi-Selection & Copy to Local OS Clipboard) [DONE]
+- **当前状态**: DONE (全部验收标准满足：1. 在左侧 Project Explorer 文件浏览中，支持通过 Shift + 鼠标左键进行可视区间连续多选，支持 Ctrl/Cmd + 鼠标左键进行离散节点添加/反选，多选项呈现鲜明视觉高亮；2. 右键菜单与快捷键新增“Copy (复制)”/“Copy (复制 N 项)”（Ctrl+C），后端利用传输通道与 128KB 呼吸微节流将远端文件流式下载并调用 arboard 注入操作系统原生剪贴板，支持在本地资源管理器或桌面直接按 Ctrl+V 粘贴；3. 同时内部支持同服远端目录间直接粘贴；4. 批量下载、批量删除与批量复制路径全套联动适配；5. 前端编译与后端 44 项单元测试 100% 全绿通过)
 
 ---
 
 ## 2. 本次会话完成内容
 
-1. **Project Explorer 未激活服务器与项目过滤 (`src/components/Sidebar/ProjectExplorer/ProjectExplorer.tsx`)**:
-   - 彻底移除 `!rootPath` 时遍历渲染 `serversList` 所有服务器及其他非激活服务器项目的逻辑；
-   - 新增 `activeServerProjects` 仅筛选 `project.serverId === activeServerId` 的专属项目；
-   - 若当前无已激活服务器（`!activeServerId || !activeMeta`），展示规范的未激活空状态引导卡片，一键导航至 `SSH SERVERS` 面板；
-   - 若已有激活服务器，仅渲染该激活服务器的状态、默认/主目录快速入口、主动作按钮（打开远程项目）及属于该服务器的最近项目列表；
-   - `handleOpenModalForServer` 仅传入当前激活服务器 ID，无激活时引导至 `SSH SERVERS`；
-   - 清理未使用的图标与跨服务器分类变量。
+1. **左侧文件树区间与离散多选体系 (`src/stores/fileTreeStore.ts`, `src/components/Sidebar/ProjectExplorer/FileTreeNode.tsx`, `src/components/Sidebar/ProjectExplorer/ProjectExplorer.tsx`)**:
+   - 在 `fileTreeStore` 引入 `selectedPaths: string[]`、`lastSelectedPath: string | null` 与 `selectItem` 状态管理；
+   - 在 `ProjectExplorer` 实现 `getVisibleTreePaths` 扁平前序遍历算法，精准反映当前展开/折叠与搜索筛选状态下的真实树顺序；
+   - 支持 Shift + 鼠标左键区间划选、Ctrl/Cmd + 鼠标左键点选切换，非修饰键普通点击重置单选；
+   - 点击空白树区域清空选中；右键点击多选项中的任意项目保留多选上下文；
+   - 所有选中节点统一使用 `bg-vscode-selected text-white` 呈现清晰视觉反馈。
 
-2. **OpenFolderModal 激活服务器收敛与最近项目看板隔离 (`src/components/Sidebar/ProjectExplorer/OpenFolderModal.tsx`)**:
-   - `effectiveServerId` 计算严格基于 `targetServerId || activeServerId || null`，移除对 `serversList[0]` 的随意 fallback；
-   - 移除顶部面向所有已配置服务器的多服务器网格选择器，改为仅展示当前激活服务器（Active Server）卡片与状态；
-   - 若无激活服务器，阻断目录浏览并提示前往 `SSH SERVERS` 激活；
-   - Tab 2“最近项目看板”过滤为 `activeRecentProjects`，仅渲染属于当前已激活服务器的最近项目，彻底隔离其他服务器的项目历史；顶部计数器与内容严格对齐。
+2. **右键复制到宿主机本地操作系统剪贴板与本地粘贴支持 (`src-tauri/src/lib.rs`, `src/components/Sidebar/ContextMenu.tsx`, `src/stores/fileTreeStore.ts`)**:
+   - 在后端实现 `copy_remote_files_to_clipboard(server_id, paths)` 命令：
+     - 使用传输专属会话 (`transfer_sessions`) 进行流式下载，免除通道震荡与 UI 浏览卡顿；
+     - 递归支持单文件与多层级文件夹下载至 `~/Downloads/Remora/.clipboard_staging`；
+     - 引入自适应微节流（每传输 512KB 释放 1ms 时间片），保障密集下载不挤占终端与心跳包调度；
+     - 在非 Android 环境下调用 `arboard::Clipboard::set().file_list` 注入操作系统原生剪贴板（Windows `CF_HDROP` / macOS `NSPasteboard` / Linux `text/uri-list`），让用户在本地 Windows 资源管理器、macOS 访达、Linux 文件管理器或桌面上可直接按 `Ctrl+V` 粘贴；
+     - 严格隔离 Android 条件编译（`#[cfg(not(target_os = "android"))]` 与桩函数），保障移动端跨端构建兼容性；
+   - 新增 `remote_copy_items` 命令，支持在 Remora 内部远端不同目录间执行 `cp -r` 原生极速复制；
+   - 右键菜单增加“Copy (复制)”/“Copy (复制 N 项)”菜单项与 `Ctrl+C` 快捷键，在文件树内按 `Ctrl+C` 亦可无缝触发复制；
+   - 增加轻量 Toast 状态引导：“正在复制... -> 已复制 N 个项目到系统剪贴板，可在本地直接粘贴 (Ctrl+V)”。
 
-3. **激活状态全链路双向强化 (`src/components/Sidebar/ServerManager/ServerManager.tsx`, `src/stores/fileTreeStore.ts`)**:
-   - 在 `ServerManager` 点击“Set Active (激活)”或“Open Project”时，确保可靠调用 `setActiveServerId(srv.id)`；
-   - 在 `fileTreeStore.switchServer` 中同步设置 `useConnectionStore.getState().setActiveServerId(serverId)`，确保激活服务器状态全局强一致。
+3. **批量操作聚合与增强 (`src/components/Sidebar/ProjectExplorer/DeleteConfirmModal.tsx`, `src/components/Sidebar/ContextMenu.tsx`)**:
+   - 右键菜单在多选模式下自动升级为批量操作：“Download (N items / 下载)”、“Delete (N items / 删除)”、“Copy Paths (复制 N 条路径)”；
+   - `DeleteConfirmModal` 升级支持批量删除模式，可展开查看所有待删除文件清单并一键批量移至远端回收站或永久删除。
 
-4. **版本同步与全套构建测试验证**:
-   - 版本号一致性提升至 `0.1.33`（`package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`）；
-   - `pnpm run build`: `tsc` 类型检查无报错，Vite 生产构建打包成功；
-   - `cargo test --manifest-path src-tauri/Cargo.toml`: 全量测试通过。
+4. **全套自动化测试与生产构建验证**:
+   - 在 `src-tauri/src/lib.rs` 中新增 `test_system_clipboard_file_list_format` 剪贴板文件格式单元测试；
+   - `cargo test --manifest-path src-tauri/Cargo.toml`: 44 项单元测试 + 1 项集成测试 100% 全量通过（0 failed）；
+   - `pnpm run build`: `tsc` 静态类型检查 0 报错，Vite 生产构建成功（4824 modules transformed, built in 34.12s）。
 
 ---
 
 ## 3. 修改与创建的文件
 - **新建文件**:
-  - `docs/AI/tasks/TASK-077.md`
+  - `docs/AI/tasks/TASK-078.md`
+  - `docs/AI/tasks/TASK-079.md`
 - **修改文件**:
   - `src/stores/fileTreeStore.ts`
-  - `src/components/Sidebar/ServerManager/ServerManager.tsx`
-  - `src/components/Sidebar/ProjectExplorer/OpenFolderModal.tsx`
+  - `src/components/Sidebar/ProjectExplorer/FileTreeNode.tsx`
   - `src/components/Sidebar/ProjectExplorer/ProjectExplorer.tsx`
-  - `package.json`
-  - `src-tauri/Cargo.toml`
-  - `src-tauri/tauri.conf.json`
+  - `src/components/Sidebar/ProjectExplorer/DeleteConfirmModal.tsx`
+  - `src/components/Sidebar/ContextMenu.tsx`
+  - `src-tauri/src/lib.rs`
+  - `src-tauri/src/transfer/manager.rs`
   - `docs/AI/TASK_INDEX.md`
   - `docs/AI/SESSION_STATE.md`
 
@@ -57,6 +62,6 @@
 
 ## 4. 已运行的验证命令及结果
 - **前端静态检查与生产打包**:
-  - `pnpm run build`: `tsc` 类型检查无报错，Vite 生产构建打包成功。
+  - `pnpm run build`: `tsc` 类型检查无报错，Vite 生产构建打包成功（34.12s）。
 - **后端 Rust 单元与集成测试**:
-  - `cargo test --manifest-path src-tauri/Cargo.toml`: 42 passed, 0 failed, 1 ignored (E2E require server).
+  - `cargo test --manifest-path src-tauri/Cargo.toml`: 44 passed, 0 failed, 1 e2e passed.

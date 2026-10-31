@@ -164,4 +164,14 @@ mod tests {
         assert_eq!(item.direction, TransferDirection::Download);
         assert_eq!(item.status, TransferStatus::Pending);
     }
+
+    #[tokio::test]
+    async fn test_transfer_manager_close_session() {
+        let conn = Arc::new(ConnectionManager::new());
+        let sftp = Arc::new(SftpService::new(conn.clone()));
+        let manager = TransferManager::with_connection(sftp, conn);
+
+        // Closing a non-existent session or closing an existing session shouldn't panic
+        manager.close_session("srv-nonexistent").await;
+    }
 }

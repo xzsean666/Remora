@@ -150,16 +150,35 @@ impl TerminalSession {
             while let Some(msg) = read_half.wait().await {
                 match msg {
                     ChannelMsg::Data { ref data } => {
-                        if on_data.send(data.to_vec()).is_err() {
+                        let mut sent = false;
+                        for _ in 0..3 {
+                            if on_data.send(data.to_vec()).is_ok() {
+                                sent = true;
+                                break;
+                            }
+                            tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+                        }
+                        if !sent {
+                            warn!("Failed to deliver terminal data after retries for session {}", session_id_clone);
                             break;
                         }
                     }
                     ChannelMsg::ExtendedData { ref data, .. } => {
-                        if on_data.send(data.to_vec()).is_err() {
+                        let mut sent = false;
+                        for _ in 0..3 {
+                            if on_data.send(data.to_vec()).is_ok() {
+                                sent = true;
+                                break;
+                            }
+                            tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+                        }
+                        if !sent {
+                            warn!("Failed to deliver terminal extended data after retries for session {}", session_id_clone);
                             break;
                         }
                     }
                     ChannelMsg::Eof | ChannelMsg::Close => {
+                        info!("Terminal channel closed or reached EOF for session {}", session_id_clone);
                         break;
                     }
                     _ => {}

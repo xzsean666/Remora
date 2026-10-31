@@ -17,6 +17,7 @@ interface FileTreeNodeProps {
   onInternalDrop?: (e: React.DragEvent, targetDir: string) => void;
   onPaste?: (targetDir: string) => void;
   filterQuery?: string;
+  visiblePaths?: string[];
 }
 
 function hasMatchingChild(
@@ -41,10 +42,14 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
   onInternalDrop,
   onPaste,
   filterQuery = "",
+  visiblePaths,
 }) => {
   const rootPath = useFileTreeStore((s) => s.rootPath);
   const isExpandedInStore = useFileTreeStore((s) => s.expandedPaths.includes(entry.path));
-  const isSelected = useFileTreeStore((s) => s.selectedPath === entry.path);
+  const isSelected = useFileTreeStore((s) => s.selectedPaths.includes(entry.path));
+  const selectedPaths = useFileTreeStore((s) => s.selectedPaths);
+  const selectItem = useFileTreeStore((s) => s.selectItem);
+  const copySelectedItemsToClipboard = useFileTreeStore((s) => s.copySelectedItemsToClipboard);
   const isLoading = useFileTreeStore((s) => entry.is_dir && s.loadingPaths.includes(entry.path));
   const isDragOver = useFileTreeStore((s) => entry.is_dir && s.dragOverPath === entry.path);
   const children = useFileTreeStore((s) => entry.is_dir ? s.tree[entry.path] || EMPTY_CHILDREN : EMPTY_CHILDREN);
@@ -53,7 +58,6 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
   const currentServerId = useFileTreeStore((s) => s.currentServerId);
 
   const toggleExpand = useFileTreeStore((s) => s.toggleExpand);
-  const setSelectedPath = useFileTreeStore((s) => s.setSelectedPath);
   const setDragOverPath = useFileTreeStore((s) => s.setDragOverPath);
   const createFile = useFileTreeStore((s) => s.createFile);
   const createDir = useFileTreeStore((s) => s.createDir);
@@ -140,8 +144,13 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
 
   const handleClick = (e: React.MouseEvent) => {
     e.stopPropagation();
-    setSelectedPath(entry.path);
-    if (!entry.is_dir) {
+    selectItem(entry.path, {
+      shiftKey: e.shiftKey,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      visiblePaths,
+    });
+    if (!entry.is_dir && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
       onOpenFile?.(entry.path, true);
     }
   };
@@ -158,7 +167,10 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    setSelectedPath(entry.path);
+    const currentSelected = useFileTreeStore.getState().selectedPaths;
+    if (!currentSelected.includes(entry.path)) {
+      selectItem(entry.path);
+    }
     setContextMenuPos({ x: e.clientX, y: e.clientY });
   };
 
@@ -343,6 +355,7 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
               onInternalDrop={onInternalDrop}
               onPaste={onPaste}
               filterQuery={filterQuery}
+              visiblePaths={visiblePaths}
             />
           ))}
 
@@ -387,14 +400,24 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
           x={contextMenuPos.x}
           y={contextMenuPos.y}
           isDir={entry.is_dir}
+          selectedCount={selectedPaths.length > 1 && selectedPaths.includes(entry.path) ? selectedPaths.length : 1}
           onClose={() => setContextMenuPos(null)}
+          onCopy={currentServerId ? () => copySelectedItemsToClipboard(currentServerId) : undefined}
           onNewFile={entry.is_dir ? () => setCreatingType("file") : undefined}
           onNewFolder={entry.is_dir ? () => setCreatingType("dir") : undefined}
           onPaste={onPaste ? () => onPaste(entry.is_dir ? entry.path : parentPath) : undefined}
           onRename={() => setIsRenaming(true)}
-          onDelete={() => requestDelete(entry.path, entry.name, entry.is_dir)}
+          onDelete={() => requestDelete(entry.path, entry.name, entry.is_dir, true)}
           onRefresh={entry.is_dir ? () => refreshPath(entry.path) : undefined}
-          onCopyPath={() => copyTextToClipboard(entry.path, { toastLabel: `已复制路径: ${entry.name}` })}
+          onCopyPath={() => {
+            if (selectedPaths.length > 1 && selectedPaths.includes(entry.path)) {
+              copyTextToClipboard(selectedPaths.join("\n"), {
+                toastLabel: `已复制 ${selectedPaths.length} 条路径`,
+              });
+            } else {
+              copyTextToClipboard(entry.path, { toastLabel: `已复制路径: ${entry.name}` });
+            }
+          }}
           onCopyRelativePath={() => copyTextToClipboard(relPath, { toastLabel: `已复制相对路径: ${relPath}` })}
           onOpenInTerminal={() => {
             const targetDir = entry.is_dir ? entry.path : parentPath;
@@ -423,7 +446,20 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
           onDownload={
             currentServerId
               ? () => {
-                  if (entry.is_dir) {
+                  if (selectedPaths.length > 1 && selectedPaths.includes(entry.path)) {
+                    for (const p of selectedPaths) {
+                      const parts = p.split("/");
+                      parts.pop();
+                      const parent = parts.join("/") || rootPath || "/";
+                      const itemEntry = useFileTreeStore.getState().tree[parent]?.find((e) => e.path === p);
+                      if (itemEntry?.is_dir) {
+                        downloadFolder(currentServerId, p);
+                      } else {
+                        downloadFile(currentServerId, p);
+                      }
+                    }
+                    showClipboardToast(`已开始下载选中的 ${selectedPaths.length} 个项目`);
+                  } else if (entry.is_dir) {
                     downloadFolder(currentServerId, entry.path);
                     showClipboardToast(`已开始打包下载文件夹: ${entry.name}`);
                   } else {
