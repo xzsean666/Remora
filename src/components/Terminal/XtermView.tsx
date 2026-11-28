@@ -447,19 +447,52 @@ export const XtermView: React.FC<XtermViewProps> = ({ session, isActive }) => {
     let textareaClearTimer: ReturnType<typeof setTimeout> | null = null;
     let connectTimeout: ReturnType<typeof setTimeout> | null = null;
 
-    // Track IME composition lifecycle to guard against duplicate input emissions
+    // Track IME composition lifecycle and paste payloads to guard against duplicate input emissions
     let isComposing = false;
     let lastCompositionEndTime = 0;
     let lastComposedText = "";
     let lastSentData = "";
     let lastSentTime = 0;
+    let lastPastedData = "";
+    let lastPastedTime = 0;
 
     const textarea = term.textarea;
+    const termElement = term.element;
+
+    const handlePaste = (e: ClipboardEvent) => {
+      const text = e.clipboardData?.getData("text/plain");
+      if (text) {
+        lastPastedData = text;
+        lastPastedTime = performance.now();
+      }
+
+      // Prevent the browser's default DOM paste insertion into the hidden helper textarea.
+      // xterm.js handles paste by reading e.clipboardData directly and emitting it to terminal,
+      // but upstream xterm.js omits e.preventDefault(). This causes the browser to dump the pasted
+      // text into the helper textarea. When the user subsequently enters Chinese (IME),
+      // xterm's CompositionHelper calculates offsets against this stale residue or diffs it,
+      // causing the previously pasted text to be re-emitted ("重复粘贴一次").
+      e.preventDefault();
+
+      if (textarea) {
+        textarea.value = "";
+      }
+      setTimeout(() => {
+        if (textarea && !isComposing) {
+          textarea.value = "";
+        }
+      }, 0);
+    };
+
     const handleCompositionStart = () => {
       isComposing = true;
       if (textareaClearTimer) {
         clearTimeout(textareaClearTimer);
         textareaClearTimer = null;
+      }
+      // Ensure hidden textarea is completely empty before xterm's CompositionHelper computes composition start index
+      if (textarea) {
+        textarea.value = "";
       }
     };
 
@@ -482,9 +515,13 @@ export const XtermView: React.FC<XtermViewProps> = ({ session, isActive }) => {
     };
 
     if (textarea) {
-      textarea.addEventListener("compositionstart", handleCompositionStart);
-      textarea.addEventListener("compositionupdate", handleCompositionUpdate);
-      textarea.addEventListener("compositionend", handleCompositionEnd);
+      textarea.addEventListener("paste", handlePaste, true);
+      textarea.addEventListener("compositionstart", handleCompositionStart, true);
+      textarea.addEventListener("compositionupdate", handleCompositionUpdate, true);
+      textarea.addEventListener("compositionend", handleCompositionEnd, true);
+    }
+    if (termElement) {
+      termElement.addEventListener("paste", handlePaste, true);
     }
 
     let tmuxSafetyTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -693,8 +730,20 @@ export const XtermView: React.FC<XtermViewProps> = ({ session, isActive }) => {
       const timeSinceComposition = now - lastCompositionEndTime;
       const timeSinceLastSend = now - lastSentTime;
 
-      // High-precision IME deduplication guard
-      const isRecentComposition = isComposing || timeSinceComposition < 150;
+      // 1. Stale paste re-emission guard during IME:
+      // If xterm's CompositionHelper or textarea diff attempts to re-emit the text that was
+      // previously pasted while we are composing or shortly after composition, drop it!
+      const isRecentComposition = isComposing || (lastCompositionEndTime > 0 && timeSinceComposition < 250);
+      if (
+        isRecentComposition &&
+        lastPastedData &&
+        inputData === lastPastedData &&
+        now - lastPastedTime < 60000
+      ) {
+        return;
+      }
+
+      // 2. High-precision IME deduplication guard
       const isCjkOrMultiChar = inputData.length > 1 || /[^\x00-\x7F]/.test(inputData);
       if (
         isRecentComposition &&
@@ -795,10 +844,14 @@ export const XtermView: React.FC<XtermViewProps> = ({ session, isActive }) => {
       if (copyToastTimerRef.current) clearTimeout(copyToastTimerRef.current);
       flushPendingClearBuffer();
       osc52Disposable.dispose();
+      if (termElement) {
+        termElement.removeEventListener("paste", handlePaste, true);
+      }
       if (textarea) {
-        textarea.removeEventListener("compositionstart", handleCompositionStart);
-        textarea.removeEventListener("compositionupdate", handleCompositionUpdate);
-        textarea.removeEventListener("compositionend", handleCompositionEnd);
+        textarea.removeEventListener("paste", handlePaste, true);
+        textarea.removeEventListener("compositionstart", handleCompositionStart, true);
+        textarea.removeEventListener("compositionupdate", handleCompositionUpdate, true);
+        textarea.removeEventListener("compositionend", handleCompositionEnd, true);
       }
       if (momentumRafId !== null) {
         cancelAnimationFrame(momentumRafId);

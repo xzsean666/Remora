@@ -47,6 +47,33 @@ log_error() {
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}"
 
+# 自动提升当前 shell 进程及其子进程的文件描述符上限 (避免 Tauri CLI / Vite / Cargo 在多文件遍历与打包阶段触发 Too many open files (EMFILE) 崩溃)
+CURRENT_NOFILE=$(ulimit -Sn 2>/dev/null || echo 1024)
+if [ "${CURRENT_NOFILE}" != "unlimited" ] && [ "${CURRENT_NOFILE}" -lt 65535 ] 2>/dev/null; then
+  TARGET_NOFILE=65535
+  HARD_NOFILE=$(ulimit -Hn 2>/dev/null || echo 65535)
+  if [ "${HARD_NOFILE}" != "unlimited" ] && [ "${TARGET_NOFILE}" -gt "${HARD_NOFILE}" ] 2>/dev/null; then
+    TARGET_NOFILE="${HARD_NOFILE}"
+  fi
+  if ulimit -n "${TARGET_NOFILE}" 2>/dev/null; then
+    log_info "自动提升系统文件描述符上限: ${CURRENT_NOFILE} -> $(ulimit -Sn 2>/dev/null || echo "${TARGET_NOFILE}")"
+  fi
+fi
+
+# 自动检测与提升 Linux inotify 实例限制 (避免 Tauri CLI 文件监听器因 max_user_instances 耗尽触发 Too many open files 崩溃)
+if [ -f "/proc/sys/fs/inotify/max_user_instances" ]; then
+  CURRENT_INSTANCES=$(cat /proc/sys/fs/inotify/max_user_instances 2>/dev/null || echo 128)
+  if [ "${CURRENT_INSTANCES}" -lt 512 ] 2>/dev/null; then
+    if [ "$(id -u)" -eq 0 ]; then
+      sysctl -w fs.inotify.max_user_instances=1024 >/dev/null 2>&1 || true
+      sysctl -w fs.inotify.max_user_watches=524288 >/dev/null 2>&1 || true
+      log_info "自动提升 Linux inotify 实例上限: ${CURRENT_INSTANCES} -> $(cat /proc/sys/fs/inotify/max_user_instances 2>/dev/null || echo 1024)"
+    else
+      log_warn "当前 Linux inotify 实例上限较低 (${CURRENT_INSTANCES})，若构建失败建议执行: sudo sysctl -w fs.inotify.max_user_instances=1024"
+    fi
+  fi
+fi
+
 # 自动加载 .env 环境变量 (如果存在，用于读取 Android 签名密钥等配置)
 if [ -f "${SCRIPT_DIR}/.env" ]; then
   set -a

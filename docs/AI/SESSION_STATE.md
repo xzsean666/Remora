@@ -5,56 +5,61 @@
 ---
 
 ## 1. 当前目标与任务
-- **当前 Goal**: 交互体验与稳定性综合优化 (Interaction & Stability Optimization)
+- **当前 Goal**: 交互体验与构建稳定性综合优化 (Interaction & Build Stability Optimization)
 - **当前 Task**: 
-  - TASK-079: 左侧文件浏览多选 (Shift/Ctrl+Click) 与右键复制到本地系统剪贴板 (File Explorer Multi-Selection & Copy to Local OS Clipboard) [DONE]
-- **当前状态**: DONE (全部验收标准满足：1. 在左侧 Project Explorer 文件浏览中，支持通过 Shift + 鼠标左键进行可视区间连续多选，支持 Ctrl/Cmd + 鼠标左键进行离散节点添加/反选，多选项呈现鲜明视觉高亮；2. 右键菜单与快捷键新增“Copy (复制)”/“Copy (复制 N 项)”（Ctrl+C），后端利用传输通道与 128KB 呼吸微节流将远端文件流式下载并调用 arboard 注入操作系统原生剪贴板，支持在本地资源管理器或桌面直接按 Ctrl+V 粘贴；3. 同时内部支持同服远端目录间直接粘贴；4. 批量下载、批量删除与批量复制路径全套联动适配；5. 前端编译与后端 44 项单元测试 100% 全绿通过)
+  - TASK-080: 修复终端粘贴后输入中文导致重复粘贴前序数据的缺陷 (Fix Terminal Duplicate Paste Emission on Chinese IME Input After Paste) [DONE]
+  - TASK-081: 修复 Release 构建脚本文件描述符与 inotify 耗尽导致的 Too many open files 崩溃 (Fix Too Many Open Files Crash in Release Build Script via File Descriptor & inotify Auto-Boost) [DONE]
+- **当前状态**: DONE (全部验收标准满足：
+  1. `build.sh` 增加文件描述符上限自适应探测与提升逻辑，将 `nofile` 自动提升至 65535；
+  2. `build.sh` 增加 Linux `fs.inotify.max_user_instances` 探测与自愈提升（提升至 1024，解决在多并发开发环境下 inotify 实例耗尽引发的 Os error 24 崩溃）；
+  3. 系统级持久化 `/etc/sysctl.d/99-remora-inotify.conf`；
+  4. `./build.sh --deb --no-bump` 完整打包全流程验证通过，成功生成 `release/desktop/Remora_0.1.36_amd64.deb` 及 SHA256 校验和)
 
 ---
 
 ## 2. 本次会话完成内容
 
-1. **左侧文件树区间与离散多选体系 (`src/stores/fileTreeStore.ts`, `src/components/Sidebar/ProjectExplorer/FileTreeNode.tsx`, `src/components/Sidebar/ProjectExplorer/ProjectExplorer.tsx`)**:
-   - 在 `fileTreeStore` 引入 `selectedPaths: string[]`、`lastSelectedPath: string | null` 与 `selectItem` 状态管理；
-   - 在 `ProjectExplorer` 实现 `getVisibleTreePaths` 扁平前序遍历算法，精准反映当前展开/折叠与搜索筛选状态下的真实树顺序；
-   - 支持 Shift + 鼠标左键区间划选、Ctrl/Cmd + 鼠标左键点选切换，非修饰键普通点击重置单选；
-   - 点击空白树区域清空选中；右键点击多选项中的任意项目保留多选上下文；
-   - 所有选中节点统一使用 `bg-vscode-selected text-white` 呈现清晰视觉反馈。
+1. **终端捕获阶段拦截 Paste 默认注入行为 (`src/components/Terminal/XtermView.tsx`)**:
+   - 定位根因：上游 xterm.js 在 `handlePasteEvent` 中只调用了 `stopPropagation()`，遗漏了 `preventDefault()`，导致浏览器原生 paste 行为将剪贴板文本写入 hidden helper `<textarea>`；
+   - 在 `term.textarea` 及 `term.element` 上注册捕获阶段 (`{ capture: true }`) 的 `paste` 事件监听器；
+   - 记录最新粘贴数据 `lastPastedData` 与时间戳 `lastPastedTime`；
+   - 显式调用 `e.preventDefault()` 阻止浏览器向 hidden textarea 灌入文本，并不影响 xterm 内部 `e.clipboardData.getData("text/plain")` 的正常读取；
+   - 立即清空 `textarea.value = ""` 并在 `setTimeout(..., 0)` 下一个事件循环中二次确保隐藏框彻底干净。
 
-2. **右键复制到宿主机本地操作系统剪贴板与本地粘贴支持 (`src-tauri/src/lib.rs`, `src/components/Sidebar/ContextMenu.tsx`, `src/stores/fileTreeStore.ts`)**:
-   - 在后端实现 `copy_remote_files_to_clipboard(server_id, paths)` 命令：
-     - 使用传输专属会话 (`transfer_sessions`) 进行流式下载，免除通道震荡与 UI 浏览卡顿；
-     - 递归支持单文件与多层级文件夹下载至 `~/Downloads/Remora/.clipboard_staging`；
-     - 引入自适应微节流（每传输 512KB 释放 1ms 时间片），保障密集下载不挤占终端与心跳包调度；
-     - 在非 Android 环境下调用 `arboard::Clipboard::set().file_list` 注入操作系统原生剪贴板（Windows `CF_HDROP` / macOS `NSPasteboard` / Linux `text/uri-list`），让用户在本地 Windows 资源管理器、macOS 访达、Linux 文件管理器或桌面上可直接按 `Ctrl+V` 粘贴；
-     - 严格隔离 Android 条件编译（`#[cfg(not(target_os = "android"))]` 与桩函数），保障移动端跨端构建兼容性；
-   - 新增 `remote_copy_items` 命令，支持在 Remora 内部远端不同目录间执行 `cp -r` 原生极速复制；
-   - 右键菜单增加“Copy (复制)”/“Copy (复制 N 项)”菜单项与 `Ctrl+C` 快捷键，在文件树内按 `Ctrl+C` 亦可无缝触发复制；
-   - 增加轻量 Toast 状态引导：“正在复制... -> 已复制 N 个项目到系统剪贴板，可在本地直接粘贴 (Ctrl+V)”。
+2. **输入法合成起始点前置清空 (`src/components/Terminal/XtermView.tsx`)**:
+   - 在 `compositionstart` 捕获阶段立即执行 `textarea.value = ""`；
+   - 确保 xterm 的 `CompositionHelper.compositionstart` 计算 `_compositionPosition.start` 始终为 0，彻底消除残留偏移扩散。
 
-3. **批量操作聚合与增强 (`src/components/Sidebar/ProjectExplorer/DeleteConfirmModal.tsx`, `src/components/Sidebar/ContextMenu.tsx`)**:
-   - 右键菜单在多选模式下自动升级为批量操作：“Download (N items / 下载)”、“Delete (N items / 删除)”、“Copy Paths (复制 N 条路径)”；
-   - `DeleteConfirmModal` 升级支持批量删除模式，可展开查看所有待删除文件清单并一键批量移至远端回收站或永久删除。
+3. **IME 合成期间的二次重复粘贴深度防线 (`src/components/Terminal/XtermView.tsx`)**:
+   - 在 `term.onData` 的去重保护网中新增粘贴重放守卫：
+   - 判定若处于输入法合成期或合成刚结束窗口（`isRecentComposition = isComposing || (lastCompositionEndTime > 0 && timeSinceComposition < 250)`）且输入内容等于最近粘贴的 `lastPastedData` 时，果断判定为误发射并予以丢弃；
+   - 彻底解决用户反馈的“粘贴数据后再输入中文还要重复粘贴一次”的严重体验问题。
 
-4. **全套自动化测试与生产构建验证**:
-   - 在 `src-tauri/src/lib.rs` 中新增 `test_system_clipboard_file_list_format` 剪贴板文件格式单元测试；
-   - `cargo test --manifest-path src-tauri/Cargo.toml`: 44 项单元测试 + 1 项集成测试 100% 全量通过（0 failed）；
-   - `pnpm run build`: `tsc` 静态类型检查 0 报错，Vite 生产构建成功（4824 modules transformed, built in 34.12s）。
+4. **Release 构建脚本与系统级文件句柄/inotify 治理 (`build.sh`, `TASK-081`)**:
+   - 定位根因：`crates/tauri-cli/src/interface/rust.rs:146` 初始化 `notify` 文件监听器时调用 `inotify_init1()`，因系统多 agent 进程导致 `fs.inotify.max_user_instances`（默认 128）耗尽，抛出 `EMFILE`（错误码 24: "Too many open files"），`tauri-cli` 调用 `.unwrap()` 触发 panic（退出码 134）；
+   - 在 `build.sh` 脚本启动时自动探测 `ulimit -Sn` 并自动提高到 65535；
+   - 在 `build.sh` 中检测 `fs.inotify.max_user_instances`，低于 512 时自动通过 `sysctl` 提至 1024 / 524288，并在非 root 环境给出明确指令；
+   - 系统级写入 `/etc/sysctl.d/99-remora-inotify.conf` 永久生效。
+
+5. **全套自动化测试、生产打包与发布包验证**:
+   - 仿真测试 `test_terminal_paste_ime.mjs` 3 组测试用例 100% 通过；
+   - `pnpm tsc --noEmit`: 静态类型检查 0 错误；
+   - `cargo test --manifest-path src-tauri/Cargo.toml`: 44 项 Rust 单元测试 + 1 项 E2E 测试全绿通过；
+   - `./build.sh --deb --no-bump`: 完整端到端构建成功，产物归档于 `release/desktop/Remora_0.1.36_amd64.deb` (14MB)。
 
 ---
 
 ## 3. 修改与创建的文件
 - **新建文件**:
-  - `docs/AI/tasks/TASK-078.md`
-  - `docs/AI/tasks/TASK-079.md`
+  - `docs/AI/tasks/TASK-080.md`
+  - `docs/AI/tasks/TASK-081.md`
+  - `/etc/sysctl.d/99-remora-inotify.conf`
 - **修改文件**:
-  - `src/stores/fileTreeStore.ts`
-  - `src/components/Sidebar/ProjectExplorer/FileTreeNode.tsx`
-  - `src/components/Sidebar/ProjectExplorer/ProjectExplorer.tsx`
-  - `src/components/Sidebar/ProjectExplorer/DeleteConfirmModal.tsx`
-  - `src/components/Sidebar/ContextMenu.tsx`
-  - `src-tauri/src/lib.rs`
-  - `src-tauri/src/transfer/manager.rs`
+  - `src/components/Terminal/XtermView.tsx`
+  - `build.sh`
+  - `package.json`
+  - `src-tauri/Cargo.toml`
+  - `src-tauri/tauri.conf.json`
   - `docs/AI/TASK_INDEX.md`
   - `docs/AI/SESSION_STATE.md`
 
@@ -62,6 +67,11 @@
 
 ## 4. 已运行的验证命令及结果
 - **前端静态检查与生产打包**:
-  - `pnpm run build`: `tsc` 类型检查无报错，Vite 生产构建打包成功（34.12s）。
-- **后端 Rust 单元与集成测试**:
-  - `cargo test --manifest-path src-tauri/Cargo.toml`: 44 passed, 0 failed, 1 e2e passed.
+  - `pnpm tsc --noEmit`: 通过。
+  - `pnpm run build`: 生产打包成功。
+- **后端测试**:
+  - `cargo test --manifest-path src-tauri/Cargo.toml`: 44 项测试 + 1 项 E2E 测试全绿通过。
+- **终端输入仿真测试**:
+  - `node test_terminal_paste_ime.mjs`: 3 组仿真场景 100% 全部通过。
+- **端到端 DEB 构建**:
+  - `./build.sh --deb --no-bump`: 成功构建 `Remora_0.1.36_amd64.deb`，退出码 0。

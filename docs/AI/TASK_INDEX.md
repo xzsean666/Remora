@@ -88,21 +88,25 @@
 | **TASK-077** | 移除未激活 SSH 服务器及项目展示、多连接下仅呈现激活服务器与专属项目 (Filter Out Inactive SSH Servers & Projects in Project Explorer and Open Folder Modal) | TASK-002, TASK-004, TASK-010, TASK-076 | **DONE** | `docs/AI/tasks/TASK-077.md` |
 | **TASK-078** | SSH 服务器最近项目折叠支持与文件下载终端防断线传输稳定性治理 (SSH Server Recent Projects Collapsible & File Download Terminal Disconnect Fix) | TASK-002, TASK-004, TASK-005, TASK-076 | **DONE** | `docs/AI/tasks/TASK-078.md` |
 | **TASK-079** | 左侧文件浏览多选 (Shift/Ctrl+Click) 与右键复制到本地系统剪贴板 (File Explorer Multi-Selection & Copy to Local OS Clipboard) | TASK-004, TASK-007, TASK-010, TASK-065, TASK-078 | **DONE** | `docs/AI/tasks/TASK-079.md` |
+| **TASK-080** | 修复终端粘贴后输入中文导致重复粘贴前序数据的缺陷 (Fix Terminal Duplicate Paste Emission on Chinese IME Input After Paste) | TASK-009, TASK-020, TASK-055 | **DONE** | `docs/AI/tasks/TASK-080.md` |
+| **TASK-081** | 修复 Release 构建脚本文件描述符与 inotify 耗尽导致的 Too many open files 崩溃 (Fix Too Many Open Files Crash in Release Build Script via File Descriptor & inotify Auto-Boost) | TASK-015, TASK-048, TASK-066 | **DONE** | `docs/AI/tasks/TASK-081.md` |
 
 ---
 
 ## 2. 任务状态统计
 
-- **已完成 (DONE)**: 80
+- **已完成 (DONE)**: 82
 - **进行中 (IN_PROGRESS)**: 0
 - **待处理 (TODO)**: 0
 - **阻塞中 (BLOCKED)**: 0
-- **总任务数**: 80
+- **总任务数**: 82
 
 ---
 
 ## 3. 项目执行总结
 
+- **TASK-081** 圆满完成：修复 Release 构建脚本文件描述符与 inotify 耗尽导致的 Too many open files 崩溃 (Fix Too Many Open Files Crash in Release Build Script via File Descriptor & inotify Auto-Boost)。彻底解决用户在 Linux 宿主机上执行 `./build.sh --deb` 等桌面打包流程时遭遇 `tauri-cli` 内部 `notify` 监听器触发 `Too many open files` (Os error 24 / code 134) 的崩溃：1) **双重根因彻底定位**：深入 `crates/tauri-cli/src/interface/rust.rs:146`，锁定崩溃源自 Linux 系统在多 agent/进程并发运行时 `inotify` 实例数超过默认 `fs.inotify.max_user_instances=128`，导致 `inotify_init1()` 失败抛出 `EMFILE`（错误码 24），`tauri-cli` 调用 `.unwrap()` 引发 panic；同时默认文件描述符软限制（1024）过低；2) **自愈与自适应提升机制**：在 `build.sh` 初始化阶段增加 `ulimit -n` 自动探测与提升至 65535（安全适配宿主硬限制）；增加 `fs.inotify.max_user_instances` 探测并在 root 权限下自动调用 `sysctl -w fs.inotify.max_user_instances=1024` 与 `fs.inotify.max_user_watches=524288`，非 root 输出清晰优化指引；3) **系统级永久持久化**：在宿主机配置 `/etc/sysctl.d/99-remora-inotify.conf` 永久生效；4) **全量端到端打包验证通过**：运行 `./build.sh --deb --no-bump` 顺利完成前端 Vite 构建与 Rust Release 编译，成功生成并归档 `Remora_0.1.36_amd64.deb` (14MB) 及其 SHA256 校验和，无任何崩溃。
+- **TASK-080** 圆满完成：修复终端粘贴后输入中文导致重复粘贴前序数据的缺陷 (Fix Terminal Duplicate Paste Emission on Chinese IME Input After Paste)。彻底解决用户在终端粘贴数据后再输入中文时先前粘贴的数据被二次重复粘贴的顽疾：1) **捕获阶段拦截 Paste 默认行为**：在 `term.textarea` 及 `term.element` 捕获阶段注册 `paste` 监听器，调用 `e.preventDefault()` 杜绝浏览器将剪贴板大文本作为实体 DOM 注入 hidden textarea，同时立即与微任务清空 `textarea.value = ""`；2) **合成前置清空 (`handleCompositionStart`)**：在 `compositionstart` 阶段清空 `textarea.value`，确保 xterm 的 `CompositionHelper.compositionstart` 计算 `_compositionPosition.start` 始终为 0，彻底消除残留偏移扩散；3) **合成期间重复粘贴深度防护 (`term.onData`)**：在 `term.onData` 去重守卫中新增对最近粘贴数据 `lastPastedData` 的拦截防护，若处于输入法合成期或合成后窗口（`isRecentComposition`）且输入内容等于最近粘贴数据，果断丢弃误发重放；4) 前端静态类型检查与 Vite 生产构建、后端 44 项测试及仿真测试 100% 通过。
 - **TASK-079** 圆满完成：左侧文件浏览多选 (Shift/Ctrl+Click) 与右键复制到本地系统剪贴板 (File Explorer Multi-Selection & Copy to Local OS Clipboard)。精准实现：1) **文件树连续与离散多选支持**：`fileTreeStore` 引入 `selectedPaths`、`lastSelectedPath` 和 `selectItem` 机制，结合 `ProjectExplorer` 的 `getVisibleTreePaths` 扁平前序遍历算法，完美支持 Shift + Click 连续区间划选、Ctrl/Cmd + Click 离散多选切换，节点清晰高亮；2) **右键复制到宿主机操作系统原生剪贴板**：右键菜单增加“Copy (复制)”/“Copy (复制 N 项)”（支持快捷键 `Ctrl+C`），后端 `copy_remote_files_to_clipboard` 命令采用传输长会话与 128KB 呼吸微节流将远端文件/文件夹递归下载至本地暂存区，并通过 `arboard::Clipboard::set().file_list` 注入原生系统剪贴板（Windows `CF_HDROP` / macOS `NSPasteboard` / Linux `text/uri-list`），让用户可在宿主机桌面或资源管理器直接按 `Ctrl+V` 粘贴；同时内部通过 `remote_copy_items` 支持远端不同目录间直接粘贴；3) **多选操作聚合**：多选项右键菜单自动升级复制路径、打包下载、批量删除为聚合模式；4) 前端构建与后端 44 项单元测试 100% 全绿通过。
 
 ---
