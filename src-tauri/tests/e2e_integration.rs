@@ -26,6 +26,7 @@ async fn test_e2e_full_stack_lifecycle() {
         default_workspace: Some("/home/developer/workspace".to_string()),
         remote_proxy: Some("http://127.0.0.1:1080".to_string()),
         remote_no_proxy: Some("localhost,127.0.0.1,172.16.0.0/12".to_string()),
+        host_key_fingerprint: None,
         created_at: 1000,
         updated_at: 1000,
     };

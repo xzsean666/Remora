@@ -90,20 +90,26 @@
 | **TASK-079** | 左侧文件浏览多选 (Shift/Ctrl+Click) 与右键复制到本地系统剪贴板 (File Explorer Multi-Selection & Copy to Local OS Clipboard) | TASK-004, TASK-007, TASK-010, TASK-065, TASK-078 | **DONE** | `docs/AI/tasks/TASK-079.md` |
 | **TASK-080** | 修复终端粘贴后输入中文导致重复粘贴前序数据的缺陷 (Fix Terminal Duplicate Paste Emission on Chinese IME Input After Paste) | TASK-009, TASK-020, TASK-055 | **DONE** | `docs/AI/tasks/TASK-080.md` |
 | **TASK-081** | 修复 Release 构建脚本文件描述符与 inotify 耗尽导致的 Too many open files 崩溃 (Fix Too Many Open Files Crash in Release Build Script via File Descriptor & inotify Auto-Boost) | TASK-015, TASK-048, TASK-066 | **DONE** | `docs/AI/tasks/TASK-081.md` |
+| **TASK-082** | 全面审计落地安全加固、并发性能治理与前端分片及缺陷修复 (Full Audit Remediation: Security Hardening, Backend Concurrency/Performance, & Frontend Bundle Splitting/Bug Fixes) | TASK-060, TASK-063, TASK-068, TASK-072, TASK-079 | **DONE** | `docs/AI/tasks/TASK-082.md` |
+| **TASK-083** | 跨平台系统剪贴板文件复制修复与复制成功反馈优化 (Cross-Platform OS Clipboard File Copy Fix & Toast Feedback) | TASK-079, TASK-082 | **DONE** | `docs/AI/tasks/TASK-083.md` |
 
 ---
 
 ## 2. 任务状态统计
 
-- **已完成 (DONE)**: 82
+- **已完成 (DONE)**: 84
 - **进行中 (IN_PROGRESS)**: 0
 - **待处理 (TODO)**: 0
 - **阻塞中 (BLOCKED)**: 0
-- **总任务数**: 82
+- **总任务数**: 84
 
 ---
 
 ## 3. 项目执行总结
+
+- **TASK-083** 圆满完成：跨平台系统剪贴板文件复制修复与复制成功反馈优化 (Cross-Platform OS Clipboard File Copy Fix & Toast Feedback)。彻底解决 Ubuntu (X11/Wayland) 与 Windows 下复制远端文件无法粘贴到本地电脑以及后端吞错假成功问题：1) **Linux (Ubuntu X11 & Wayland)**：复用 Tauri 已有 GTK/GDK/GLib 通过 `app.run_on_main_thread` 调用 `gtk::Clipboard::set_with_data` + `store()`，同时提供 `x-special/gnome-copied-files`、`text/uri-list`、`application/x-kde-cutselection` 与 `UTF8_STRING`；2) **Windows**：使用 `clipboard-win` + `windows-sys` 在单次剪贴板锁内先执行 `EmptyClipboard()` 再写入清理 `\\?\` 前缀后的 UTF-16 `DROPFILES` (`CF_HDROP`)；3) **错误透传、暂存批隔离与远程副本**：移除吞错、`clipboard_staging/batch_*` 保留最近 3 批、同目录远程粘贴自动生成 `_copy` 副本；4) **多态 Toast 与双向协同**：升级 `showClipboardToast` 支持 `success`/`info`/`warning`/`error` 图标与样式，复制成功展示绿色对勾提示，外部新复制的截图或文件自动覆盖失效旧 `fileTreeStore.clipboard`。
+
+- **TASK-082** 圆满完成：全面审计落地安全加固、并发性能治理与前端分片及缺陷修复 (Full Audit Remediation: Security Hardening, Backend Concurrency/Performance, & Frontend Bundle Splitting/Bug Fixes)。在不引入过度设计的前提下完成全栈系统级加固与升级：1) **P0 安全体系补齐**：实现 SSH Host Key SHA256 验证与前端 `HostKeyModal` TOFU/变更告警；`.credentials.dat` 回退存储使用 AES-256-GCM + `0o600` `.keystore.key` 加密（支持旧明文自动迁移并在 OS Keyring 可用时自动清除磁盘副本）；`ssh_keys` 私钥/密码短语及 AI Commit API Key 迁入 `KeyringService`；全后端命令统一迁移至 POSIX 单引号转义 (`shell_quote`/`shell_quote_path`)、Git ref 参数防注入 (`validate_git_ref`)、`git grep -e` 防护与远端入口名校验 (`sanitize_remote_entry_name`)；启用 `DOMPurify` + Mermaid `securityLevel: "strict"`、`tauri.conf.json` CSP 策略，杜绝 `AI_API_KEY` 打包进生产 Vite/CI 产物并移除个人账号硬编码；2) **P1 后端并发与 I/O 治理**：`ConnectionManager::open_channel` 解耦 Session 读锁跨越 15s 超时；序列化单服务器连接与安全句柄替换；`SftpService` 支持目录软链识别、20MB 读保护、lossy UTF-8 降级与安全的非软链跟随递归删除；`TransferManager` 增加上传 100ms 进度节流与有界任务清理；3) **P1/P2 前端性能分包与缺陷修复**：`EditorArea` 懒加载所有重型阅读器并按 `${serverId}::${path}` 隔离标签/LRU 缓存；修复 `PdfViewer` 资源清理与外部 CDN 依赖、`ParquetViewer` 过期闭包、`terminalStore` 多窗口误杀、`fileTreeStore` 根目录折叠与删除类型判断、`SearchPanel` UTF-16 高亮兜底、`ProjectExplorer` 真实 `~` 解析/O(1) Git 状态查找与大树虚拟滚动；4) **全量验证通过**：`cargo test`（53 项单元 + 1 项集成测试）、`pnpm tsc --noEmit`、`pnpm build` 全部通过，且验证 `dist/` 零密钥泄露。
 
 - **TASK-081** 圆满完成：修复 Release 构建脚本文件描述符与 inotify 耗尽导致的 Too many open files 崩溃 (Fix Too Many Open Files Crash in Release Build Script via File Descriptor & inotify Auto-Boost)。彻底解决用户在 Linux 宿主机上执行 `./build.sh --deb` 等桌面打包流程时遭遇 `tauri-cli` 内部 `notify` 监听器触发 `Too many open files` (Os error 24 / code 134) 的崩溃：1) **双重根因彻底定位**：深入 `crates/tauri-cli/src/interface/rust.rs:146`，锁定崩溃源自 Linux 系统在多 agent/进程并发运行时 `inotify` 实例数超过默认 `fs.inotify.max_user_instances=128`，导致 `inotify_init1()` 失败抛出 `EMFILE`（错误码 24），`tauri-cli` 调用 `.unwrap()` 引发 panic；同时默认文件描述符软限制（1024）过低；2) **自愈与自适应提升机制**：在 `build.sh` 初始化阶段增加 `ulimit -n` 自动探测与提升至 65535（安全适配宿主硬限制）；增加 `fs.inotify.max_user_instances` 探测并在 root 权限下自动调用 `sysctl -w fs.inotify.max_user_instances=1024` 与 `fs.inotify.max_user_watches=524288`，非 root 输出清晰优化指引；3) **系统级永久持久化**：在宿主机配置 `/etc/sysctl.d/99-remora-inotify.conf` 永久生效；4) **全量端到端打包验证通过**：运行 `./build.sh --deb --no-bump` 顺利完成前端 Vite 构建与 Rust Release 编译，成功生成并归档 `Remora_0.1.36_amd64.deb` (14MB) 及其 SHA256 校验和，无任何崩溃。
 - **TASK-080** 圆满完成：修复终端粘贴后输入中文导致重复粘贴前序数据的缺陷 (Fix Terminal Duplicate Paste Emission on Chinese IME Input After Paste)。彻底解决用户在终端粘贴数据后再输入中文时先前粘贴的数据被二次重复粘贴的顽疾：1) **捕获阶段拦截 Paste 默认行为**：在 `term.textarea` 及 `term.element` 捕获阶段注册 `paste` 监听器，调用 `e.preventDefault()` 杜绝浏览器将剪贴板大文本作为实体 DOM 注入 hidden textarea，同时立即与微任务清空 `textarea.value = ""`；2) **合成前置清空 (`handleCompositionStart`)**：在 `compositionstart` 阶段清空 `textarea.value`，确保 xterm 的 `CompositionHelper.compositionstart` 计算 `_compositionPosition.start` 始终为 0，彻底消除残留偏移扩散；3) **合成期间重复粘贴深度防护 (`term.onData`)**：在 `term.onData` 去重守卫中新增对最近粘贴数据 `lastPastedData` 的拦截防护，若处于输入法合成期或合成后窗口（`isRecentComposition`）且输入内容等于最近粘贴数据，果断丢弃误发重放；4) 前端静态类型检查与 Vite 生产构建、后端 44 项测试及仿真测试 100% 通过。

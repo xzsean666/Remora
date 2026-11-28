@@ -9,8 +9,10 @@
 
 import { safeInvoke } from "./tauriBridge";
 
+export type ClipboardToastVariant = "success" | "info" | "warning" | "error";
+
 // 简单的全局 Toast 广播机制
-type ToastListener = (message: string, duration?: number) => void;
+type ToastListener = (message: string, duration?: number, variant?: ClipboardToastVariant) => void;
 const toastListeners = new Set<ToastListener>();
 
 export function subscribeClipboardToast(listener: ToastListener): () => void {
@@ -20,10 +22,14 @@ export function subscribeClipboardToast(listener: ToastListener): () => void {
   };
 }
 
-export function showClipboardToast(message: string, duration = 1500): void {
+export function showClipboardToast(
+  message: string,
+  duration = 1800,
+  variant: ClipboardToastVariant = "success"
+): void {
   toastListeners.forEach((fn) => {
     try {
-      fn(message, duration);
+      fn(message, duration, variant);
     } catch (e) {
       console.warn("Failed to dispatch clipboard toast:", e);
     }

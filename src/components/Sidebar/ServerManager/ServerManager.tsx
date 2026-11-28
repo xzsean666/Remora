@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { safeInvoke as invoke, isRunningInTauri, formatErrorMessage } from "../../../utils/tauriBridge";
+import { connectServerWithTofu } from "../../../utils/sshConnect";
 import {
   Server,
   Plus,
@@ -250,7 +251,7 @@ export const ServerManager: React.FC = () => {
     setConnectingId(srv.id);
     setServerState(srv.id, "connecting");
     try {
-      await invoke("connect_server", { serverId: srv.id });
+      await connectServerWithTofu(srv.id);
       setServerState(srv.id, "connected");
       if (!activeServerId || serverStates[activeServerId] !== "connected") {
         setActiveServerId(srv.id);
@@ -820,10 +821,6 @@ export const ServerManager: React.FC = () => {
                             const val = e.target.value;
                             if (val) {
                               setKeyPath(`key:${val}`);
-                              const found = sshKeys.find((k) => k.id === val);
-                              if (found?.passphrase && !secret) {
-                                setSecret(found.passphrase);
-                              }
                             } else {
                               setKeyPath("");
                             }
@@ -856,7 +853,13 @@ export const ServerManager: React.FC = () => {
                       <label className="text-[11px] text-vscode-textMuted block mb-1">Passphrase (Optional / 密码短语)</label>
                       <input
                         type="password"
-                        placeholder={editingServerId ? "Leave blank to keep existing passphrase" : "Key Passphrase"}
+                        placeholder={
+                          keyPath.startsWith("key:")
+                            ? "Optional override (leave blank to use keyring passphrase)"
+                            : editingServerId
+                              ? "Leave blank to keep existing passphrase"
+                              : "Key Passphrase"
+                        }
                         value={secret}
                         onChange={(e) => setSecret(e.target.value)}
                         className="w-full bg-vscode-bg border border-vscode-border rounded px-2.5 py-1.5 text-xs outline-none focus:border-vscode-activityBarActive transition-colors"

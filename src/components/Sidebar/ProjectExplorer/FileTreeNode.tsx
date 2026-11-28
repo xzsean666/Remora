@@ -9,6 +9,7 @@ import { getFileIcon } from "../../../utils/fileIcons";
 import { NewItemInput } from "./NewItemInput";
 import { ContextMenu } from "../ContextMenu";
 import { copyTextToClipboard, showClipboardToast } from "../../../utils/clipboard";
+import { shellQuotePath } from "../../../utils/shell";
 
 interface FileTreeNodeProps {
   entry: FileEntry;
@@ -18,6 +19,8 @@ interface FileTreeNodeProps {
   onPaste?: (targetDir: string) => void;
   filterQuery?: string;
   visiblePaths?: string[];
+  disableRecursion?: boolean;
+  onRequestCreate?: (dirPath: string, type: "file" | "dir") => void;
 }
 
 function hasMatchingChild(
@@ -43,6 +46,8 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
   onPaste,
   filterQuery = "",
   visiblePaths,
+  disableRecursion = false,
+  onRequestCreate,
 }) => {
   const rootPath = useFileTreeStore((s) => s.rootPath);
   const isExpandedInStore = useFileTreeStore((s) => s.expandedPaths.includes(entry.path));
@@ -66,21 +71,22 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
   const refreshPath = useFileTreeStore((s) => s.refreshPath);
   const { downloadFile, downloadFolder } = useTransferStore();
 
-  const changes = useGitStore((s) => s.changes);
-  const ignored = useGitStore((s) => s.ignored);
+  const changeMap = useGitStore((s) => s.changeMap);
+  const dirtyDirMap = useGitStore((s) => s.dirtyDirMap);
+  const ignoredMap = useGitStore((s) => s.ignoredMap);
   const isRepo = useGitStore((s) => s.isRepo);
 
   const cleanQuery = (filterQuery || "").trim().toLowerCase();
   const nameMatches = !cleanQuery || entry.name.toLowerCase().includes(cleanQuery);
-  const childMatches = entry.is_dir && cleanQuery
+  const childMatches = !disableRecursion && entry.is_dir && cleanQuery
     ? hasMatchingChild(entry.path, cleanQuery, useFileTreeStore.getState().tree)
     : false;
 
-  if (cleanQuery && !nameMatches && !childMatches) {
+  if (!disableRecursion && cleanQuery && !nameMatches && !childMatches) {
     return null;
   }
 
-  const isExpanded = cleanQuery
+  const isExpanded = !disableRecursion && cleanQuery
     ? (childMatches || isExpandedInStore)
     : isExpandedInStore;
 
@@ -91,24 +97,27 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
     ? entry.path.slice(rootPath.length).replace(/^\/+/, "")
     : entry.path;
 
-  const isIgnored = isRepo && (
-    relPath === ".git" ||
-    relPath.startsWith(".git/") ||
-    ignored.some((ign) => {
-      const cleanIgn = ign.replace(/^\/+/, "").replace(/\/+$/, "");
-      return relPath === cleanIgn || relPath.startsWith(cleanIgn + "/");
-    })
-  );
+  let isIgnored = false;
+  if (isRepo) {
+    if (relPath === ".git" || relPath.startsWith(".git/")) {
+      isIgnored = true;
+    } else if (relPath) {
+      const segs = relPath.split("/");
+      let prefix = "";
+      for (let i = 0; i < segs.length; i++) {
+        prefix = prefix ? `${prefix}/${segs[i]}` : segs[i];
+        if (ignoredMap[prefix]) {
+          isIgnored = true;
+          break;
+        }
+      }
+    }
+  }
 
   const gitChange = isRepo && !isIgnored
-    ? changes.find((c) => {
-        const cleanChange = c.path.replace(/^\/+/, "").replace(/\/+$/, "");
-        if (!entry.is_dir) {
-          return relPath === cleanChange;
-        } else {
-          return cleanChange === relPath || cleanChange.startsWith(relPath + "/");
-        }
-      })
+    ? (!entry.is_dir
+        ? changeMap[relPath]
+        : (changeMap[relPath] || dirtyDirMap[relPath]))
     : undefined;
 
   let gitColorClass = "";
@@ -318,7 +327,7 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
       </div>
 
       {/* Children or New Item Input when expanded */}
-      {entry.is_dir && isExpanded && (
+      {entry.is_dir && isExpanded && !disableRecursion && (
         <div className="flex flex-col">
           {creatingType && (
             <div
@@ -403,8 +412,22 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
           selectedCount={selectedPaths.length > 1 && selectedPaths.includes(entry.path) ? selectedPaths.length : 1}
           onClose={() => setContextMenuPos(null)}
           onCopy={currentServerId ? () => copySelectedItemsToClipboard(currentServerId) : undefined}
-          onNewFile={entry.is_dir ? () => setCreatingType("file") : undefined}
-          onNewFolder={entry.is_dir ? () => setCreatingType("dir") : undefined}
+          onNewFile={
+            entry.is_dir
+              ? () =>
+                  onRequestCreate
+                    ? onRequestCreate(entry.path, "file")
+                    : setCreatingType("file")
+              : undefined
+          }
+          onNewFolder={
+            entry.is_dir
+              ? () =>
+                  onRequestCreate
+                    ? onRequestCreate(entry.path, "dir")
+                    : setCreatingType("dir")
+              : undefined
+          }
           onPaste={onPaste ? () => onPaste(entry.is_dir ? entry.path : parentPath) : undefined}
           onRename={() => setIsRenaming(true)}
           onDelete={() => requestDelete(entry.path, entry.name, entry.is_dir, true)}
@@ -427,7 +450,7 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
               useLayoutStore.getState().setMobileTab("terminal");
             }
             if (activeSessionId) {
-              sendDataToActiveTerminal(`cd "${targetDir}"\r`);
+              sendDataToActiveTerminal(`cd ${shellQuotePath(targetDir)}\r`);
             } else if (currentServerId) {
               const usedSlots = new Set(sessions.map((s) => s.slotNumber).filter(Boolean));
               let slotNumber = 1;

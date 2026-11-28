@@ -4,6 +4,6 @@ pub mod state;
 #[cfg(test)]
 mod tests;
 
-pub use client_handler::ClientHandler;
+pub use client_handler::{ClientHandler, HostKeyInfo, HostKeyPolicy};
 pub use manager::ConnectionManager;
 pub use state::ConnectionState;

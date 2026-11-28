@@ -38,18 +38,18 @@ mod tests {
 
         // Case 2: Only initial_dir
         let dir_cmd = TerminalSession::build_startup_cmd(Some("/home/user/project"), None, None).unwrap();
-        assert!(dir_cmd.contains("cd \"/home/user/project\""));
+        assert!(dir_cmd.contains("cd '/home/user/project'"));
         assert!(dir_cmd.contains("clear"));
         assert!(!dir_cmd.contains("http_proxy"));
 
         // Case 3: Bare remote_proxy without protocol scheme with default rich NO_PROXY
         let proxy_cmd = TerminalSession::build_startup_cmd(None, Some("127.0.0.1:1080"), None).unwrap();
-        assert!(proxy_cmd.contains("export http_proxy=\"http://127.0.0.1:1080\""));
-        assert!(proxy_cmd.contains("https_proxy=\"http://127.0.0.1:1080\""));
-        assert!(proxy_cmd.contains("all_proxy=\"http://127.0.0.1:1080\""));
-        assert!(proxy_cmd.contains("HTTP_PROXY=\"http://127.0.0.1:1080\""));
-        assert!(proxy_cmd.contains("HTTPS_PROXY=\"http://127.0.0.1:1080\""));
-        assert!(proxy_cmd.contains("ALL_PROXY=\"http://127.0.0.1:1080\""));
+        assert!(proxy_cmd.contains("export http_proxy='http://127.0.0.1:1080'"));
+        assert!(proxy_cmd.contains("https_proxy='http://127.0.0.1:1080'"));
+        assert!(proxy_cmd.contains("all_proxy='http://127.0.0.1:1080'"));
+        assert!(proxy_cmd.contains("HTTP_PROXY='http://127.0.0.1:1080'"));
+        assert!(proxy_cmd.contains("HTTPS_PROXY='http://127.0.0.1:1080'"));
+        assert!(proxy_cmd.contains("ALL_PROXY='http://127.0.0.1:1080'"));
         // Check Docker range and internal IPs in default no_proxy
         assert!(proxy_cmd.contains("172.16.0.0/12"));
         assert!(proxy_cmd.contains("172.17.0.0/16"));
@@ -58,7 +58,7 @@ mod tests {
         assert!(proxy_cmd.contains("10.0.0.0/8"));
         assert!(proxy_cmd.contains("192.168.0.0/16"));
         assert!(proxy_cmd.contains("localhost,127.0.0.1,::1"));
-        assert!(proxy_cmd.contains("printf \"\\033[36m[Remora] Remote proxy active: %s\\033[0m\\n\" \"http://127.0.0.1:1080\""));
+        assert!(proxy_cmd.contains("printf '\\033[36m[Remora] Remote proxy active: %s\\033[0m\\n' 'http://127.0.0.1:1080'"));
         assert!(proxy_cmd.contains("clear"));
 
         // Case 4: SOCKS5 proxy with custom no_proxy and initial_dir
@@ -68,12 +68,24 @@ mod tests {
             Some("localhost,my-docker-net,172.17.0.0/16"),
         )
         .unwrap();
-        assert!(socks_cmd.contains("export http_proxy=\"socks5://127.0.0.1:1080\""));
-        assert!(socks_cmd.contains("all_proxy=\"socks5://127.0.0.1:1080\""));
-        assert!(socks_cmd.contains("no_proxy=\"localhost,my-docker-net,172.17.0.0/16\""));
-        assert!(socks_cmd.contains("NO_PROXY=\"localhost,my-docker-net,172.17.0.0/16\""));
-        assert!(socks_cmd.contains("cd \"/var/www/html\""));
-        assert!(socks_cmd.contains("printf \"\\033[36m[Remora] Remote proxy active: %s\\033[0m\\n\" \"socks5://127.0.0.1:1080\""));
+        assert!(socks_cmd.contains("export http_proxy='socks5://127.0.0.1:1080'"));
+        assert!(socks_cmd.contains("all_proxy='socks5://127.0.0.1:1080'"));
+        assert!(socks_cmd.contains("no_proxy='localhost,my-docker-net,172.17.0.0/16'"));
+        assert!(socks_cmd.contains("NO_PROXY='localhost,my-docker-net,172.17.0.0/16'"));
+        assert!(socks_cmd.contains("cd '/var/www/html'"));
+        assert!(socks_cmd.contains("printf '\\033[36m[Remora] Remote proxy active: %s\\033[0m\\n' 'socks5://127.0.0.1:1080'"));
+
+        // Case 5: Shell metacharacter injection payloads must stay strictly single-quoted
+        let evil_cmd = TerminalSession::build_startup_cmd(
+            Some("~/dir with 'quotes'/$(id)`whoami`\\"),
+            Some("http://127.0.0.1:1080/$(id);rm -rf /"),
+            Some("localhost';whoami;#"),
+        )
+        .unwrap();
+        assert!(evil_cmd.contains("cd \"$HOME\"/'dir with '\\''quotes'\\''/$(id)`whoami`\\'"));
+        assert!(evil_cmd.contains("http_proxy='http://127.0.0.1:1080/$(id);rm -rf /'"));
+        assert!(evil_cmd.contains("no_proxy='localhost'\\'';whoami;#'"));
+        assert!(!evil_cmd.contains("cd \"~/"));
     }
 
     #[tokio::test]

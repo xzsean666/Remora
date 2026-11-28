@@ -39,7 +39,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({ tab }) => {
     setIsFit(true);
     setPan({ x: 0, y: 0 });
     setHasError(false);
-  }, [tab.path]);
+  }, [tab.serverId, tab.path]);
 
   const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
     const img = e.currentTarget;
@@ -129,7 +129,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({ tab }) => {
         {isSvg && (
           <>
             <button
-              onClick={() => toggleSvgViewMode(tab.path)}
+              onClick={() => toggleSvgViewMode(tab.path, tab.serverId)}
               title="Switch to SVG Source Code View"
               className="flex items-center gap-1.5 px-2 py-1 rounded text-xs text-vscode-activityBarActive hover:bg-vscode-hover transition-colors font-medium mr-1 border-r border-vscode-border/50 pr-2.5"
             >

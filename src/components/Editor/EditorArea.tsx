@@ -1,16 +1,37 @@
-import React, { useEffect } from "react";
+import React, { Suspense, lazy, useEffect } from "react";
 import { useEditorStore } from "../../stores/editorStore";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useLayoutStore } from "../../stores/layoutStore";
+import { getTabKey } from "../../utils/editorCache";
 import { EditorTabBar } from "./EditorTabBar";
-import { CodeEditor } from "./CodeEditor";
-import { ImageViewer } from "./ImageViewer";
-import { MarkdownViewer } from "./MarkdownViewer";
-import { PdfViewer } from "./PdfViewer";
-import { CsvViewer } from "./CsvViewer";
-import { ParquetViewer } from "./ParquetViewer";
 import { ConflictModal } from "./ConflictModal";
 import { ErrorBoundary } from "../Common/ErrorBoundary";
+
+const CodeEditor = lazy(() =>
+  import("./CodeEditor").then((m) => ({ default: m.CodeEditor }))
+);
+const ImageViewer = lazy(() =>
+  import("./ImageViewer").then((m) => ({ default: m.ImageViewer }))
+);
+const MarkdownViewer = lazy(() =>
+  import("./MarkdownViewer").then((m) => ({ default: m.MarkdownViewer }))
+);
+const PdfViewer = lazy(() =>
+  import("./PdfViewer").then((m) => ({ default: m.PdfViewer }))
+);
+const CsvViewer = lazy(() =>
+  import("./CsvViewer").then((m) => ({ default: m.CsvViewer }))
+);
+const ParquetViewer = lazy(() =>
+  import("./ParquetViewer").then((m) => ({ default: m.ParquetViewer }))
+);
+
+const ViewerLoadingFallback: React.FC = () => (
+  <div className="w-full h-full flex items-center justify-center bg-vscode-bg text-vscode-textMuted text-xs gap-2">
+    <Loader2 className="w-4 h-4 animate-spin text-vscode-activityBarActive" />
+    <span>Loading viewer...</span>
+  </div>
+);
 import {
   Code2,
   Loader2,
@@ -28,7 +49,7 @@ import {
 export const EditorArea: React.FC = () => {
   const {
     tabs,
-    activeTabPath,
+    activeTabKey,
     loading,
     closeTab,
     toggleSvgViewMode,
@@ -39,7 +60,8 @@ export const EditorArea: React.FC = () => {
   } = useEditorStore();
   const { status, reconnectAttempt, reconnect } = useConnectionStore();
   const { isMobile } = useLayoutStore();
-  const activeTab = tabs.find((t) => t.path === activeTabPath);
+  const activeTab = tabs.find((t) => getTabKey(t.serverId, t.path) === activeTabKey);
+  const activeKey = activeTab ? getTabKey(activeTab.serverId, activeTab.path) : undefined;
 
   // Global shortcut (Ctrl+E / Cmd+E or Ctrl+Shift+V) to toggle Markdown / CSV view mode
   useEffect(() => {
@@ -52,22 +74,22 @@ export const EditorArea: React.FC = () => {
       if (activeTab.fileType === "markdown") {
         if (modKey && (e.key === "e" || e.key === "E")) {
           e.preventDefault();
-          toggleMarkdownViewMode(activeTab.path);
+          toggleMarkdownViewMode(activeTab.path, activeTab.serverId);
         } else if (modKey && e.shiftKey && (e.key === "v" || e.key === "V")) {
           e.preventDefault();
-          toggleMarkdownViewMode(activeTab.path);
+          toggleMarkdownViewMode(activeTab.path, activeTab.serverId);
         }
       } else if (activeTab.fileType === "csv") {
         if (modKey && (e.key === "e" || e.key === "E")) {
           e.preventDefault();
-          toggleCsvViewMode(activeTab.path);
+          toggleCsvViewMode(activeTab.path, activeTab.serverId);
         }
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [activeTab?.path, activeTab?.fileType, activeTab?.viewMode, toggleMarkdownViewMode, toggleCsvViewMode]);
+  }, [activeTab?.serverId, activeTab?.path, activeTab?.fileType, activeTab?.viewMode, toggleMarkdownViewMode, toggleCsvViewMode]);
 
   return (
     <div className="flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden bg-vscode-bg relative">
@@ -105,27 +127,36 @@ export const EditorArea: React.FC = () => {
         </div>
       )}
 
+      {/* Non-UTF8 Lossy Encoding Warning Banner */}
+      {activeTab?.lossyEncoding && (
+        <div className="px-3 py-1 bg-amber-950/35 border-b border-amber-600/30 text-amber-200 text-[11px] flex items-center gap-2 flex-shrink-0">
+          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+          <span>检测到非 UTF-8 字节序列，已启用容错解码展示；保存将以 UTF-8 覆盖原文件。</span>
+        </div>
+      )}
+
       {/* Editor Content or Empty Welcome Screen */}
       <div className="flex-1 min-h-0 min-w-0 relative overflow-hidden bg-vscode-bg">
-        {activeTab ? (
+        {activeTab && activeKey ? (
           <ErrorBoundary
-            key={activeTab.path}
-            resetKeys={[activeTab.path, activeTab.viewMode]}
+            key={activeKey}
+            resetKeys={[activeKey, activeTab.viewMode]}
             onSwitchToSource={() => {
               if (activeTab.fileType === "markdown") {
-                setMarkdownViewMode(activeTab.path, "source");
+                setMarkdownViewMode(activeTab.path, "source", activeTab.serverId);
               } else if (activeTab.fileType === "csv") {
-                setCsvViewMode(activeTab.path, "source");
+                setCsvViewMode(activeTab.path, "source", activeTab.serverId);
               }
             }}
-            onClose={() => closeTab(activeTab.path)}
+            onClose={() => closeTab(activeTab.path, activeTab.serverId)}
           >
+            <Suspense fallback={<ViewerLoadingFallback />}>
             {activeTab.fileType === "image" && activeTab.viewMode !== "source" ? (
-              <ImageViewer key={activeTab.path} tab={activeTab} />
+              <ImageViewer key={activeKey} tab={activeTab} />
             ) : activeTab.fileType === "pdf" ? (
-            <PdfViewer key={activeTab.path} tab={activeTab} />
+            <PdfViewer key={activeKey} tab={activeTab} />
           ) : activeTab.fileType === "parquet" ? (
-            <ParquetViewer key={activeTab.path} tab={activeTab} />
+            <ParquetViewer key={activeKey} tab={activeTab} />
           ) : activeTab.fileType === "csv" ? (
             <div className="w-full h-full flex flex-col relative">
               {/* CSV Mode Switcher Bar */}
@@ -150,7 +181,7 @@ export const EditorArea: React.FC = () => {
                 <div className="flex items-center gap-1">
                   <div className="flex items-center bg-vscode-bg/80 p-0.5 rounded border border-vscode-border/70 text-[11px]">
                     <button
-                      onClick={() => setCsvViewMode(activeTab.path, "grid")}
+                      onClick={() => setCsvViewMode(activeTab.path, "grid", activeTab.serverId)}
                       className={`px-2 py-0.5 rounded flex items-center gap-1 transition-all ${
                         activeTab.viewMode !== "source"
                           ? "bg-vscode-activityBarActive text-white font-medium shadow-xs"
@@ -163,7 +194,7 @@ export const EditorArea: React.FC = () => {
                     </button>
 
                     <button
-                      onClick={() => setCsvViewMode(activeTab.path, "source")}
+                      onClick={() => setCsvViewMode(activeTab.path, "source", activeTab.serverId)}
                       className={`px-2 py-0.5 rounded flex items-center gap-1 transition-all ${
                         activeTab.viewMode === "source"
                           ? "bg-vscode-activityBarActive text-white font-medium shadow-xs"
@@ -181,9 +212,9 @@ export const EditorArea: React.FC = () => {
               {/* Content depending on viewMode */}
               <div className="flex-1 min-h-0 min-w-0 relative overflow-hidden">
                 {activeTab.viewMode !== "source" ? (
-                  <CsvViewer key={activeTab.path} tab={activeTab} />
+                  <CsvViewer key={activeKey} tab={activeTab} />
                 ) : (
-                  <CodeEditor key={activeTab.path} tab={activeTab} />
+                  <CodeEditor key={activeKey} tab={activeTab} />
                 )}
               </div>
             </div>
@@ -217,7 +248,7 @@ export const EditorArea: React.FC = () => {
                 <div className="flex items-center gap-1">
                   <div className="flex items-center bg-vscode-bg/80 p-0.5 rounded border border-vscode-border/70 text-[11px]">
                     <button
-                      onClick={() => setMarkdownViewMode(activeTab.path, "preview")}
+                      onClick={() => setMarkdownViewMode(activeTab.path, "preview", activeTab.serverId)}
                       className={`px-2 py-0.5 rounded flex items-center gap-1 transition-all ${
                         activeTab.viewMode === "preview"
                           ? "bg-vscode-activityBarActive text-white font-medium shadow-xs"
@@ -230,7 +261,7 @@ export const EditorArea: React.FC = () => {
                     </button>
 
                     <button
-                      onClick={() => setMarkdownViewMode(activeTab.path, "source")}
+                      onClick={() => setMarkdownViewMode(activeTab.path, "source", activeTab.serverId)}
                       className={`px-2 py-0.5 rounded flex items-center gap-1 transition-all ${
                         activeTab.viewMode === "source"
                           ? "bg-vscode-activityBarActive text-white font-medium shadow-xs"
@@ -244,7 +275,7 @@ export const EditorArea: React.FC = () => {
 
                     {!isMobile && (
                       <button
-                        onClick={() => setMarkdownViewMode(activeTab.path, "split")}
+                        onClick={() => setMarkdownViewMode(activeTab.path, "split", activeTab.serverId)}
                         className={`px-2 py-0.5 rounded flex items-center gap-1 transition-all ${
                           activeTab.viewMode === "split"
                             ? "bg-vscode-activityBarActive text-white font-medium shadow-xs"
@@ -263,18 +294,18 @@ export const EditorArea: React.FC = () => {
               {/* Content depending on viewMode */}
               <div className="flex-1 min-h-0 min-w-0 relative overflow-hidden">
                 {activeTab.viewMode === "preview" && (
-                  <MarkdownViewer key={activeTab.path} tab={activeTab} />
+                  <MarkdownViewer key={activeKey} tab={activeTab} />
                 )}
                 {activeTab.viewMode === "source" && (
-                  <CodeEditor key={activeTab.path} tab={activeTab} />
+                  <CodeEditor key={activeKey} tab={activeTab} />
                 )}
                 {activeTab.viewMode === "split" && (
                   <div className="w-full h-full flex min-h-0 min-w-0">
                     <div className="flex-1 min-w-0 h-full border-r border-vscode-border/80 relative">
-                      <CodeEditor key={activeTab.path} tab={activeTab} />
+                      <CodeEditor key={activeKey} tab={activeTab} />
                     </div>
                     <div className="flex-1 min-w-0 h-full relative">
-                      <MarkdownViewer key={`${activeTab.path}-preview`} tab={activeTab} />
+                      <MarkdownViewer key={`${activeKey}-preview`} tab={activeTab} />
                     </div>
                   </div>
                 )}
@@ -286,7 +317,7 @@ export const EditorArea: React.FC = () => {
                 <div className="px-3 py-1 bg-vscode-sidebar/90 border-b border-vscode-border/80 flex items-center justify-between text-xs text-vscode-textMuted flex-shrink-0">
                   <span className="text-[11px]">Editing SVG Source Code</span>
                   <button
-                    onClick={() => toggleSvgViewMode(activeTab.path)}
+                    onClick={() => toggleSvgViewMode(activeTab.path, activeTab.serverId)}
                     className="px-2 py-0.5 rounded bg-vscode-activityBarActive text-white text-[11px] hover:bg-vscode-activityBarActive/90 transition-colors font-medium shadow-xs"
                   >
                     View Preview
@@ -294,10 +325,11 @@ export const EditorArea: React.FC = () => {
                 </div>
               )}
               <div className="flex-1 min-h-0 relative">
-                <CodeEditor key={activeTab.path} tab={activeTab} />
+                <CodeEditor key={activeKey} tab={activeTab} />
               </div>
             </div>
           )}
+            </Suspense>
         </ErrorBoundary>
         ) : (
           <div className="h-full flex flex-col items-center justify-center p-6 text-center select-none overflow-y-auto min-h-0">

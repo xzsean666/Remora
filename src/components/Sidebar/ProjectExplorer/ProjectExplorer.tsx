@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from "react";
+import React, { useEffect, useState, useMemo, useRef } from "react";
 import {
   FilePlus,
   FolderPlus,
@@ -36,7 +36,15 @@ import {
 import { NewItemInput } from "./NewItemInput";
 import { ContextMenu } from "../ContextMenu";
 import { OpenFolderModal } from "./OpenFolderModal";
-import { safeInvoke as invoke, isRunningInTauri, formatErrorMessage } from "../../../utils/tauriBridge";
+import {
+  safeInvoke as invoke,
+  isRunningInTauri,
+  formatErrorMessage,
+  sftpCanonicalize,
+} from "../../../utils/tauriBridge";
+import { connectServerWithTofu } from "../../../utils/sshConnect";
+import { shellQuotePath } from "../../../utils/shell";
+import { getFileIcon } from "../../../utils/fileIcons";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useTransferStore } from "../../../stores/transferStore";
 import { FileConflictModal, FileConflictItem } from "./FileConflictModal";
@@ -106,6 +114,16 @@ interface ProjectExplorerProps {
   onOpenFile?: (path: string, isPreview?: boolean) => void;
 }
 
+type VirtualTreeRow =
+  | { kind: "node"; entry: any; level: number; key: string }
+  | { kind: "creating"; dirPath: string; createType: "file" | "dir"; level: number; key: string }
+  | { kind: "error"; dirPath: string; error: string; level: number; key: string }
+  | { kind: "empty"; dirPath: string; level: number; key: string };
+
+const VIRTUALIZE_THRESHOLD = 180;
+const TREE_ROW_HEIGHT = 24;
+const TREE_OVERSCAN = 12;
+
 export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) => {
   const {
     rootPath,
@@ -155,11 +173,97 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [filterQuery, setFilterQuery] = useState("");
+  const [creatingInDir, setCreatingInDir] = useState<{ dirPath: string; type: "file" | "dir" } | null>(null);
+  const treeScrollRef = useRef<HTMLDivElement | null>(null);
+  const [treeScrollTop, setTreeScrollTop] = useState(0);
+  const [treeViewportHeight, setTreeViewportHeight] = useState(600);
+
+  useEffect(() => {
+    const el = treeScrollRef.current;
+    if (!el) return;
+    if (el.clientHeight > 0) setTreeViewportHeight(el.clientHeight);
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.contentRect.height > 0) {
+          setTreeViewportHeight(entry.contentRect.height);
+        }
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [rootPath]);
 
   const visiblePaths = useMemo(() => {
     if (!rootPath) return [];
     return getVisibleTreePaths(rootPath, tree, expandedPaths, filterQuery);
   }, [rootPath, tree, expandedPaths, filterQuery]);
+
+  const flatTreeRows = useMemo<VirtualTreeRow[]>(() => {
+    if (!rootPath) return [];
+    const rows: VirtualTreeRow[] = [];
+    const cleanQuery = filterQuery.trim().toLowerCase();
+    const loadingSet = new Set(loadingPaths);
+    const expandedSet = new Set(expandedPaths);
+
+    function walk(dirPath: string, level: number) {
+      const entries = tree[dirPath] || [];
+      for (const entry of entries) {
+        const nameMatches = !cleanQuery || entry.name.toLowerCase().includes(cleanQuery);
+        const childMatches =
+          entry.is_dir && cleanQuery ? hasMatchingChild(entry.path, cleanQuery, tree) : false;
+        if (cleanQuery && !nameMatches && !childMatches) {
+          continue;
+        }
+        rows.push({ kind: "node", entry, level, key: `node:${entry.path}` });
+        const isExpanded = cleanQuery
+          ? childMatches || expandedSet.has(entry.path)
+          : expandedSet.has(entry.path);
+        if (entry.is_dir && isExpanded) {
+          if (creatingInDir?.dirPath === entry.path) {
+            rows.push({
+              kind: "creating",
+              dirPath: entry.path,
+              createType: creatingInDir.type,
+              level: level + 1,
+              key: `creating:${entry.path}`,
+            });
+          }
+          walk(entry.path, level + 1);
+          const children = tree[entry.path];
+          const err = dirErrors[entry.path];
+          const isLoadingDir = loadingSet.has(entry.path);
+          if (err && !isLoadingDir) {
+            rows.push({
+              kind: "error",
+              dirPath: entry.path,
+              error: err,
+              level: level + 1,
+              key: `error:${entry.path}`,
+            });
+          } else if (
+            children &&
+            children.length === 0 &&
+            !isLoadingDir &&
+            creatingInDir?.dirPath !== entry.path &&
+            !err
+          ) {
+            rows.push({
+              kind: "empty",
+              dirPath: entry.path,
+              level: level + 1,
+              key: `empty:${entry.path}`,
+            });
+          }
+        }
+      }
+    }
+
+    walk(rootPath, 0);
+    return rows;
+  }, [rootPath, tree, expandedPaths, filterQuery, loadingPaths, dirErrors, creatingInDir]);
+
+  const isVirtualized = flatTreeRows.length > VIRTUALIZE_THRESHOLD;
 
   // Sync Git and .gitignore status whenever workspace or active server changes
   useEffect(() => {
@@ -240,7 +344,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
   const handlePasteToDirectory = async (targetDir: string, clipboardEvent?: ClipboardEvent) => {
     const targetServer = currentServerId || activeServerId;
     if (!targetServer) {
-      showClipboardToast("请先连接 SSH 服务器");
+      showClipboardToast("请先连接 SSH 服务器", 2200, "warning");
       return;
     }
     const cleanTargetDir = targetDir.replace(/\/+$/, "");
@@ -257,14 +361,53 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
     isPastingRef.current = true;
     try {
       let handled = false;
+      const storeState = useFileTreeStore.getState();
+      let activeClipboard = storeState.clipboard;
+
+      // 0a. Check native OS image clipboard first so new screenshots override stale internal remote copies
+      let prefetchedNativeImg: { base64Data: string; mimeType: string } | null = null;
+      try {
+        prefetchedNativeImg = await readNativeClipboardImage();
+        if (prefetchedNativeImg && prefetchedNativeImg.base64Data && activeClipboard) {
+          storeState.setClipboard(null);
+          activeClipboard = null;
+        }
+      } catch (nativeErr) {
+        console.warn("readNativeClipboardImage error:", nativeErr);
+      }
+
+      // 0b. If triggered by ClipboardEvent containing new OS image/files that differ from our staged paths, yield to OS paste
+      if (activeClipboard && clipboardEvent?.clipboardData) {
+        const data = clipboardEvent.clipboardData;
+        const hasImageItem = Array.from(data.items || []).some((it) =>
+          it.type.startsWith("image/")
+        );
+        if (hasImageItem) {
+          storeState.setClipboard(null);
+          activeClipboard = null;
+        } else if (data.files && data.files.length > 0) {
+          const stagedSet = new Set(activeClipboard.stagedPaths || []);
+          const itemNames = new Set(activeClipboard.items.map((i) => i.name));
+          const incomingDiffers = Array.from(data.files).some((f) => {
+            const p = (f as any).path as string | undefined;
+            if (p && stagedSet.size > 0) {
+              return !stagedSet.has(p);
+            }
+            return !itemNames.has(f.name);
+          });
+          if (incomingDiffers) {
+            storeState.setClipboard(null);
+            activeClipboard = null;
+          }
+        }
+      }
 
       // 0. Priority 0: Check internal remote copied items on same server
-      const { clipboard } = useFileTreeStore.getState();
-      if (!handled && clipboard && clipboard.items.length > 0 && clipboard.serverId === targetServer) {
+      if (!handled && activeClipboard && activeClipboard.items.length > 0 && activeClipboard.serverId === targetServer) {
         if (clipboardEvent) {
           clipboardEvent.preventDefault();
         }
-        const sourcePaths = clipboard.items.map((i) => i.path);
+        const sourcePaths = activeClipboard.items.map((i) => i.path);
         try {
           await invoke("remote_copy_items", {
             serverId: targetServer,
@@ -273,32 +416,31 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
           });
           await refreshPath(cleanTargetDir);
           showClipboardToast(
-            `已粘贴 ${sourcePaths.length} 个项目到 ${cleanTargetDir.split("/").filter(Boolean).pop() || cleanTargetDir}`
+            `已粘贴 ${sourcePaths.length} 个项目到 ${cleanTargetDir.split("/").filter(Boolean).pop() || cleanTargetDir}`,
+            2200,
+            "success"
           );
           handled = true;
         } catch (err) {
           console.error("remote_copy_items failed:", err);
-          showClipboardToast(`远程粘贴失败: ${formatErrorMessage(err)}`);
+          showClipboardToast(`远程粘贴失败: ${formatErrorMessage(err)}`, 3200, "error");
         }
       }
 
-      // 1. Priority 1: Check native OS clipboard (supports Slack, WeChat, snipping tools, browser copy without webview permission issues)
-      try {
-        const nativeImg = await readNativeClipboardImage();
-        if (nativeImg && nativeImg.base64Data) {
-          if (clipboardEvent) {
-            clipboardEvent.preventDefault();
-          }
-          const ext = getImageExtension(nativeImg.mimeType || "image/png");
-          const finalName = useFileTreeStore
-            .getState()
-            .getNextAvailableImageName(cleanTargetDir, "image", ext);
-          await useFileTreeStore.getState().writeBinaryFile(cleanTargetDir, finalName, nativeImg.base64Data);
-          showClipboardToast(`已粘贴图片: ${finalName}`);
-          handled = true;
+      // 1. Priority 1: Native OS clipboard image
+      if (!handled && prefetchedNativeImg && prefetchedNativeImg.base64Data) {
+        if (clipboardEvent) {
+          clipboardEvent.preventDefault();
         }
-      } catch (nativeErr) {
-        console.warn("readNativeClipboardImage error:", nativeErr);
+        const ext = getImageExtension(prefetchedNativeImg.mimeType || "image/png");
+        const finalName = useFileTreeStore
+          .getState()
+          .getNextAvailableImageName(cleanTargetDir, "image", ext);
+        await useFileTreeStore
+          .getState()
+          .writeBinaryFile(cleanTargetDir, finalName, prefetchedNativeImg.base64Data);
+        showClipboardToast(`已粘贴图片: ${finalName}`, 2200, "success");
+        handled = true;
       }
 
       // 2. If not handled yet and triggered by a ClipboardEvent, examine clipboardData
@@ -325,7 +467,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
                   break;
                 } catch (err) {
                   console.error("Failed to paste image from clipboard items:", err);
-                  showClipboardToast(`粘贴失败: ${formatErrorMessage(err)}`);
+                  showClipboardToast(`粘贴失败: ${formatErrorMessage(err)}`, 3000, "error");
                 }
               }
             }
@@ -418,7 +560,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
       }
 
       if (!handled && !clipboardEvent) {
-        showClipboardToast("剪贴板中未找到图片或文件");
+        showClipboardToast("剪贴板中未找到图片或文件", 2000, "warning");
       }
     } finally {
       isPastingRef.current = false;
@@ -744,7 +886,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
     setConnectingServerId(srvId);
     setServerState(srvId, "connecting");
     try {
-      await invoke("connect_server", { serverId: srvId });
+      await connectServerWithTofu(srvId);
       setServerState(srvId, "connected");
       setActiveServerId(srvId);
     } catch (err) {
@@ -765,7 +907,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
       setConnectingServerId(serverId);
       setServerState(serverId, "connecting");
       try {
-        await invoke("connect_server", { serverId });
+        await connectServerWithTofu(serverId);
         setServerState(serverId, "connected");
       } catch (err) {
         setServerState(serverId, "failed", { error: formatErrorMessage(err) });
@@ -775,9 +917,25 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
       }
       setConnectingServerId(null);
     }
+
+    let resolvedPath = remotePath;
+    if (resolvedPath === "~" || resolvedPath.startsWith("~/")) {
+      try {
+        resolvedPath = await sftpCanonicalize(serverId, resolvedPath);
+      } catch {
+        const meta = useConnectionStore.getState().serverMetas[serverId];
+        const fallbackHome =
+          meta?.username === "root" ? "/root" : `/home/${meta?.username || "ubuntu"}`;
+        resolvedPath =
+          resolvedPath === "~"
+            ? fallbackHome
+            : resolvedPath.replace(/^~\/?/, `${fallbackHome}/`);
+      }
+    }
+
     setActiveServerId(serverId);
     setActiveSidebarTab("explorer");
-    await setRoot(serverId, remotePath, serverName);
+    await setRoot(serverId, resolvedPath, serverName);
   };
 
   const handleOpenModalForServer = (srvId?: string) => {
@@ -950,11 +1108,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
 
                 <button
                   onClick={() => {
-                    const p =
-                      activeMeta.username === "root"
-                        ? "/root"
-                        : `/home/${activeMeta.username || "ubuntu"}`;
-                    handleOpenProject(activeServerId, p, activeMeta.name);
+                    handleOpenProject(activeServerId, "~", activeMeta.name);
                   }}
                   className="p-1.5 rounded-lg bg-vscode-bg/70 border border-vscode-border hover:border-vscode-activityBarActive text-left flex items-center gap-1.5 group transition-colors truncate cursor-pointer"
                   title="User Home Directory (~)"
@@ -1269,6 +1423,12 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
 
       {/* Tree Content */}
       <div
+        ref={treeScrollRef}
+        onScroll={(e) => {
+          if (isVirtualized) {
+            setTreeScrollTop(e.currentTarget.scrollTop);
+          }
+        }}
         data-explorer-container="true"
         onClick={(e) => {
           if (e.target === e.currentTarget) {
@@ -1393,18 +1553,121 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
                 </button>
               </div>
             )}
-            {rootEntries.map((entry) => (
-              <FileTreeNode
-                key={entry.path}
-                entry={entry}
-                level={0}
-                onOpenFile={onOpenFile}
-                onInternalDrop={handleInternalDrop}
-                onPaste={(targetDir) => handlePasteToDirectory(targetDir)}
-                filterQuery={filterQuery}
-                visiblePaths={visiblePaths}
-              />
-            ))}
+            {isVirtualized
+              ? (() => {
+                  const totalRows = flatTreeRows.length;
+                  const startIdx = Math.max(
+                    0,
+                    Math.floor(treeScrollTop / TREE_ROW_HEIGHT) - TREE_OVERSCAN
+                  );
+                  const visibleCount =
+                    Math.ceil(treeViewportHeight / TREE_ROW_HEIGHT) + TREE_OVERSCAN * 2;
+                  const endIdx = Math.min(totalRows, startIdx + visibleCount);
+                  const topPad = startIdx * TREE_ROW_HEIGHT;
+                  const bottomPad = Math.max(0, (totalRows - endIdx) * TREE_ROW_HEIGHT);
+
+                  return (
+                    <>
+                      {topPad > 0 && <div style={{ height: topPad }} aria-hidden="true" />}
+                      {flatTreeRows.slice(startIdx, endIdx).map((row) => {
+                        if (row.kind === "node") {
+                          return (
+                            <FileTreeNode
+                              key={row.key}
+                              entry={row.entry}
+                              level={row.level}
+                              onOpenFile={onOpenFile}
+                              onInternalDrop={handleInternalDrop}
+                              onPaste={(targetDir) => handlePasteToDirectory(targetDir)}
+                              filterQuery={filterQuery}
+                              visiblePaths={visiblePaths}
+                              disableRecursion={true}
+                              onRequestCreate={(dirPath, type) =>
+                                setCreatingInDir({ dirPath, type })
+                              }
+                            />
+                          );
+                        }
+                        if (row.kind === "creating") {
+                          return (
+                            <div
+                              key={row.key}
+                              style={{ paddingLeft: `${row.level * 14 + 6}px` }}
+                              className="h-6 flex items-center pr-2 min-w-0 overflow-hidden"
+                            >
+                              <span className="w-4 mr-0.5 flex-shrink-0" />
+                              <span className="mr-1.5 flex items-center flex-shrink-0">
+                                {getFileIcon("new", row.createType === "dir", false)}
+                              </span>
+                              <div className="flex-1 min-w-0">
+                                <NewItemInput
+                                  onConfirm={async (name) => {
+                                    const targetType = row.createType;
+                                    const dirPath = row.dirPath;
+                                    setCreatingInDir(null);
+                                    if (targetType === "file") {
+                                      await createFile(dirPath, name);
+                                    } else {
+                                      await createDir(dirPath, name);
+                                    }
+                                  }}
+                                  onCancel={() => setCreatingInDir(null)}
+                                />
+                              </div>
+                            </div>
+                          );
+                        }
+                        if (row.kind === "error") {
+                          return (
+                            <div
+                              key={row.key}
+                              style={{ paddingLeft: `${row.level * 14 + 8}px` }}
+                              className="h-6 pr-2 flex items-center justify-between gap-1 text-[11px] text-rose-400 bg-rose-500/10 rounded"
+                            >
+                              <div className="flex items-center gap-1 min-w-0 flex-1 truncate" title={row.error}>
+                                <AlertCircle className="w-3 h-3 flex-shrink-0 text-rose-400" />
+                                <span className="truncate">{row.error}</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  refreshPath(row.dirPath);
+                                }}
+                                className="px-1.5 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 text-[10px] flex items-center gap-1 flex-shrink-0 transition-colors cursor-pointer"
+                              >
+                                <RefreshCw className="w-2.5 h-2.5" />
+                                <span>Retry</span>
+                              </button>
+                            </div>
+                          );
+                        }
+                        return (
+                          <div
+                            key={row.key}
+                            style={{ paddingLeft: `${row.level * 14 + 10}px` }}
+                            className="h-6 flex items-center text-[11px] text-vscode-textMuted/60 italic"
+                          >
+                            Empty folder
+                          </div>
+                        );
+                      })}
+                      {bottomPad > 0 && <div style={{ height: bottomPad }} aria-hidden="true" />}
+                    </>
+                  );
+                })()
+              : rootEntries.map((entry) => (
+                  <FileTreeNode
+                    key={entry.path}
+                    entry={entry}
+                    level={0}
+                    onOpenFile={onOpenFile}
+                    onInternalDrop={handleInternalDrop}
+                    onPaste={(targetDir) => handlePasteToDirectory(targetDir)}
+                    filterQuery={filterQuery}
+                    visiblePaths={visiblePaths}
+                  />
+                ))}
 
             {rootEntries.length === 0 && !creatingType && (
               <div className="p-6 text-center text-xs text-vscode-textMuted flex flex-col items-center gap-2">
@@ -1454,7 +1717,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
               useLayoutStore.getState().setMobileTab("terminal");
             }
             if (activeSessionId) {
-              sendDataToActiveTerminal(`cd "${rootPath}"\r`);
+              sendDataToActiveTerminal(`cd ${shellQuotePath(rootPath || "~")}\r`);
             } else if (currentServerId || activeServerId) {
               const targetSrv = currentServerId || activeServerId!;
               const usedSlots = new Set(sessions.map((s) => s.slotNumber).filter(Boolean));

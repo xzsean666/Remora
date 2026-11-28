@@ -18,6 +18,7 @@ export interface SshKey {
   name: string;
   private_key: string;
   passphrase?: string | null;
+  has_passphrase?: boolean | null;
   public_key?: string | null;
   created_at: number;
   updated_at: number;
@@ -34,9 +35,9 @@ export const isRunningInTauri = (): boolean => {
   }
 };
 
-// Polyfill minimal Tauri internals in standard browser / preview / test mode
-// so that Tauri 2 Channel and other core APIs can function without error
-if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
+// Polyfill minimal Tauri internals in standard dev browser preview mode ONLY.
+// Stripped from production bundles via `import.meta.env.DEV`.
+if (import.meta.env.DEV && typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
   let callbackId = 1;
   const callbackMap = new Map<number, (res: any) => void>();
   (window as any).__TAURI_INTERNALS__ = {
@@ -209,7 +210,13 @@ export async function safeInvoke<T = any>(cmd: string, args?: Record<string, any
     }
   }
 
-  // Running in standard web browser (e.g. Chrome at http://localhost:1420/)
+  if (!import.meta.env.DEV) {
+    throw new Error(
+      `Command "${cmd}" requires Tauri desktop/mobile runtime.`
+    );
+  }
+
+  // Running in standard web browser dev mode (e.g. Chrome at http://localhost:1420/)
   console.info(`[Web Preview Mode] Handled mock invoke("${cmd}", ${JSON.stringify(args || {})})`);
 
   switch (cmd) {
@@ -434,6 +441,20 @@ export async function safeInvoke<T = any>(cmd: string, args?: Record<string, any
         size: 1024,
         mtime: Date.now(),
       } as unknown as T;
+    }
+    case "sftp_canonicalize": {
+      return "/root" as unknown as T;
+    }
+    case "get_startup_warning": {
+      return null as unknown as T;
+    }
+    case "get_ai_api_key": {
+      return null as unknown as T;
+    }
+    case "set_ai_api_key":
+    case "delete_ai_api_key":
+    case "transfer_clear_completed": {
+      return undefined as unknown as T;
     }
     case "sftp_rename":
     case "sftp_remove":
@@ -1052,5 +1073,9 @@ export async function searchInFiles(params: SearchParams): Promise<SearchResult>
       max_results: params.maxResults || 1000,
     },
   });
+}
+
+export async function sftpCanonicalize(serverId: string, path: string): Promise<string> {
+  return await safeInvoke<string>("sftp_canonicalize", { serverId, path });
 }
 

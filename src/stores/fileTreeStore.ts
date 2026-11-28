@@ -34,6 +34,7 @@ export interface TreeClipboard {
   serverId: string;
   items: CopiedItem[];
   op: "copy";
+  stagedPaths?: string[];
 }
 
 interface FileTreeState {
@@ -367,11 +368,15 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
 
     if (isExpanded) {
       set({
-        expandedPaths: expandedPaths.filter((p) => p !== dirPath && !p.startsWith(`${dirPath}/`)),
+        expandedPaths:
+          dirPath === "/"
+            ? []
+            : expandedPaths.filter(
+                (p) => p !== dirPath && !p.startsWith(`${dirPath}/`)
+              ),
       });
     } else {
       set({ expandedPaths: [...expandedPaths, dirPath] });
-      // Always fetch latest entries from server upon expanding to guarantee remote new files appear
       await get().loadDirectory(dirPath);
     }
   },
@@ -479,17 +484,37 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
     });
 
     try {
-      showClipboardToast(`正在复制 ${selectedPaths.length} 个项目到本地剪贴板...`, 3000);
+      showClipboardToast(
+        `正在准备复制 ${selectedPaths.length} 个项目到系统剪贴板...`,
+        10000,
+        "info"
+      );
       const res = await invoke<string[]>("copy_remote_files_to_clipboard", {
         serverId,
         paths: selectedPaths,
       });
       const count = res?.length || selectedPaths.length;
-      showClipboardToast(`已复制 ${count} 个项目到系统剪贴板，可在本地直接粘贴 (Ctrl+V)`, 2500);
+      set({
+        clipboard: {
+          serverId,
+          items,
+          op: "copy",
+          stagedPaths: res || [],
+        },
+      });
+      showClipboardToast(
+        `已复制 ${count} 个项目，可直接在本机或远程目录粘贴 (Ctrl+V)`,
+        2800,
+        "success"
+      );
       return true;
     } catch (err) {
       console.error("copy_remote_files_to_clipboard failed:", err);
-      showClipboardToast(`复制到剪贴板失败: ${formatErrorMessage(err)}`, 3000);
+      showClipboardToast(
+        `系统剪贴板写入失败（仍可在远程目录内粘贴）: ${formatErrorMessage(err)}`,
+        3800,
+        "warning"
+      );
       return false;
     }
   },
@@ -671,7 +696,7 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
   },
 
   confirmDelete: async (permanent: boolean) => {
-    const { deleteTarget, deleteItem, currentServerId, rootPath, loadDirectory } = get();
+    const { deleteTarget, deleteItem, currentServerId, rootPath, loadDirectory, tree } = get();
     if (!deleteTarget) return;
 
     if (deleteTarget.paths && deleteTarget.paths.length > 1 && currentServerId) {
@@ -688,10 +713,21 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
 
         try {
           if (permanent) {
+            const cachedEntry = tree[parentPath]?.find((e) => e.path === p);
+            let itemIsDir = cachedEntry ? cachedEntry.is_dir : false;
+            if (!cachedEntry) {
+              try {
+                const statRes = await invoke<FileEntry>("sftp_stat", {
+                  serverId: currentServerId,
+                  path: p,
+                });
+                itemIsDir = statRes.is_dir;
+              } catch {}
+            }
             await invoke("sftp_remove", {
               serverId: currentServerId,
               path: p,
-              isDir: false,
+              isDir: itemIsDir,
             });
           } else {
             await invoke("sftp_trash", {

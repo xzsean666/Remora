@@ -39,6 +39,8 @@ pub struct ServerConfig {
     pub default_workspace: Option<String>,
     pub remote_proxy: Option<String>,
     pub remote_no_proxy: Option<String>,
+    #[serde(default)]
+    pub host_key_fingerprint: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -87,6 +89,8 @@ pub struct ReadFileResult {
     pub content: String,
     pub mtime: u64,
     pub size: u64,
+    #[serde(default)]
+    pub lossy_encoding: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -123,6 +127,8 @@ pub struct SshKey {
     pub private_key: String,
     pub passphrase: Option<String>,
     pub public_key: Option<String>,
+    #[serde(default)]
+    pub has_passphrase: Option<bool>,
     pub created_at: i64,
     pub updated_at: i64,
 }

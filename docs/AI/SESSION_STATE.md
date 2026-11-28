@@ -5,73 +5,58 @@
 ---
 
 ## 1. 当前目标与任务
-- **当前 Goal**: 交互体验与构建稳定性综合优化 (Interaction & Build Stability Optimization)
-- **当前 Task**: 
-  - TASK-080: 修复终端粘贴后输入中文导致重复粘贴前序数据的缺陷 (Fix Terminal Duplicate Paste Emission on Chinese IME Input After Paste) [DONE]
-  - TASK-081: 修复 Release 构建脚本文件描述符与 inotify 耗尽导致的 Too many open files 崩溃 (Fix Too Many Open Files Crash in Release Build Script via File Descriptor & inotify Auto-Boost) [DONE]
-- **当前状态**: DONE (全部验收标准满足：
-  1. `build.sh` 增加文件描述符上限自适应探测与提升逻辑，将 `nofile` 自动提升至 65535；
-  2. `build.sh` 增加 Linux `fs.inotify.max_user_instances` 探测与自愈提升（提升至 1024，解决在多并发开发环境下 inotify 实例耗尽引发的 Os error 24 崩溃）；
-  3. 系统级持久化 `/etc/sysctl.d/99-remora-inotify.conf`；
-  4. `./build.sh --deb --no-bump` 完整打包全流程验证通过，成功生成 `release/desktop/Remora_0.1.36_amd64.deb` 及 SHA256 校验和)
+- **当前 Goal**: 全面代码审计问题的安全加固、并发性能优化与跨平台剪贴板修复
+- **当前 Task**:
+  - TASK-083: 跨平台系统剪贴板文件复制修复与复制成功反馈优化 (Cross-Platform OS Clipboard File Copy Fix & Toast Feedback) [DONE]
+  - TASK-082: 全面审计落地安全加固、并发性能治理与前端分片及缺陷修复 (Full Audit Remediation: Security Hardening, Backend Concurrency/Performance, & Frontend Bundle Splitting/Bug Fixes) [DONE]
+- **当前状态**: DONE (TASK-082 与 TASK-083 全部验收标准满足，Rust 测试、TypeScript 检查与 Vite 生产构建通过)
 
 ---
 
 ## 2. 本次会话完成内容
 
-1. **终端捕获阶段拦截 Paste 默认注入行为 (`src/components/Terminal/XtermView.tsx`)**:
-   - 定位根因：上游 xterm.js 在 `handlePasteEvent` 中只调用了 `stopPropagation()`，遗漏了 `preventDefault()`，导致浏览器原生 paste 行为将剪贴板文本写入 hidden helper `<textarea>`；
-   - 在 `term.textarea` 及 `term.element` 上注册捕获阶段 (`{ capture: true }`) 的 `paste` 事件监听器；
-   - 记录最新粘贴数据 `lastPastedData` 与时间戳 `lastPastedTime`；
-   - 显式调用 `e.preventDefault()` 阻止浏览器向 hidden textarea 灌入文本，并不影响 xterm 内部 `e.clipboardData.getData("text/plain")` 的正常读取；
-   - 立即清空 `textarea.value = ""` 并在 `setTimeout(..., 0)` 下一个事件循环中二次确保隐藏框彻底干净。
+1. **P0 安全加固**:
+   - SSH 主机指纹验证（`HostKeyPolicy`, `verify_host_key`, `HostKeyModal`, `connectServerWithTofu`），支持 Strict/TOFU 首次信任落库以及公钥突变告警拦截。
+   - `.credentials.dat` 回退存储改造为 AES-256-GCM 加密（`.keystore.key` 使用 UNIX `0o600` 权限，支持旧明文文件自动迁移重加密，OS Keyring 成功时不保留磁盘回退副本）；SQLite `ssh_keys` 秘钥字段与 AI API Key 均迁入 `KeyringService`。
+   - 新增 `src-tauri/src/core/shell.rs` 与 `src/utils/shell.ts`，全面替代双引号拼接黑名单，覆盖终端启动命令、tmux、`remote_copy_items`、搜索脚本文本、Git 操作与 `gh_switch_account`；补充 `validate_git_ref`、`git grep -e` 与 `sanitize_remote_entry_name`；移除 `lib.rs` 硬编码个人 GitHub 用户名。
+   - `MarkdownViewer.tsx` 集成 `DOMPurify`、`sanitizeHref` 与 Mermaid `securityLevel: "strict"`；`src-tauri/tauri.conf.json` 配置严格 CSP；`vite.config.ts` 与 `.github/workflows/release.yml` 停止向生产构建注入 `AI_API_KEY`/`OPEN_ROUTER_API_KEY`；`tauriBridge.ts` 将浏览器 Mock Polyfill 限定于 `import.meta.env.DEV`。
 
-2. **输入法合成起始点前置清空 (`src/components/Terminal/XtermView.tsx`)**:
-   - 在 `compositionstart` 捕获阶段立即执行 `textarea.value = ""`；
-   - 确保 xterm 的 `CompositionHelper.compositionstart` 计算 `_compositionPosition.start` 始终为 0，彻底消除残留偏移扩散。
+2. **P1 后端并发与 I/O 治理**:
+   - `ConnectionManager` 实现 `open_channel` 持克隆 `Arc<Handle<_>>` 无锁超时等待、`connect_locks` 串行建连、`reconnecting` 并发去重及 `AppError::Security` 快速中止。
+   - `SftpService` 支持目录符号链接 `metadata` 跟随判定、20MB 读取上限、UTF-8 lossy 降级（`lossy_encoding`）、非符号链接安全递归删除与 `sftp_canonicalize`。
+   - `TransferManager` 增加 `upload_file_stream` 100ms 进度节流、200 条历史裁剪与 `transfer_clear_completed`；修复 `git_get_status` `-c core.quotepath=false` 与 `git_push`/`git_sync` 条件 `-u origin HEAD`；为数据库/密钥存储加 poisoned 锁恢复和启动存储警告查询（`get_startup_warning`）。
 
-3. **IME 合成期间的二次重复粘贴深度防线 (`src/components/Terminal/XtermView.tsx`)**:
-   - 在 `term.onData` 的去重保护网中新增粘贴重放守卫：
-   - 判定若处于输入法合成期或合成刚结束窗口（`isRecentComposition = isComposing || (lastCompositionEndTime > 0 && timeSinceComposition < 250)`）且输入内容等于最近粘贴的 `lastPastedData` 时，果断判定为误发射并予以丢弃；
-   - 彻底解决用户反馈的“粘贴数据后再输入中文还要重复粘贴一次”的严重体验问题。
+3. **P1/P2 前端分包与 UI 修复**:
+   - `EditorArea.tsx` 使用 `React.lazy` + `<Suspense>` 懒加载各重型查看器；`editorStore.ts`、`editorCache.ts`、`MarkdownViewer.tsx` 改为 `(serverId, path)` 键隔离与 30 条 LRU 上限；`CodeEditor.tsx` 展示 `lossyEncoding` 只读警告。
+   - `PdfViewer.tsx` 移除外链 `unpkg.com` `cMapUrl` 并修正卸载清理；`ParquetViewer.tsx` 修复 `handleLoadMore` 过期闭包与 25MB `Load All` 保护；`DataTableViewer.tsx` 与 `GitPanel.tsx` 改用 `copyTextToClipboard`。
+   - 修复 `terminalStore.ts` 多窗口误关全部后端终端、`fileTreeStore.ts` 根目录 `/` 折叠与多选删除真实 `isDir`、 `SearchPanel.tsx` UTF-16 偏移高亮兜底、`OpenFolderModal.tsx` 与 `ProjectExplorer.tsx` `~` 远端真实解析、`FileTreeNode.tsx` + `gitStore.ts` O(1) Git 状态 lookup、`ProjectExplorer.tsx` 超过 180 行自动启用窗口虚拟列表，并在 `App.tsx` 动态读取应用版本及挂载 `HostKeyModal` 与存储警告横幅。
 
-4. **Release 构建脚本与系统级文件句柄/inotify 治理 (`build.sh`, `TASK-081`)**:
-   - 定位根因：`crates/tauri-cli/src/interface/rust.rs:146` 初始化 `notify` 文件监听器时调用 `inotify_init1()`，因系统多 agent 进程导致 `fs.inotify.max_user_instances`（默认 128）耗尽，抛出 `EMFILE`（错误码 24: "Too many open files"），`tauri-cli` 调用 `.unwrap()` 触发 panic（退出码 134）；
-   - 在 `build.sh` 脚本启动时自动探测 `ulimit -Sn` 并自动提高到 65535；
-   - 在 `build.sh` 中检测 `fs.inotify.max_user_instances`，低于 512 时自动通过 `sysctl` 提至 1024 / 524288，并在非 root 环境给出明确指令；
-   - 系统级写入 `/etc/sysctl.d/99-remora-inotify.conf` 永久生效。
-
-5. **全套自动化测试、生产打包与发布包验证**:
-   - 仿真测试 `test_terminal_paste_ime.mjs` 3 组测试用例 100% 通过；
-   - `pnpm tsc --noEmit`: 静态类型检查 0 错误；
-   - `cargo test --manifest-path src-tauri/Cargo.toml`: 44 项 Rust 单元测试 + 1 项 E2E 测试全绿通过；
-   - `./build.sh --deb --no-bump`: 完整端到端构建成功，产物归档于 `release/desktop/Remora_0.1.36_amd64.deb` (14MB)。
+4. **TASK-083 跨平台文件剪贴板与复制成功提示优化**:
+   - Linux (`cfg(target_os = "linux")`): `src-tauri/Cargo.toml` 声明复用 `gtk`/`gdk`/`glib` (`0.18`)，在 `src-tauri/src/lib.rs` 中通过 `app.run_on_main_thread` 调用 `gtk::Clipboard::set_with_data` 与 `store()` 持久提供 `x-special/gnome-copied-files`、`text/uri-list`、`application/x-kde-cutselection` 与 `UTF8_STRING`，兼容 Ubuntu GNOME Wayland 与 X11；
+   - Windows (`cfg(target_os = "windows")`): 复用 `clipboard-win` + `windows-sys`，在单次打开剪贴板锁内先调用 `clipboard_win::raw::empty()` (`EmptyClipboard`) 再写入清理 `\\?\` 前缀后的 UTF-16 `DROPFILES` (`CF_HDROP`)；macOS 透传 `arboard` 错误；Android 明确报错不假成功；
+   - 暂存目录升级为 `clipboard_staging/batch_<ts>_<id>`（保留最近 3 批）；`remote_copy_items` 同目录粘贴自动生成 `_copy` 副本；
+   - 前端 `clipboard.ts` / `App.tsx` 支持 `success`/`info`/`warning`/`error` 多态 Toast 提示，复制完成展示绿色对勾提示；`fileTreeStore.ts` 记录 `stagedPaths` 并在 `ProjectExplorer.tsx` 检测外部新复制的截图/文件时自动让位。
 
 ---
 
 ## 3. 修改与创建的文件
 - **新建文件**:
-  - `docs/AI/tasks/TASK-080.md`
-  - `docs/AI/tasks/TASK-081.md`
-  - `/etc/sysctl.d/99-remora-inotify.conf`
-- **修改文件**:
-  - `src/components/Terminal/XtermView.tsx`
-  - `build.sh`
-  - `package.json`
-  - `src-tauri/Cargo.toml`
-  - `src-tauri/tauri.conf.json`
-  - `docs/AI/TASK_INDEX.md`
-  - `docs/AI/SESSION_STATE.md`
+  - `src-tauri/src/core/shell.rs`
+  - `src/utils/shell.ts`
+  - `src/utils/sshConnect.ts`
+  - `src/stores/hostKeyStore.ts`
+  - `src/components/Sidebar/ServerManager/HostKeyModal.tsx`
+  - `docs/AI/tasks/TASK-082.md`
+  - `docs/AI/tasks/TASK-083.md`
+- **主要修改文件**:
+  - Rust: `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `src-tauri/src/{lib.rs,core/mod.rs,core/types.rs,security/keyring.rs,storage/db.rs,storage/tests.rs,connection/mod.rs,connection/client_handler.rs,connection/manager.rs,connection/tests.rs,sftp/service.rs,transfer/manager.rs,transfer/tests.rs,terminal/session.rs,terminal/tests.rs,search/mod.rs}`, `src-tauri/tests/e2e_integration.rs`
+  - Frontend & Build: `package.json`, `pnpm-lock.yaml`, `vite.config.ts`, `.github/workflows/release.yml`, `src/App.tsx`, `src/services/aiCommitService.ts`, `src/utils/{clipboard.ts,tauriBridge.ts,editorCache.ts}`, `src/stores/{editorStore.ts,fileTreeStore.ts,gitStore.ts,terminalStore.ts,transferStore.ts}`, `src/components/Editor/{CodeEditor.tsx,DataTableViewer.tsx,EditorArea.tsx,EditorTabBar.tsx,ImageViewer.tsx,MarkdownViewer.tsx,ParquetViewer.tsx,PdfViewer.tsx}`, `src/components/Sidebar/{Git/AiConfigModal.tsx,Git/GitPanel.tsx,ProjectExplorer/FileTreeNode.tsx,ProjectExplorer/OpenFolderModal.tsx,ProjectExplorer/ProjectExplorer.tsx,Search/SearchPanel.tsx,ServerManager/KeyManagerModal.tsx,ServerManager/ServerManager.tsx}`
+  - Docs: `docs/AI/TASK_INDEX.md`, `docs/AI/SESSION_STATE.md`
 
 ---
 
 ## 4. 已运行的验证命令及结果
-- **前端静态检查与生产打包**:
-  - `pnpm tsc --noEmit`: 通过。
-  - `pnpm run build`: 生产打包成功。
-- **后端测试**:
-  - `cargo test --manifest-path src-tauri/Cargo.toml`: 44 项测试 + 1 项 E2E 测试全绿通过。
-- **终端输入仿真测试**:
-  - `node test_terminal_paste_ime.mjs`: 3 组仿真场景 100% 全部通过。
-- **端到端 DEB 构建**:
-  - `./build.sh --deb --no-bump`: 成功构建 `Remora_0.1.36_amd64.deb`，退出码 0。
+- `cargo test --manifest-path src-tauri/Cargo.toml`: 通过（56 项单元测试 + 1 项集成测试全通，0 失败）。
+- `pnpm tsc --noEmit`: 通过（退出码 0，0 类型错误）。
+- `pnpm build`: 通过（Vite 生产构建成功并按查看器拆包）。
+- `dist/` 密钥泄露检查脚本：通过（`checked_env_keys=['AI_API_KEY'] leaked=False`）。

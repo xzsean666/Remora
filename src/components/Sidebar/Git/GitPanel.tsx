@@ -33,6 +33,7 @@ import { useEditorStore } from "../../../stores/editorStore";
 import { useLayoutStore } from "../../../stores/layoutStore";
 import { BranchSwitchModal } from "./BranchSwitchModal";
 import { AiConfigModal } from "./AiConfigModal";
+import { copyTextToClipboard } from "../../../utils/clipboard";
 
 export const GitPanel: React.FC = () => {
   const {
@@ -1041,9 +1042,12 @@ export const GitPanel: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    navigator.clipboard.writeText(selectedCommit.hash);
-                    setCopiedHash(true);
-                    setTimeout(() => setCopiedHash(false), 2000);
+                    copyTextToClipboard(selectedCommit.hash, { showToast: false }).then((ok) => {
+                      if (ok) {
+                        setCopiedHash(true);
+                        setTimeout(() => setCopiedHash(false), 2000);
+                      }
+                    });
                   }}
                   className="p-0.5 rounded hover:bg-vscode-hover text-vscode-textMuted hover:text-white cursor-pointer"
                   title="复制完整哈希"

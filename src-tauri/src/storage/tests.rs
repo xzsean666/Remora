@@ -19,6 +19,7 @@ mod tests {
             default_workspace: Some("/var/www".to_string()),
             remote_proxy: Some("127.0.0.1:1080".to_string()),
             remote_no_proxy: Some("localhost,127.0.0.1,172.16.0.0/12".to_string()),
+            host_key_fingerprint: None,
             created_at: 1000,
             updated_at: 1000,
         };
@@ -298,6 +299,7 @@ mod tests {
             private_key: "-----BEGIN OPENSSH PRIVATE KEY-----\ntest\n-----END OPENSSH PRIVATE KEY-----".to_string(),
             passphrase: Some("secret123".to_string()),
             public_key: Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA test@remora".to_string()),
+            has_passphrase: None,
             created_at: 1000,
             updated_at: 1000,
         };
@@ -323,6 +325,80 @@ mod tests {
         storage.delete_ssh_key("key-1").unwrap();
         let after_delete = storage.get_ssh_key("key-1").unwrap();
         assert_eq!(after_delete, None);
+    }
+
+    #[test]
+    fn test_server_host_key_fingerprint_persistence_and_reset() {
+        let storage = StorageService::new_in_memory().expect("failed to init db");
+        let server = ServerConfig {
+            id: "srv-tofu".to_string(),
+            name: "TOFU Server".to_string(),
+            host: "10.0.0.5".to_string(),
+            port: 22,
+            username: "root".to_string(),
+            auth_type: AuthType::Password,
+            key_path: None,
+            default_workspace: None,
+            remote_proxy: None,
+            remote_no_proxy: None,
+            host_key_fingerprint: None,
+            created_at: 1000,
+            updated_at: 1000,
+        };
+        storage.save_server(&server).unwrap();
+        storage
+            .update_server_host_key_fingerprint("srv-tofu", "SHA256:FIRST_FP")
+            .unwrap();
+        assert_eq!(
+            storage.get_server("srv-tofu").unwrap().unwrap().host_key_fingerprint.as_deref(),
+            Some("SHA256:FIRST_FP")
+        );
+
+        // Editing server display name without changing host/port preserves TOFU fingerprint
+        let mut renamed = server.clone();
+        renamed.name = "TOFU Renamed".to_string();
+        storage.save_server(&renamed).unwrap();
+        assert_eq!(
+            storage.get_server("srv-tofu").unwrap().unwrap().host_key_fingerprint.as_deref(),
+            Some("SHA256:FIRST_FP")
+        );
+
+        // Changing host clears stored TOFU fingerprint to prevent stale trust
+        let mut moved = renamed;
+        moved.host = "10.0.0.9".to_string();
+        storage.save_server(&moved).unwrap();
+        assert_eq!(
+            storage.get_server("srv-tofu").unwrap().unwrap().host_key_fingerprint,
+            None
+        );
+    }
+
+    #[test]
+    fn test_keyring_encrypted_fallback_permissions_and_legacy_migration() {
+        let dir = std::env::temp_dir().join(format!("remora-keyring-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cred_path = dir.join(".credentials.dat");
+        std::fs::write(&cred_path, br#"{"srv:legacy":"legacy-secret-value"}"#).unwrap();
+
+        let _svc = KeyringService::with_data_dir(dir.clone());
+        let migrated = std::fs::read(&cred_path).unwrap();
+        assert!(migrated.starts_with(b"REMORA_KV_V1"));
+        assert!(!String::from_utf8_lossy(&migrated).contains("legacy-secret-value"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let cred_mode = std::fs::metadata(&cred_path).unwrap().permissions().mode() & 0o777;
+            let key_mode = std::fs::metadata(dir.join(".keystore.key"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(cred_mode, 0o600);
+            assert_eq!(key_mode, 0o600);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

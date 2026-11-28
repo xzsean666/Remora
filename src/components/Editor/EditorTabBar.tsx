@@ -2,16 +2,20 @@ import React, { useState } from "react";
 import { X, Circle, Save, Check, PanelTopClose } from "lucide-react";
 import { useEditorStore } from "../../stores/editorStore";
 import { useLayoutStore } from "../../stores/layoutStore";
+import { useConnectionStore } from "../../stores/connectionStore";
 import { getFileIcon } from "../../utils/fileIcons";
+import { getTabKey } from "../../utils/editorCache";
 
 export const EditorTabBar: React.FC = () => {
-  const { tabs, activeTabPath, setActiveTab, closeTab, pinTab, saveActiveFile } = useEditorStore();
+  const { tabs, activeTabKey, setActiveTab, closeTab, pinTab, saveActiveFile } = useEditorStore();
   const { isMobile, setEditorOpen } = useLayoutStore();
+  const serverMetas = useConnectionStore((s) => s.serverMetas);
   const [isSavedRecently, setIsSavedRecently] = useState(false);
 
   if (tabs.length === 0) return null;
 
-  const activeTab = tabs.find((t) => t.path === activeTabPath);
+  const activeTab = tabs.find((t) => getTabKey(t.serverId, t.path) === activeTabKey);
+  const distinctServers = new Set(tabs.map((t) => t.serverId)).size > 1;
 
   const handleSave = async () => {
     const success = await saveActiveFile();
@@ -25,41 +29,40 @@ export const EditorTabBar: React.FC = () => {
     <div className="h-9 bg-[#252526] border-b border-vscode-border/80 flex items-center justify-between select-none flex-shrink-0">
       <div className="flex items-center overflow-x-auto overflow-y-hidden scrollbar-none flex-1 h-full">
         {tabs.map((tab) => {
-          const isActive = tab.path === activeTabPath;
+          const tabKey = getTabKey(tab.serverId, tab.path);
+          const isActive = tabKey === activeTabKey;
+          const srvName = serverMetas[tab.serverId]?.name;
 
           return (
             <div
-              key={tab.path}
-              onClick={() => setActiveTab(tab.path)}
-              onDoubleClick={() => pinTab(tab.path)}
+              key={tabKey}
+              onClick={() => setActiveTab(tab.path, tab.serverId)}
+              onDoubleClick={() => pinTab(tab.path, tab.serverId)}
               onAuxClick={(e) => {
                 if (e.button === 1) {
                   e.preventDefault();
-                  closeTab(tab.path);
+                  closeTab(tab.path, tab.serverId);
                 }
               }}
-              title={tab.path}
-              className={`group h-full flex items-center px-3 border-r border-vscode-border/50 cursor-pointer min-w-[120px] max-w-[200px] relative transition-colors ${
+              title={srvName ? `[${srvName}] ${tab.path}` : tab.path}
+              className={`group h-full flex items-center px-3 border-r border-vscode-border/50 cursor-pointer min-w-[120px] max-w-[220px] relative transition-colors ${
                 isActive
                   ? "bg-vscode-bg text-vscode-textBright border-t-2 border-t-vscode-activityBarActive font-medium"
                   : "bg-[#2d2d2d] text-vscode-text hover:bg-vscode-bg/60 border-t-2 border-t-transparent"
               }`}
             >
-              {/* File Icon */}
               <span className="mr-2 flex items-center flex-shrink-0">
                 {getFileIcon(tab.name, false, false)}
               </span>
 
-              {/* File Name */}
               <span
                 className={`truncate text-xs flex-1 min-w-0 ${
                   tab.isPreview ? "italic opacity-85" : ""
                 }`}
               >
-                {tab.name}
+                {distinctServers && srvName ? `[${srvName}] ${tab.name}` : tab.name}
               </span>
 
-              {/* Dirty or Close action */}
               <div className="ml-2 w-4 h-4 flex items-center justify-center flex-shrink-0">
                 {tab.isDirty ? (
                   <>
@@ -67,7 +70,7 @@ export const EditorTabBar: React.FC = () => {
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        closeTab(tab.path);
+                        closeTab(tab.path, tab.serverId);
                       }}
                       className="hidden group-hover:flex items-center justify-center p-0.5 rounded hover:bg-vscode-hover hover:text-white"
                     >
@@ -78,7 +81,7 @@ export const EditorTabBar: React.FC = () => {
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
-                      closeTab(tab.path);
+                      closeTab(tab.path, tab.serverId);
                     }}
                     className="opacity-0 group-hover:opacity-100 flex items-center justify-center p-0.5 rounded hover:bg-vscode-hover hover:text-white transition-opacity"
                   >

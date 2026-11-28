@@ -39,10 +39,12 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({ tab }) => {
   const [pageInput, setPageInput] = useState<string>("1");
 
   const renderTaskRef = useRef<any>(null);
+  const docRef = useRef<any>(null);
 
   // Load PDF Document from binary base64
   useEffect(() => {
     let isMounted = true;
+    let activeLoadingTask: any = null;
 
     async function loadPdf() {
       try {
@@ -62,18 +64,21 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({ tab }) => {
 
         const loadingTask = pdfjsLib.getDocument({
           data: bytes,
-          cMapUrl: "https://unpkg.com/pdfjs-dist@6.3.289/cmaps/",
-          cMapPacked: true,
         });
+        activeLoadingTask = loadingTask;
 
         const doc = await loadingTask.promise;
 
         if (isMounted) {
+          docRef.current = doc;
           setPdfDoc(doc);
           setTotalPages(doc.numPages);
           setCurrentPage(1);
           setPageInput("1");
           setLoading(false);
+        } else {
+          await loadingTask.destroy().catch(() => {});
+          await doc.cleanup().catch(() => {});
         }
       } catch (err: any) {
         console.error("Failed to load PDF document:", err);
@@ -93,8 +98,19 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({ tab }) => {
           renderTaskRef.current.cancel();
         } catch {}
       }
+      if (activeLoadingTask?.destroy) {
+        try {
+          activeLoadingTask.destroy();
+        } catch {}
+      }
+      if (docRef.current?.cleanup) {
+        try {
+          docRef.current.cleanup();
+        } catch {}
+        docRef.current = null;
+      }
     };
-  }, [tab.binaryBase64, tab.path]);
+  }, [tab.binaryBase64, tab.serverId, tab.path]);
 
   // Render current page onto canvas
   const renderPage = useCallback(

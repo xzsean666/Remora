@@ -137,6 +137,7 @@ export const useTransferStore = create<TransferState>((set, get) => ({
   },
 
   clearCompleted: () => {
+    invoke("transfer_clear_completed").catch(() => {});
     set((state) => ({
       transfers: state.transfers.filter(
         (t) => t.status === "transferring" || t.status === "pending"

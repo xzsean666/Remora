@@ -83,9 +83,13 @@ export const ParquetViewer: React.FC<ParquetViewerProps> = ({ tab }) => {
 
   const bufferRef = useRef<ArrayBuffer | null>(null);
   const cancelSearchRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
+  const activeTabKeyRef = useRef<string>(`${tab.serverId}::${tab.path}`);
+  activeTabKeyRef.current = `${tab.serverId}::${tab.path}`;
 
   // Initial Load: Parse Metadata and read initial 1,000 rows sample
   useEffect(() => {
+    isMountedRef.current = true;
     let isMounted = true;
 
     async function initParquet() {
@@ -196,15 +200,17 @@ export const ParquetViewer: React.FC<ParquetViewerProps> = ({ tab }) => {
 
     return () => {
       isMounted = false;
+      isMountedRef.current = false;
       cancelSearchRef.current = true;
     };
-  }, [tab.binaryBase64, tab.content, tab.path]);
+  }, [tab.binaryBase64, tab.content, tab.serverId, tab.path]);
 
-  // Load more rows (incremental pagination)
+  // Load more rows (incremental pagination) using functional updater to avoid stale closure bugs
   const handleLoadMore = useCallback(
     async (batchSize: number = 1000) => {
       if (!bufferRef.current || !fileInfo || isLoadingMore) return;
       if (loadedRowsCount >= fileInfo.numRows) return;
+      const startKey = `${tab.serverId}::${tab.path}`;
 
       try {
         setIsLoadingMore(true);
@@ -217,21 +223,26 @@ export const ParquetViewer: React.FC<ParquetViewerProps> = ({ tab }) => {
           rowEnd: end,
         });
 
-        const nextSafe = (nextRaw || []).map(normalizeParquetRow);
-        const updatedSample = [...sampleRows, ...nextSafe];
+        if (!isMountedRef.current || activeTabKeyRef.current !== startKey) return;
 
-        setSampleRows(updatedSample);
-        if (!isFilteredFromDeepSearch) {
-          setDisplayedRows(updatedSample);
-        }
-        setLoadedRowsCount(updatedSample.length);
+        const nextSafe = (nextRaw || []).map(normalizeParquetRow);
+        setSampleRows((prev) => {
+          const updatedSample = [...prev, ...nextSafe];
+          if (!isFilteredFromDeepSearch) {
+            setDisplayedRows(updatedSample);
+          }
+          setLoadedRowsCount(updatedSample.length);
+          return updatedSample;
+        });
       } catch (e) {
         console.error("Failed to load more rows:", e);
       } finally {
-        setIsLoadingMore(false);
+        if (isMountedRef.current && activeTabKeyRef.current === startKey) {
+          setIsLoadingMore(false);
+        }
       }
     },
-    [fileInfo, loadedRowsCount, sampleRows, isFilteredFromDeepSearch, isLoadingMore]
+    [fileInfo, loadedRowsCount, isFilteredFromDeepSearch, isLoadingMore, tab.serverId, tab.path]
   );
 
   // Load all remaining rows (up to safe threshold)
@@ -481,8 +492,10 @@ export const ParquetViewer: React.FC<ParquetViewerProps> = ({ tab }) => {
                         <span>+1,000</span>
                       </button>
 
-                      {/* Load All Button (if under 50k rows) */}
-                      {fileInfo && fileInfo.numRows <= 50000 && (
+                      {/* Load All Button (if under 50k rows and <= 25MB) */}
+                      {fileInfo &&
+                        fileInfo.numRows <= 50000 &&
+                        (!tab.fileSize || tab.fileSize <= 25 * 1024 * 1024) && (
                         <button
                           onClick={handleLoadAll}
                           disabled={isLoadingMore}

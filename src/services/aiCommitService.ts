@@ -1,7 +1,9 @@
 /**
  * AI Commit Message Generation Service
  * Supports OpenRouter or any OpenAI-compatible API.
+ * Stores non-secret endpoints in localStorage and sensitive API keys in OS Keyring.
  */
+import { safeInvoke } from "../utils/tauriBridge";
 
 export interface AiConfig {
   apiKey: string;
@@ -12,7 +14,9 @@ export interface AiConfig {
 const STORAGE_KEY_AI_CONFIG = "remora_ai_config";
 const STORAGE_KEY_COMMIT_LANG = "remora_git_commit_lang";
 
-export function getAiConfig(): AiConfig {
+let cachedKeyringApiKey: string | null = null;
+
+function readNonSecretAiConfig(): { baseUrl: string; model: string; legacyApiKey?: string } {
   let saved: Partial<AiConfig> = {};
   if (typeof localStorage !== "undefined") {
     try {
@@ -23,28 +27,94 @@ export function getAiConfig(): AiConfig {
     }
   }
 
-  const defaultKey = (import.meta as any).env?.VITE_AI_API_KEY || "";
   const defaultBaseUrl =
     (import.meta as any).env?.VITE_AI_BASE_URL || "http://127.0.0.1/v1";
   const defaultModel =
     (import.meta as any).env?.VITE_AI_MODEL || "qwen3.5:2b-optimized";
 
   return {
-    apiKey: (saved.apiKey !== undefined && saved.apiKey !== "") ? saved.apiKey : defaultKey,
     baseUrl: saved.baseUrl?.trim() || defaultBaseUrl,
     model: saved.model?.trim() || defaultModel,
+    legacyApiKey: saved.apiKey && saved.apiKey.trim() ? saved.apiKey.trim() : undefined,
   };
 }
 
-export function saveAiConfig(config: Partial<AiConfig>): void {
-  if (typeof localStorage === "undefined") return;
-  try {
-    const current = getAiConfig();
-    const next = { ...current, ...config };
-    localStorage.setItem(STORAGE_KEY_AI_CONFIG, JSON.stringify(next));
-  } catch (e) {
-    console.warn("Failed to save AI config:", e);
+export function getAiConfig(): AiConfig {
+  const { baseUrl, model, legacyApiKey } = readNonSecretAiConfig();
+  const devKey = (import.meta as any).env?.VITE_AI_API_KEY || "";
+
+  return {
+    apiKey: cachedKeyringApiKey || legacyApiKey || devKey,
+    baseUrl,
+    model,
+  };
+}
+
+export async function loadAiConfigAsync(): Promise<AiConfig> {
+  const { baseUrl, model, legacyApiKey } = readNonSecretAiConfig();
+  const devKey = (import.meta as any).env?.VITE_AI_API_KEY || "";
+
+  // Migrate any legacy plaintext API key in localStorage into Keyring and strip it from localStorage
+  if (legacyApiKey) {
+    try {
+      await safeInvoke("set_ai_api_key", { apiKey: legacyApiKey });
+      cachedKeyringApiKey = legacyApiKey;
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(
+          STORAGE_KEY_AI_CONFIG,
+          JSON.stringify({ baseUrl, model })
+        );
+      }
+    } catch (e) {
+      console.warn("Failed to migrate legacy AI API key to keyring:", e);
+    }
   }
+
+  try {
+    const keyringKey = await safeInvoke<string | null>("get_ai_api_key");
+    if (keyringKey && keyringKey.trim()) {
+      cachedKeyringApiKey = keyringKey.trim();
+    }
+  } catch (e) {
+    console.warn("Failed to read AI API key from keyring:", e);
+  }
+
+  return {
+    apiKey: cachedKeyringApiKey || legacyApiKey || devKey,
+    baseUrl,
+    model,
+  };
+}
+
+export async function saveAiConfigAsync(config: Partial<AiConfig>): Promise<void> {
+  const current = await loadAiConfigAsync();
+  const nextBaseUrl = (config.baseUrl !== undefined ? config.baseUrl : current.baseUrl).trim();
+  const nextModel = (config.model !== undefined ? config.model : current.model).trim();
+
+  if (typeof localStorage !== "undefined") {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY_AI_CONFIG,
+        JSON.stringify({ baseUrl: nextBaseUrl, model: nextModel })
+      );
+    } catch (e) {
+      console.warn("Failed to save AI config:", e);
+    }
+  }
+
+  if (config.apiKey !== undefined) {
+    const trimmedKey = config.apiKey.trim();
+    cachedKeyringApiKey = trimmedKey || null;
+    try {
+      await safeInvoke("set_ai_api_key", { apiKey: trimmedKey });
+    } catch (e) {
+      console.warn("Failed to save AI API key to keyring:", e);
+    }
+  }
+}
+
+export function saveAiConfig(config: Partial<AiConfig>): void {
+  void saveAiConfigAsync(config);
 }
 
 export function getSavedCommitLang(): "en" | "zh" {
@@ -54,14 +124,15 @@ export function getSavedCommitLang(): "en" | "zh" {
       if (lang === "zh" || lang === "en") return lang;
     } catch {}
   }
-  return "en"; // Default English
+  return "en";
 }
 
 export function saveCommitLang(lang: "en" | "zh"): void {
-  if (typeof localStorage === "undefined") return;
-  try {
-    localStorage.setItem(STORAGE_KEY_COMMIT_LANG, lang);
-  } catch {}
+  if (typeof localStorage !== "undefined") {
+    try {
+      localStorage.setItem(STORAGE_KEY_COMMIT_LANG, lang);
+    } catch {}
+  }
 }
 
 export interface GenerateCommitOptions {
@@ -78,7 +149,7 @@ export async function generateCommitMessage(
   summaryDiff: string,
   options: GenerateCommitOptions = {}
 ): Promise<string> {
-  const config = getAiConfig();
+  const config = await loadAiConfigAsync();
   const apiKey = options.apiKey || config.apiKey;
   const rawBaseUrl = options.baseUrl || config.baseUrl || "http://127.0.0.1/v1";
   const baseUrl = rawBaseUrl.replace(/\/+$/, "");
@@ -87,7 +158,7 @@ export async function generateCommitMessage(
 
   if (!apiKey || apiKey.trim() === "") {
     throw new Error(
-      "未检测到 AI API Key。请在设置中输入或在构建环境 / .env 中提供 AI_API_KEY / OPEN_ROUTER_API_KEY"
+      "未检测到 AI API Key。请点击 Source Control 面板的设置按钮填入 API Key（将安全保存在系统凭据库中）。"
     );
   }
 
@@ -121,7 +192,6 @@ Rules:
     "Content-Type": "application/json",
   };
 
-  // OpenRouter requires specific metadata headers
   if (isOpenRouter) {
     headers["HTTP-Referer"] = "https://github.com/xzsean666/Remora";
     headers["X-Title"] = "Remora Git Assistant";
@@ -138,10 +208,8 @@ Rules:
   };
 
   if (isOpenRouter) {
-    // OpenRouter reasoning token suppression
     requestBody.reasoning = { max_tokens: 0 };
   } else {
-    // Ollama / Qwen / standard OpenAI reasoning suppression
     requestBody.reasoning_effort = "none";
   }
 
@@ -166,7 +234,6 @@ Rules:
   const contentType = resp.headers.get("content-type") || "";
 
   if (contentType.includes("text/event-stream") && resp.body) {
-    // Parse SSE streaming response if returned
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let streamBuffer = "";
@@ -197,7 +264,6 @@ Rules:
     const data = await resp.json();
     rawContent = data?.choices?.[0]?.message?.content || "";
 
-    // Fallback: If content is empty but model emitted reasoning, extract from reasoning
     if (!rawContent.trim() && data?.choices?.[0]?.message?.reasoning) {
       rawContent = data.choices[0].message.reasoning;
     }
@@ -207,21 +273,11 @@ Rules:
     throw new Error("AI 未返回有效的 Commit 描述信息");
   }
 
-  // Strip reasoning blocks if model outputs <think>...</think>
   rawContent = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-
-  // Strip markdown code fences (e.g. ```text or ```)
   rawContent = rawContent.replace(/^```[a-z0-9_-]*\s*/i, "").replace(/\s*```$/i, "").trim();
-
-  // Strip surrounding quotes
   rawContent = rawContent.replace(/^["'`]+/, "").replace(/["'`]+$/, "").trim();
-
-  // Strip "git commit -m " prefix if any
   rawContent = rawContent.replace(/^git\s+commit\s+-m\s+/i, "").replace(/^["']/, "").replace(/["']$/, "").trim();
 
-  // Take the first non-empty line or full short message
-  const lines = rawContent.split("\n").map(l => l.trim()).filter(Boolean);
-  const finalMessage = lines[0] || rawContent;
-
-  return finalMessage;
+  const lines = rawContent.split("\n").map((l) => l.trim()).filter(Boolean);
+  return lines[0] || rawContent;
 }

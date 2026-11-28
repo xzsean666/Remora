@@ -1,20 +1,29 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "node:path";
+import fs from "node:fs";
+
+const pkgJson = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, "./package.json"), "utf-8")
+);
 
 // https://vite.dev/config/
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
-  const aiApiKey =
-    env.AI_API_KEY ||
-    env.VITE_AI_API_KEY ||
-    process.env.AI_API_KEY ||
-    process.env.VITE_AI_API_KEY ||
-    env.OPEN_ROUTER_API_KEY ||
-    process.env.OPEN_ROUTER_API_KEY ||
-    "";
 
-  // If using OpenRouter key and no custom base URL provided, default to OpenRouter
+  // Only inject .env AI API key during local `vite dev` (`command === "serve"`).
+  // Production bundles MUST NEVER bake API keys into static frontend assets.
+  const devAiApiKey =
+    command === "serve"
+      ? env.AI_API_KEY ||
+        env.VITE_AI_API_KEY ||
+        process.env.AI_API_KEY ||
+        process.env.VITE_AI_API_KEY ||
+        env.OPEN_ROUTER_API_KEY ||
+        process.env.OPEN_ROUTER_API_KEY ||
+        ""
+      : "";
+
   const isUsingOpenRouterOnly =
     !env.AI_API_KEY &&
     !env.VITE_AI_API_KEY &&
@@ -49,7 +58,8 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react()],
     define: {
-      "import.meta.env.VITE_AI_API_KEY": JSON.stringify(aiApiKey),
+      "import.meta.env.VITE_APP_VERSION": JSON.stringify(pkgJson.version || "0.1.36"),
+      "import.meta.env.VITE_AI_API_KEY": JSON.stringify(devAiApiKey),
       "import.meta.env.VITE_AI_BASE_URL": JSON.stringify(aiBaseUrl),
       "import.meta.env.VITE_AI_MODEL": JSON.stringify(aiModel),
     },
@@ -58,13 +68,11 @@ export default defineConfig(({ mode }) => {
         "@": path.resolve(__dirname, "./src"),
       },
     },
-    // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
     clearScreen: false,
     server: {
       port: 1420,
       strictPort: true,
       watch: {
-        // 3. tell vite to ignore watching `src-tauri`
         ignored: ["**/src-tauri/**"],
       },
     },

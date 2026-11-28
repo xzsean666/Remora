@@ -56,6 +56,14 @@ impl SftpService {
         sessions.remove(server_id);
     }
 
+    pub async fn canonicalize(&self, server_id: &str, path: &str) -> Result<String> {
+        let session_arc = self.get_or_create_session(server_id).await?;
+        let sftp = session_arc.lock().await;
+        sftp.canonicalize(path)
+            .await
+            .map_err(|e| AppError::Sftp(format!("Failed to canonicalize {}: {}", path, e)))
+    }
+
     pub async fn read_dir(&self, server_id: &str, path: &str) -> Result<Vec<FileEntry>> {
         match self.do_read_dir(server_id, path).await {
             Ok(entries) => Ok(entries),
@@ -92,7 +100,16 @@ impl SftpService {
                     if name == "." || name == ".." {
                         continue;
                     }
-                    entries.push(from_dir_entry(&entry));
+                    let mut item = from_dir_entry(&entry);
+                    // lstat from READDIR marks symlinks to dirs as is_dir=false; stat them to fix expansion.
+                    if item.is_symlink && !item.is_dir {
+                        if let Ok(target_meta) = sftp.metadata(&item.path).await {
+                            if target_meta.is_dir() {
+                                item.is_dir = true;
+                            }
+                        }
+                    }
+                    entries.push(item);
                 }
                 sort_file_entries(&mut entries);
                 Ok(entries)
@@ -129,20 +146,38 @@ impl SftpService {
         let size = meta.len();
         let mtime = meta.mtime.unwrap_or(0) as u64;
 
+        // Protect backend and WebView IPC from unbounded memory spikes on huge files
+        const MAX_TEXT_FILE_SIZE: u64 = 20 * 1024 * 1024;
+        if size > MAX_TEXT_FILE_SIZE {
+            return Err(AppError::Sftp(format!(
+                "File size ({:.1} MB) exceeds maximum text editor limit of 20 MB. Please download it instead.",
+                (size as f64) / (1024.0 * 1024.0)
+            )));
+        }
+
         let mut file = sftp
             .open_with_flags(path, OpenFlags::READ)
             .await
             .map_err(|e| AppError::Sftp(format!("Failed to open file {}: {}", path, e)))?;
 
-        let mut content = String::new();
-        file.read_to_string(&mut content)
+        let mut raw_bytes = Vec::with_capacity(size.min(4 * 1024 * 1024) as usize);
+        file.read_to_end(&mut raw_bytes)
             .await
             .map_err(|e| AppError::Sftp(format!("Failed to read file {}: {}", path, e)))?;
+
+        let (content, lossy_encoding) = match String::from_utf8(raw_bytes) {
+            Ok(utf8) => (utf8, None),
+            Err(err) => {
+                let bytes = err.into_bytes();
+                (String::from_utf8_lossy(&bytes).into_owned(), Some(true))
+            }
+        };
 
         Ok(ReadFileResult {
             content,
             mtime,
             size,
+            lossy_encoding,
         })
     }
 
@@ -396,18 +431,24 @@ impl SftpService {
     }
 
     async fn remove_remote_dir_recursive(sftp: &SftpSession, path: &str) -> Result<()> {
-        if let Ok(entries) = sftp.read_dir(path).await {
-            for entry in entries {
-                let name = entry.file_name();
-                if name == "." || name == ".." {
-                    continue;
-                }
-                let child_path = format!("{}/{}", path.trim_end_matches('/'), name);
-                if entry.file_type().is_dir() {
-                    Box::pin(Self::remove_remote_dir_recursive(sftp, &child_path)).await?;
-                } else {
-                    let _ = sftp.remove_file(&child_path).await;
-                }
+        let entries = sftp
+            .read_dir(path)
+            .await
+            .map_err(|e| AppError::Sftp(format!("Failed to read directory {}: {}", path, e)))?;
+
+        for entry in entries {
+            let name = entry.file_name();
+            if name == "." || name == ".." {
+                continue;
+            }
+            let child_path = format!("{}/{}", path.trim_end_matches('/'), name);
+            let ft = entry.file_type();
+            if ft.is_dir() && !ft.is_symlink() {
+                Box::pin(Self::remove_remote_dir_recursive(sftp, &child_path)).await?;
+            } else {
+                sftp.remove_file(&child_path)
+                    .await
+                    .map_err(|e| AppError::Sftp(format!("Failed to remove file {}: {}", child_path, e)))?;
             }
         }
         sftp.remove_dir(path)

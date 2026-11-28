@@ -59,6 +59,9 @@ interface GitState {
   branches: string[];
   changes: GitFileChange[];
   ignored: string[];
+  changeMap: Record<string, GitFileChange>;
+  dirtyDirMap: Record<string, GitFileChange>;
+  ignoredMap: Record<string, true>;
   upstream: string | null;
   ahead: number;
   behind: number;
@@ -110,12 +113,42 @@ interface GitState {
   generateAiCommit: (serverId: string, repoPath: string) => Promise<void>;
 }
 
+function buildGitLookupMaps(changes: GitFileChange[], ignored: string[]) {
+  const changeMap: Record<string, GitFileChange> = {};
+  const dirtyDirMap: Record<string, GitFileChange> = {};
+  const ignoredMap: Record<string, true> = {};
+
+  for (const ign of ignored) {
+    const clean = ign.replace(/^\/+/, "").replace(/\/+$/, "");
+    if (clean) ignoredMap[clean] = true;
+  }
+
+  for (const ch of changes) {
+    const clean = ch.path.replace(/^\/+/, "").replace(/\/+$/, "");
+    if (!clean) continue;
+    changeMap[clean] = ch;
+    const parts = clean.split("/");
+    let acc = "";
+    for (let i = 0; i < parts.length - 1; i++) {
+      acc = acc ? `${acc}/${parts[i]}` : parts[i];
+      if (!dirtyDirMap[acc]) {
+        dirtyDirMap[acc] = ch;
+      }
+    }
+  }
+
+  return { changeMap, dirtyDirMap, ignoredMap };
+}
+
 export const useGitStore = create<GitState>((set, get) => ({
   isRepo: false,
   currentBranch: null,
   branches: [],
   changes: [],
   ignored: [],
+  changeMap: {},
+  dirtyDirMap: {},
+  ignoredMap: {},
   upstream: null,
   ahead: 0,
   behind: 0,
@@ -180,6 +213,9 @@ export const useGitStore = create<GitState>((set, get) => ({
         branches: [],
         changes: [],
         ignored: [],
+        changeMap: {},
+        dirtyDirMap: {},
+        ignoredMap: {},
         upstream: null,
         ahead: 0,
         behind: 0,
@@ -198,12 +234,17 @@ export const useGitStore = create<GitState>((set, get) => ({
         repoPath,
       });
 
+      const ignoredList = res.ignored || [];
+      const changesList = res.changes || [];
+      const maps = buildGitLookupMaps(changesList, ignoredList);
+
       set({
         isRepo: res.is_repo,
         currentBranch: res.current_branch,
         branches: res.branches,
-        changes: res.changes,
-        ignored: res.ignored || [],
+        changes: changesList,
+        ignored: ignoredList,
+        ...maps,
         upstream: res.upstream || null,
         ahead: res.ahead || 0,
         behind: res.behind || 0,
@@ -220,6 +261,9 @@ export const useGitStore = create<GitState>((set, get) => ({
       set({
         isRepo: false,
         ignored: [],
+        changeMap: {},
+        dirtyDirMap: {},
+        ignoredMap: {},
         error: formatErrorMessage(err),
         loading: false,
       });

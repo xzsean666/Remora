@@ -11,7 +11,7 @@ use uuid::Uuid;
 use russh_sftp::protocol::OpenFlags;
 
 use crate::connection::ConnectionManager;
-use crate::core::{AppError, Result};
+use crate::core::{sanitize_remote_entry_name, shell_quote, AppError, Result};
 use crate::sftp::SftpService;
 use crate::transfer::model::{TransferDirection, TransferItem, TransferStatus};
 
@@ -113,6 +113,63 @@ impl TransferManager {
         sessions.remove(server_id);
     }
 
+    pub async fn clear_completed(&self) {
+        let candidate_ids: Vec<String> = {
+            let tasks = self.tasks.read().await;
+            tasks.keys().cloned().collect()
+        };
+        let mut to_remove = Vec::new();
+        for id in candidate_ids {
+            let item_arc = {
+                let tasks = self.tasks.read().await;
+                tasks.get(&id).map(|t| t.item.clone())
+            };
+            if let Some(item_arc) = item_arc {
+                let status = item_arc.read().await.status.clone();
+                if matches!(
+                    status,
+                    TransferStatus::Completed | TransferStatus::Failed | TransferStatus::Cancelled
+                ) {
+                    to_remove.push(id);
+                }
+            }
+        }
+        let mut tasks = self.tasks.write().await;
+        for id in to_remove {
+            tasks.remove(&id);
+        }
+    }
+
+    async fn prune_finished_if_needed(
+        tasks_map: &Arc<RwLock<HashMap<String, Arc<TaskHandle>>>>,
+        max_total: usize,
+    ) {
+        let current_len = tasks_map.read().await.len();
+        if current_len <= max_total {
+            return;
+        }
+        let entries: Vec<(String, Arc<RwLock<TransferItem>>)> = {
+            let tasks = tasks_map.read().await;
+            tasks.iter().map(|(id, h)| (id.clone(), h.item.clone())).collect()
+        };
+        let mut finished: Vec<(i64, String)> = Vec::new();
+        for (id, item_arc) in entries {
+            let item = item_arc.read().await;
+            if matches!(
+                item.status,
+                TransferStatus::Completed | TransferStatus::Failed | TransferStatus::Cancelled
+            ) {
+                finished.push((item.updated_at, id));
+            }
+        }
+        finished.sort_by_key(|(ts, _)| *ts);
+        let to_prune = current_len.saturating_sub(max_total);
+        let mut tasks = tasks_map.write().await;
+        for (_, id) in finished.into_iter().take(to_prune) {
+            tasks.remove(&id);
+        }
+    }
+
     pub async fn list_transfers(&self) -> Vec<TransferItem> {
         let tasks = self.tasks.read().await;
         let mut items = Vec::new();
@@ -190,6 +247,7 @@ impl TransferManager {
         });
 
         {
+            Self::prune_finished_if_needed(&self.tasks, 200).await;
             let mut tasks = self.tasks.write().await;
             tasks.insert(task_id.clone(), task_handle.clone());
         }
@@ -464,6 +522,8 @@ impl TransferManager {
 
         let mut buffer = vec![0u8; CHUNK_SIZE];
         let mut transferred = 0u64;
+        let start_time = Instant::now();
+        let mut last_emit = Instant::now();
         loop {
             if task.cancelled.load(Ordering::SeqCst) {
                 return Ok(());
@@ -482,12 +542,19 @@ impl TransferManager {
 
             transferred += read_bytes as u64;
 
-            {
-                let mut item = task.item.write().await;
-                item.transferred_bytes += read_bytes as u64;
+            let mut item = task.item.write().await;
+            item.transferred_bytes += read_bytes as u64;
+            item.total_bytes = item.total_bytes.max(item.transferred_bytes);
+            if last_emit.elapsed().as_millis() >= 100 {
+                let elapsed_sec = start_time.elapsed().as_secs_f64();
+                if elapsed_sec > 0.0 {
+                    item.speed_bps = (transferred as f64 / elapsed_sec) as u64;
+                }
                 item.updated_at = chrono::Utc::now().timestamp_millis();
                 Self::emit_progress(app_handle, &item);
+                last_emit = Instant::now();
             }
+            drop(item);
 
             // Adaptive breathing: yield and briefly sleep every 128KB to prevent starving terminal
             if transferred % (128 * 1024) < (CHUNK_SIZE as u64) {
@@ -495,6 +562,12 @@ impl TransferManager {
             } else {
                 tokio::task::yield_now().await;
             }
+        }
+
+        {
+            let mut item = task.item.write().await;
+            item.updated_at = chrono::Utc::now().timestamp_millis();
+            Self::emit_progress(app_handle, &item);
         }
 
         remote_file
@@ -599,12 +672,12 @@ fi"#,
         })?;
 
         let trimmed_remote = remote_path.trim_end_matches('/');
-        let folder_name = Path::new(trimmed_remote)
+        let raw_folder_name = Path::new(trimmed_remote)
             .file_name()
             .and_then(|n| n.to_str())
             .filter(|n| !n.is_empty())
-            .unwrap_or("archive")
-            .to_string();
+            .unwrap_or("archive");
+        let folder_name = sanitize_remote_entry_name(raw_folder_name)?.to_string();
 
         let archive_filename = format!("{}.tar.gz", folder_name);
 
@@ -642,6 +715,7 @@ fi"#,
         });
 
         {
+            Self::prune_finished_if_needed(&self.tasks, 200).await;
             let mut tasks = self.tasks.write().await;
             tasks.insert(task_id.clone(), task_handle.clone());
         }
@@ -716,11 +790,11 @@ fi"#,
             }
         };
 
-        let filename = Path::new(remote_path)
+        let raw_filename = Path::new(remote_path)
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("file")
-            .to_string();
+            .unwrap_or("file");
+        let filename = sanitize_remote_entry_name(raw_filename)?.to_string();
 
         let effective_local_path = if local_path.trim().is_empty() {
             let dir = Self::get_default_download_dir();
@@ -754,6 +828,7 @@ fi"#,
         });
 
         {
+            Self::prune_finished_if_needed(&self.tasks, 200).await;
             let mut tasks = self.tasks.write().await;
             tasks.insert(task_id.clone(), task_handle.clone());
         }
@@ -936,6 +1011,7 @@ fi"#,
             .exec_command_with_timeout(&server_id, &script, std::time::Duration::from_secs(300))
             .await;
 
+        let cleanup_cmd = format!("rm -f {}", shell_quote(&remote_archive));
         let total_bytes = match pack_res {
             Ok(output) => {
                 if let Some(pos) = output.find("SUCCESS:") {
@@ -943,17 +1019,13 @@ fi"#,
                     size_str.parse::<u64>().unwrap_or(0)
                 } else {
                     let err = format!("Remote packaging failed: {}", output.trim());
-                    let _ = connection
-                        .exec_command(&server_id, &format!("rm -f '{}'", remote_archive))
-                        .await;
+                    let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
                     Self::fail_task(&task, &app_handle, err).await;
                     return;
                 }
             }
             Err(e) => {
-                let _ = connection
-                    .exec_command(&server_id, &format!("rm -f '{}'", remote_archive))
-                    .await;
+                let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
                 Self::fail_task(&task, &app_handle, format!("Folder packaging error: {}", e)).await;
                 return;
             }
@@ -961,9 +1033,7 @@ fi"#,
 
         if task.cancelled.load(Ordering::SeqCst) {
             info!("Download task {} was cancelled after packaging", task.item.read().await.id);
-            let _ = connection
-                .exec_command(&server_id, &format!("rm -f '{}'", remote_archive))
-                .await;
+            let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
             let mut item = task.item.write().await;
             item.status = TransferStatus::Cancelled;
             item.updated_at = chrono::Utc::now().timestamp_millis();
@@ -982,9 +1052,7 @@ fi"#,
         let session = match session_res {
             Ok(s) => s,
             Err(e) => {
-                let _ = connection
-                    .exec_command(&server_id, &format!("rm -f '{}'", remote_archive))
-                    .await;
+                let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
                 Self::fail_task(&task, &app_handle, format!("Failed to get SFTP session: {}", e)).await;
                 return;
             }
@@ -998,9 +1066,7 @@ fi"#,
         let mut remote_file = match remote_file_res {
             Ok(f) => f,
             Err(e) => {
-                let _ = connection
-                    .exec_command(&server_id, &format!("rm -f '{}'", remote_archive))
-                    .await;
+                let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
                 Self::fail_task(
                     &task,
                     &app_handle,
@@ -1014,9 +1080,7 @@ fi"#,
         if let Some(parent) = Path::new(&local_path).parent() {
             if !parent.exists() {
                 if let Err(e) = tokio::fs::create_dir_all(parent).await {
-                    let _ = connection
-                        .exec_command(&server_id, &format!("rm -f '{}'", remote_archive))
-                        .await;
+                    let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
                     Self::fail_task(
                         &task,
                         &app_handle,
@@ -1031,9 +1095,7 @@ fi"#,
         let mut local_file = match tokio::fs::File::create(&local_path).await {
             Ok(f) => f,
             Err(e) => {
-                let _ = connection
-                    .exec_command(&server_id, &format!("rm -f '{}'", remote_archive))
-                    .await;
+                let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
                 Self::fail_task(&task, &app_handle, format!("Failed to create local file: {}", e)).await;
                 return;
             }
@@ -1049,9 +1111,7 @@ fi"#,
                 info!("Download task {} was cancelled", task.item.read().await.id);
                 drop(local_file);
                 let _ = tokio::fs::remove_file(&local_path).await;
-                let _ = connection
-                    .exec_command(&server_id, &format!("rm -f '{}'", remote_archive))
-                    .await;
+                let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
                 let mut item = task.item.write().await;
                 item.status = TransferStatus::Cancelled;
                 item.updated_at = chrono::Utc::now().timestamp_millis();
@@ -1063,18 +1123,14 @@ fi"#,
                 Ok(0) => break,
                 Ok(n) => n,
                 Err(e) => {
-                    let _ = connection
-                        .exec_command(&server_id, &format!("rm -f '{}'", remote_archive))
-                        .await;
+                    let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
                     Self::fail_task(&task, &app_handle, format!("Read SFTP error: {}", e)).await;
                     return;
                 }
             };
 
             if let Err(e) = local_file.write_all(&buffer[..read_bytes]).await {
-                let _ = connection
-                    .exec_command(&server_id, &format!("rm -f '{}'", remote_archive))
-                    .await;
+                let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
                 Self::fail_task(&task, &app_handle, format!("Write local file error: {}", e)).await;
                 return;
             }
@@ -1106,17 +1162,13 @@ fi"#,
         }
 
         if let Err(e) = local_file.flush().await {
-            let _ = connection
-                .exec_command(&server_id, &format!("rm -f '{}'", remote_archive))
-                .await;
+            let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
             Self::fail_task(&task, &app_handle, format!("Flush local file error: {}", e)).await;
             return;
         }
 
         // Clean up remote temporary archive
-        let _ = connection
-            .exec_command(&server_id, &format!("rm -f '{}'", remote_archive))
-            .await;
+        let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
 
         let mut item = task.item.write().await;
         item.status = TransferStatus::Completed;

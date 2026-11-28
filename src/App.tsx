@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from "react";
-import { Copy, FileCode, TerminalSquare } from "lucide-react";
+import { AlertTriangle, CheckCircle2, FileCode, Loader2, TerminalSquare, XCircle } from "lucide-react";
 import { ActivityBar } from "./components/ActivityBar/ActivityBar";
 import { SidebarContainer } from "./components/Sidebar/SidebarContainer";
 import { Splitter } from "./components/Layout/Splitter";
@@ -13,6 +13,7 @@ import { QuickInputPanel } from "./components/Sidebar/QuickInput/QuickInputPanel
 import { MobileTabBar } from "./components/Layout/MobileTabBar";
 import { MobileOverviewBar } from "./components/Layout/MobileOverviewBar";
 import { ServerOverviewModal } from "./components/StatusBar/ServerOverviewModal";
+import { HostKeyModal } from "./components/Sidebar/ServerManager/HostKeyModal";
 import { GitPanel } from "./components/Sidebar/Git/GitPanel";
 import { SearchPanel } from "./components/Sidebar/Search/SearchPanel";
 import { useLayoutStore } from "./stores/layoutStore";
@@ -27,11 +28,14 @@ import {
   installUpdate,
   formatErrorMessage,
   isAuxiliaryWindowAsync,
+  isRunningInTauri,
+  safeInvoke,
   setAppWindowTitle,
   type UpdateInfo,
 } from "./utils/tauriBridge";
+import { getVersion } from "@tauri-apps/api/app";
 import { initMobileKeyboardAutoScroll } from "./utils/mobileKeyboard";
-import { subscribeClipboardToast } from "./utils/clipboard";
+import { subscribeClipboardToast, type ClipboardToastVariant } from "./utils/clipboard";
 
 export default function App() {
   const {
@@ -63,15 +67,22 @@ export default function App() {
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
   const [manualCheckMsg, setManualCheckMsg] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState<string>(
+    import.meta.env.VITE_APP_VERSION || "0.1.36"
+  );
+  const [startupWarning, setStartupWarning] = useState<string | null>(null);
 
   // Global Clipboard Toast
-  const [clipboardToast, setClipboardToast] = useState<string | null>(null);
+  const [clipboardToast, setClipboardToast] = useState<{
+    message: string;
+    variant: ClipboardToastVariant;
+  } | null>(null);
   const clipboardToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    return subscribeClipboardToast((msg, duration = 1500) => {
+    return subscribeClipboardToast((msg, duration = 1800, variant = "success") => {
       if (clipboardToastTimerRef.current) clearTimeout(clipboardToastTimerRef.current);
-      setClipboardToast(msg);
+      setClipboardToast({ message: msg, variant });
       clipboardToastTimerRef.current = setTimeout(() => {
         setClipboardToast(null);
         clipboardToastTimerRef.current = null;
@@ -81,6 +92,19 @@ export default function App() {
 
   useEffect(() => {
     loadRecentProjects();
+
+    if (isRunningInTauri()) {
+      getVersion()
+        .then((ver) => {
+          if (ver) setAppVersion(ver);
+        })
+        .catch(() => {});
+      safeInvoke<string | null>("get_startup_warning")
+        .then((warning) => {
+          if (warning) setStartupWarning(warning);
+        })
+        .catch(() => {});
+    }
 
     const setupWindowAndWorkspace = async () => {
       await initFromPreferences();
@@ -285,7 +309,7 @@ export default function App() {
                       setUpdateInfo(info);
                       setManualCheckMsg(`Update found: v${info.latest_version}`);
                     } else {
-                      setManualCheckMsg("Remora is up to date (v0.1.0)");
+                      setManualCheckMsg(`Remora is up to date (v${appVersion})`);
                     }
                   } catch (err: any) {
                     setManualCheckMsg("Failed to check updates: " + formatErrorMessage(err));
@@ -303,7 +327,7 @@ export default function App() {
 
           <div className="p-3 bg-vscode-bg/60 border border-vscode-border rounded-lg flex flex-col gap-1.5 text-[11px] text-vscode-textMuted">
             <span className="font-semibold text-vscode-textBright text-xs">About Remora</span>
-            <p>Version: 0.1.0</p>
+            <p>Version: {appVersion}</p>
             <p>Stack: Tauri 2 + Rust + React + CM6 + xterm.js</p>
           </div>
         </div>
@@ -313,6 +337,20 @@ export default function App() {
 
   return (
     <div className="flex flex-col h-full max-h-[100dvh] w-screen overflow-hidden bg-vscode-bg text-vscode-text select-none">
+      {/* Storage / Security Startup Warning Banner */}
+      {startupWarning && (
+        <div className="bg-amber-950/90 px-4 py-1.5 flex items-center justify-between gap-2 text-xs border-b border-amber-500/40 text-amber-200 z-50 flex-shrink-0">
+          <span className="truncate">{startupWarning}</span>
+          <button
+            type="button"
+            onClick={() => setStartupWarning(null)}
+            className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-100 text-[11px] flex-shrink-0 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Update Available Notification Banner */}
       {updateInfo && (
         <div className="bg-vscode-selected px-4 py-1.5 flex items-center justify-between text-xs border-b border-vscode-border z-50 flex-shrink-0 animate-fadeIn">
@@ -465,11 +503,34 @@ export default function App() {
       {/* Server Overview Details Modal / Bottom Sheet */}
       <ServerOverviewModal />
 
+      {/* SSH Host Key Verification Modal (TOFU) */}
+      <HostKeyModal />
+
       {/* Global Copy Feedback Toast */}
       {clipboardToast && (
-        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-emerald-950/95 border border-emerald-500/60 text-emerald-200 text-xs shadow-2xl backdrop-blur-md select-none animate-in fade-in zoom-in-95 duration-100 max-w-[85vw] pointer-events-none">
-          <Copy className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
-          <span className="font-mono text-[11px] font-medium truncate">{clipboardToast}</span>
+        <div
+          className={`fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs shadow-2xl backdrop-blur-md select-none animate-in fade-in zoom-in-95 duration-100 max-w-[85vw] pointer-events-none border ${
+            clipboardToast.variant === "error"
+              ? "bg-rose-950/95 border-rose-500/60 text-rose-200"
+              : clipboardToast.variant === "warning"
+              ? "bg-amber-950/95 border-amber-500/60 text-amber-200"
+              : clipboardToast.variant === "info"
+              ? "bg-sky-950/95 border-sky-500/60 text-sky-200"
+              : "bg-emerald-950/95 border-emerald-500/60 text-emerald-200"
+          }`}
+        >
+          {clipboardToast.variant === "error" ? (
+            <XCircle className="w-3.5 h-3.5 text-rose-400 flex-shrink-0" />
+          ) : clipboardToast.variant === "warning" ? (
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+          ) : clipboardToast.variant === "info" ? (
+            <Loader2 className="w-3.5 h-3.5 text-sky-400 flex-shrink-0 animate-spin" />
+          ) : (
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
+          )}
+          <span className="font-mono text-[11px] font-medium truncate">
+            {clipboardToast.message}
+          </span>
         </div>
       )}
     </div>

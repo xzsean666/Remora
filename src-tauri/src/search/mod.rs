@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Instant;
 use crate::connection::ConnectionManager;
-use crate::core::{AppError, Result};
+use crate::core::{shell_quote, shell_quote_path, AppError, Result};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SearchLineMatch {
@@ -53,7 +53,7 @@ impl SearchService {
     /// 2. `git grep`     -> zero-install on Git repos, respects .gitignore
     /// 3. standard `grep`-> 100% universal fallback
     pub fn build_search_script(params: &SearchParams) -> String {
-        let safe_root = params.root_path.replace(['"', '\'', ';', '&', '|', '`', '$', '\n', '\r'], "");
+        let quoted_root = shell_quote_path(&params.root_path);
         let query_b64 = BASE64_STANDARD.encode(params.query.as_bytes());
         let limit = params.max_results.unwrap_or(1000);
         let limit_plus_one = limit + 1;
@@ -106,11 +106,13 @@ impl SearchService {
         let mut grep_includes = String::new();
         if let Some(ref inc) = params.include_pattern {
             for raw_pat in inc.split([',', ';']) {
-                let pat = raw_pat.trim().replace(['\'', '"', ';', '&', '|', '`', '$'], "");
+                let pat = raw_pat.replace(['\0', '\r', '\n'], "").trim().to_string();
                 if !pat.is_empty() {
-                    rg_includes.push_str(&format!("-g '{}' ", pat));
-                    git_includes.push_str(&format!("'{}' ", pat));
-                    grep_includes.push_str(&format!("--include='{}' ", pat));
+                    let quoted_pat = shell_quote(&pat);
+                    let quoted_inc = shell_quote(&format!("--include={}", pat));
+                    rg_includes.push_str(&format!("-g {} ", quoted_pat));
+                    git_includes.push_str(&format!("{} ", quoted_pat));
+                    grep_includes.push_str(&format!("{} ", quoted_inc));
                 }
             }
         }
@@ -121,11 +123,16 @@ impl SearchService {
         let mut grep_excludes = String::new();
         if let Some(ref exc) = params.exclude_pattern {
             for raw_pat in exc.split([',', ';']) {
-                let pat = raw_pat.trim().replace(['\'', '"', ';', '&', '|', '`', '$'], "");
+                let pat = raw_pat.replace(['\0', '\r', '\n'], "").trim().to_string();
                 if !pat.is_empty() {
-                    rg_excludes.push_str(&format!("-g '!{}' -g '!{}/**' ", pat, pat));
-                    git_excludes.push_str(&format!("':(exclude){}' ", pat));
-                    grep_excludes.push_str(&format!("--exclude='{}' --exclude-dir='{}' ", pat, pat));
+                    let q_exc_file = shell_quote(&format!("!{}", pat));
+                    let q_exc_dir = shell_quote(&format!("!{}/**", pat));
+                    let q_git_exc = shell_quote(&format!(":(exclude){}", pat));
+                    let q_grep_exc = shell_quote(&format!("--exclude={}", pat));
+                    let q_grep_exc_dir = shell_quote(&format!("--exclude-dir={}", pat));
+                    rg_excludes.push_str(&format!("-g {} -g {} ", q_exc_file, q_exc_dir));
+                    git_excludes.push_str(&format!("{} ", q_git_exc));
+                    grep_excludes.push_str(&format!("{} {} ", q_grep_exc, q_grep_exc_dir));
                 }
             }
         }
@@ -134,19 +141,19 @@ impl SearchService {
         let default_grep_excludes = "--exclude-dir={.git,node_modules,target,dist,build,.cache,.next,vendor}";
 
         format!(
-            r#"cd "{root}" || exit 1
+            r#"cd {root} || exit 1
 Q=$(printf "%s" "{b64}" | base64 -d)
 if command -v rg >/dev/null 2>&1; then
     echo "===ENGINE:ripgrep==="
     rg --line-number --column --no-heading --color=never {rg_flags}{rg_includes}{rg_excludes}-- "$Q" . 2>/dev/null | head -n {limit_plus_one}
 elif git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     echo "===ENGINE:git-grep==="
-    git grep -n -I {git_flags}"$Q" -- {git_includes}{git_excludes} 2>/dev/null | head -n {limit_plus_one}
+    git grep -n -I {git_flags}-e "$Q" -- {git_includes}{git_excludes} 2>/dev/null | head -n {limit_plus_one}
 else
     echo "===ENGINE:grep==="
     grep -rn -I {grep_flags}{default_grep_excludes} {grep_includes}{grep_excludes}-- "$Q" . 2>/dev/null | head -n {limit_plus_one}
 fi"#,
-            root = safe_root,
+            root = quoted_root,
             b64 = query_b64,
             rg_flags = rg_flags,
             rg_includes = rg_includes,
@@ -219,11 +226,16 @@ fi"#,
                     };
 
                     if let Some(idx) = search_target.find(&normalized_query) {
-                        match_start = idx;
-                        match_end = idx + query.len();
+                        match_start = search_target[..idx].encode_utf16().count();
+                        match_end = match_start + query.encode_utf16().count();
                     } else if col_num > 0 && col_num <= content.len() {
-                        match_start = col_num - 1;
-                        match_end = (match_start + query.len()).min(content.len());
+                        let mut byte_start = col_num - 1;
+                        while byte_start > 0 && !content.is_char_boundary(byte_start) {
+                            byte_start -= 1;
+                        }
+                        match_start = content[..byte_start].encode_utf16().count();
+                        match_end = (match_start + query.encode_utf16().count())
+                            .min(content.encode_utf16().count());
                     }
                 }
 
@@ -399,5 +411,34 @@ src/components/Editor.tsx:120:    openFile(id, path);
         assert_eq!(total_files, 2);
         assert!(truncated);
         assert_eq!(files.len(), 2);
+    }
+
+    #[test]
+    fn test_search_utf16_offsets_and_git_grep_flag_injection_guard() {
+        // Non-BMP emoji (2 UTF-16 code units, 4 UTF-8 bytes) + CJK prefix
+        let raw = "===ENGINE:git-grep===\nsrc/test.ts:1:const 🎉 = \"hello\"; // hello\n";
+        let (files, total_matches, _, _, _) =
+            SearchService::parse_search_output(raw, "hello", false, "/repo", 10);
+        assert_eq!(total_matches, 1);
+        let m = &files[0].matches[0];
+        // Ensure UTF-16 code-unit slice in JS matches "hello" cleanly
+        let utf16: Vec<u16> = m.line_content.encode_utf16().collect();
+        let matched = String::from_utf16(&utf16[m.match_start..m.match_end]).unwrap();
+        assert_eq!(matched, "hello");
+
+        let params = SearchParams {
+            server_id: "srv-1".to_string(),
+            root_path: "/tmp/repo with $(id)".to_string(),
+            query: "--open-files-in-pager=id".to_string(),
+            case_sensitive: false,
+            whole_word: false,
+            is_regex: false,
+            include_pattern: None,
+            exclude_pattern: None,
+            max_results: Some(50),
+        };
+        let script = SearchService::build_search_script(&params);
+        assert!(script.contains("cd '/tmp/repo with $(id)'"));
+        assert!(script.contains("-e \"$Q\""));
     }
 }

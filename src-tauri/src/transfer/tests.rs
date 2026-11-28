@@ -174,4 +174,22 @@ mod tests {
         // Closing a non-existent session or closing an existing session shouldn't panic
         manager.close_session("srv-nonexistent").await;
     }
+
+    #[tokio::test]
+    async fn test_clear_completed_removes_finished_tasks_only() {
+        let conn = Arc::new(ConnectionManager::new());
+        let sftp = Arc::new(SftpService::new(conn.clone()));
+        let manager = TransferManager::with_connection(sftp, conn);
+
+        let task_id = manager
+            .start_download_folder("srv-1", "/remote/done_dir", "", None)
+            .await
+            .expect("should enqueue");
+
+        manager.cancel_transfer(&task_id).await.expect("should cancel");
+        assert!(manager.get_transfer(&task_id).await.is_some());
+
+        manager.clear_completed().await;
+        assert!(manager.get_transfer(&task_id).await.is_none());
+    }
 }

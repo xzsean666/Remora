@@ -31,6 +31,7 @@ mod tests {
             default_workspace: None,
             remote_proxy: None,
             remote_no_proxy: None,
+            host_key_fingerprint: None,
             created_at: 0,
             updated_at: 0,
         };
@@ -102,5 +103,63 @@ mod tests {
         let manager = ConnectionManager::new();
         let all_states = manager.get_all_states().await;
         assert!(all_states.is_empty());
+    }
+
+    #[test]
+    fn test_host_key_verification_strict_tofu_and_mismatch() {
+        use super::super::client_handler::{verify_host_key, HostKeyInfo, HostKeyPolicy};
+
+        let key_a = HostKeyInfo {
+            algorithm: "ssh-ed25519".to_string(),
+            fingerprint: "SHA256:AAAA1111".to_string(),
+        };
+        let key_b = HostKeyInfo {
+            algorithm: "ssh-ed25519".to_string(),
+            fingerprint: "SHA256:BBBB2222".to_string(),
+        };
+
+        // Strict policy rejects unknown servers and mismatched keys
+        assert_eq!(
+            verify_host_key(&HostKeyPolicy::Strict { expected_fingerprint: None }, &key_a),
+            Err(None)
+        );
+        assert_eq!(
+            verify_host_key(
+                &HostKeyPolicy::Strict {
+                    expected_fingerprint: Some("SHA256:AAAA1111".to_string())
+                },
+                &key_a
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            verify_host_key(
+                &HostKeyPolicy::Strict {
+                    expected_fingerprint: Some("SHA256:AAAA1111".to_string())
+                },
+                &key_b
+            ),
+            Err(Some("SHA256:AAAA1111".to_string()))
+        );
+
+        // TOFU allows unseen keys once confirmed, but STILL rejects key changes!
+        assert_eq!(
+            verify_host_key(
+                &HostKeyPolicy::TrustOnFirstUse {
+                    expected_fingerprint: None
+                },
+                &key_a
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            verify_host_key(
+                &HostKeyPolicy::TrustOnFirstUse {
+                    expected_fingerprint: Some("SHA256:AAAA1111".to_string())
+                },
+                &key_b
+            ),
+            Err(Some("SHA256:AAAA1111".to_string()))
+        );
     }
 }

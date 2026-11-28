@@ -7,7 +7,7 @@ import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { languages } from "@codemirror/language-data";
 import { useEditorStore, EditorTab } from "../../stores/editorStore";
-import { getEditorCache, setEditorCache } from "../../utils/editorCache";
+import { getEditorCache, getTabKey, setEditorCache } from "../../utils/editorCache";
 
 interface CodeEditorProps {
   tab: EditorTab;
@@ -88,12 +88,17 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({ tab }) => {
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
           const newDoc = update.state.doc.toString();
-          updateContentRef.current(currentTabRef.current.path, newDoc);
+          updateContentRef.current(
+            currentTabRef.current.path,
+            newDoc,
+            currentTabRef.current.serverId
+          );
         }
       }),
     ];
 
-    const cached = getEditorCache(tab.path);
+    const tabKey = getTabKey(tab.serverId, tab.path);
+    const cached = getEditorCache(tabKey);
     let state: EditorState;
     if (cached && cached.state.doc.toString() === tab.content) {
       state = cached.state;
@@ -150,7 +155,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({ tab }) => {
     return () => {
       isMounted = false;
       if (viewRef.current) {
-        setEditorCache(tab.path, {
+        setEditorCache(tabKey, {
           state: viewRef.current.state,
           scrollTop: viewRef.current.scrollDOM.scrollTop,
           scrollLeft: viewRef.current.scrollDOM.scrollLeft,
@@ -159,7 +164,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({ tab }) => {
         viewRef.current = null;
       }
     };
-  }, [tab.path]);
+  }, [tab.serverId, tab.path]);
 
   // Handle updates to targetPosition while the same tab is already mounted
   useEffect(() => {

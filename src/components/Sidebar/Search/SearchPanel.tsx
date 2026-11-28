@@ -80,7 +80,11 @@ export const SearchPanel: React.FC = () => {
     }
   };
 
-  const renderHighlightedLine = (content: string) => {
+  const renderHighlightedLine = (
+    content: string,
+    matchStart?: number,
+    matchEnd?: number
+  ) => {
     if (!query) return content;
     try {
       const flags = isCaseSensitive ? "g" : "gi";
@@ -113,10 +117,32 @@ export const SearchPanel: React.FC = () => {
       if (lastIndex < content.length) {
         parts.push(content.substring(lastIndex));
       }
-      return parts.length > 0 ? parts : content;
+      if (parts.length > 0) {
+        return parts;
+      }
     } catch {
-      return content;
+      // Fall through to UTF-16 byte/char offsets calculated by the backend
     }
+
+    if (
+      typeof matchStart === "number" &&
+      typeof matchEnd === "number" &&
+      matchStart >= 0 &&
+      matchEnd > matchStart &&
+      matchEnd <= content.length
+    ) {
+      return (
+        <>
+          {content.slice(0, matchStart)}
+          <span className="bg-[#613214] text-yellow-300 font-medium px-0.5 rounded-xs border border-yellow-600/50">
+            {content.slice(matchStart, matchEnd)}
+          </span>
+          {content.slice(matchEnd)}
+        </>
+      );
+    }
+
+    return content;
   };
 
   if (!effectiveServerId || !rootPath) {
@@ -390,7 +416,11 @@ export const SearchPanel: React.FC = () => {
                         </span>
 
                         <div className="truncate text-[11px] font-mono whitespace-pre min-w-0 text-vscode-textMuted group-hover:text-vscode-textBright">
-                          {renderHighlightedLine(match.line_content)}
+                          {renderHighlightedLine(
+                            match.line_content,
+                            match.match_start,
+                            match.match_end
+                          )}
                         </div>
                       </div>
                     ))}

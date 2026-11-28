@@ -10,7 +10,9 @@ import {
   PenLine,
 } from "lucide-react";
 import { EditorTab, useEditorStore } from "../../stores/editorStore";
+import { getTabKey } from "../../utils/editorCache";
 import { copyTextToClipboard } from "../../utils/clipboard";
+import DOMPurify from "dompurify";
 import mermaid from "mermaid";
 
 let mermaidInitialized = false;
@@ -20,7 +22,7 @@ function initMermaid() {
     mermaid.initialize({
       startOnLoad: false,
       suppressErrorRendering: true,
-      securityLevel: "loose",
+      securityLevel: "strict",
       theme: "dark",
       themeVariables: {
         darkMode: true,
@@ -134,6 +136,36 @@ function escapeHtml(str: string): string {
     .replace(/'/g, "&#039;");
 }
 
+function sanitizeHref(rawHref?: string | null): string {
+  if (!rawHref) return "#";
+  const normalized = rawHref.replace(/[\x00-\x20\x7f]/g, "").trim();
+  if (
+    normalized.startsWith("#") ||
+    normalized.startsWith("/") ||
+    normalized.startsWith("./") ||
+    normalized.startsWith("../")
+  ) {
+    return normalized;
+  }
+  const lower = normalized.toLowerCase();
+  if (
+    lower.startsWith("http://") ||
+    lower.startsWith("https://") ||
+    lower.startsWith("mailto:")
+  ) {
+    return normalized;
+  }
+  return "#";
+}
+
+function sanitizeMermaidSvg(svg: string): string {
+  return DOMPurify.sanitize(svg, {
+    USE_PROFILES: { svg: true, svgFilters: true },
+    ADD_TAGS: ["foreignObject", "style"],
+    FORBID_TAGS: ["script", "iframe", "object", "embed"],
+  });
+}
+
 const alertConfig: Record<
   string,
   {
@@ -181,8 +213,19 @@ const alertConfig: Record<
   },
 };
 
-// Global scroll position cache for markdown tabs
+// Global bounded scroll position cache for markdown tabs (keyed by `${serverId}::${path}`)
+const MAX_SCROLL_CACHE = 50;
 const markdownScrollCache = new Map<string, number>();
+
+function setMarkdownScrollCache(key: string, val: number) {
+  if (markdownScrollCache.has(key)) {
+    markdownScrollCache.delete(key);
+  } else if (markdownScrollCache.size >= MAX_SCROLL_CACHE) {
+    const oldest = markdownScrollCache.keys().next().value;
+    if (oldest !== undefined) markdownScrollCache.delete(oldest);
+  }
+  markdownScrollCache.set(key, val);
+}
 
 export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ tab }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -333,7 +376,7 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ tab }) => {
                   </div>
                 </div>
                 <div class="mermaid-chart-area p-4 overflow-x-auto flex justify-center items-center bg-[#0d1117] min-h-[80px]" data-code="${encoded}">
-                  ${chartInnerHtml}
+                  ${cached?.svg ? `<!--REMORA_MMD_SVG:${encoded}-->` : chartInnerHtml}
                 </div>
                 <div class="mermaid-source-area ${isSourceExpanded ? "" : "hidden"} border-t border-vscode-border/50">
                   <pre class="p-4 overflow-x-auto text-[13px] font-mono leading-relaxed bg-[#161b22] m-0"><code class="hljs language-mermaid">${highlighted}</code></pre>
@@ -398,10 +441,10 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ tab }) => {
 
           // External vs Anchor Links
           link(token: any) {
-            const href = token.href || "#";
+            const href = sanitizeHref(token.href);
             const title = token.title ? ` title="${escapeHtml(token.title)}"` : "";
             const text = this.parser.parseInline(token.tokens || []);
-            const isExternal = href.startsWith("http://") || href.startsWith("https://") || href.startsWith("//");
+            const isExternal = href.startsWith("http://") || href.startsWith("https://");
             return `<a href="${escapeHtml(href)}"${title}${isExternal ? ' class="external-link" target="_blank" rel="noopener noreferrer"' : ""}>${text}</a>`;
           },
 
@@ -418,7 +461,37 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ tab }) => {
         },
       });
 
-      return marked.parse(debouncedContent || "");
+      const rawHtml = marked.parse(debouncedContent || "") as string;
+      const sanitizedHtml = DOMPurify.sanitize(rawHtml, {
+        USE_PROFILES: { html: true, svg: true },
+        ADD_ATTR: ["target", "rel", "data-code", "data-block", "data-block-id"],
+        FORBID_TAGS: [
+          "script",
+          "style",
+          "iframe",
+          "object",
+          "embed",
+          "form",
+          "textarea",
+          "select",
+          "base",
+          "meta",
+          "link",
+        ],
+        ALLOW_DATA_ATTR: false,
+      });
+
+      // Hydrate cached Mermaid SVG blocks generated under strict mode
+      return sanitizedHtml.replace(/<!--REMORA_MMD_SVG:([^>]+?)-->/g, (_m, enc) => {
+        try {
+          const code = decodeURIComponent(enc).trim();
+          const cached = mermaidRenderCache.get(code);
+          if (cached?.svg) {
+            return sanitizeMermaidSvg(cached.svg);
+          }
+        } catch {}
+        return "";
+      });
     } catch (err) {
       console.error("[MarkdownViewer] Parse error:", err);
       return `<div class="p-4 text-rose-300 bg-rose-950/30 border border-rose-800/40 rounded-lg my-4">
@@ -430,7 +503,8 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ tab }) => {
 
   // Restore scroll position on mount
   useEffect(() => {
-    const savedTop = markdownScrollCache.get(tab.path);
+    const tabKey = getTabKey(tab.serverId, tab.path);
+    const savedTop = markdownScrollCache.get(tabKey);
     if (savedTop !== undefined && containerRef.current) {
       containerRef.current.scrollTop = savedTop;
     }
@@ -438,10 +512,10 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ tab }) => {
     const container = containerRef.current;
     return () => {
       if (container) {
-        markdownScrollCache.set(tab.path, container.scrollTop);
+        setMarkdownScrollCache(tabKey, container.scrollTop);
       }
     };
-  }, [tab.path]);
+  }, [tab.serverId, tab.path]);
 
   // Render Mermaid diagrams asynchronously via cache-first architecture with 4s circuit breaker
   useEffect(() => {
@@ -571,7 +645,8 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ tab }) => {
       if (href.startsWith("#")) {
         e.preventDefault();
         const id = href.slice(1);
-        const headingElement = containerRef.current?.querySelector(`[id="${id}"]`);
+        const escapedId = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : id;
+        const headingElement = containerRef.current?.querySelector(`#${escapedId}`);
         if (headingElement) {
           headingElement.scrollIntoView({ behavior: "smooth", block: "start" });
           setActiveHeadingId(id);
@@ -590,7 +665,8 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ tab }) => {
   };
 
   const scrollToHeading = (id: string) => {
-    const headingElement = containerRef.current?.querySelector(`[id="${id}"]`);
+    const escapedId = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : id;
+    const headingElement = containerRef.current?.querySelector(`#${escapedId}`);
     if (headingElement) {
       headingElement.scrollIntoView({ behavior: "smooth", block: "start" });
       setActiveHeadingId(id);
@@ -774,7 +850,7 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ tab }) => {
         )}
 
         <button
-          onClick={() => setMarkdownViewMode(tab.path, "source")}
+          onClick={() => setMarkdownViewMode(tab.path, "source", tab.serverId)}
           className="px-2.5 py-1 rounded-md text-xs flex items-center gap-1.5 bg-vscode-sidebar/85 border border-vscode-border/80 text-vscode-text hover:bg-vscode-hover hover:text-white backdrop-blur-md transition-all shadow-sm"
           title="切换至编辑模式 (Ctrl+E)"
         >

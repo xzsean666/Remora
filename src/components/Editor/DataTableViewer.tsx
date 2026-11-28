@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from "react";
+import { copyTextToClipboard } from "../../utils/clipboard";
 import {
   Search,
   ArrowUpDown,
@@ -133,18 +134,24 @@ export const DataTableViewer: React.FC<DataTableViewerProps> = ({
   // Copy cell content
   const handleCopyCell = (text: string, e?: React.MouseEvent) => {
     e?.stopPropagation();
-    navigator.clipboard.writeText(text);
-    setCopiedText(text);
-    setTimeout(() => setCopiedText(null), 1500);
+    copyTextToClipboard(text, { showToast: false }).then((ok) => {
+      if (ok) {
+        setCopiedText(text);
+        setTimeout(() => setCopiedText(null), 1500);
+      }
+    });
   };
 
   // Copy entire row as JSON
   const handleCopyRowJson = (row: Record<string, any>, e: React.MouseEvent) => {
     e.stopPropagation();
     const json = JSON.stringify(row, null, 2);
-    navigator.clipboard.writeText(json);
-    setCopiedText("row_json");
-    setTimeout(() => setCopiedText(null), 1500);
+    copyTextToClipboard(json, { showToast: false }).then((ok) => {
+      if (ok) {
+        setCopiedText("row_json");
+        setTimeout(() => setCopiedText(null), 1500);
+      }
+    });
   };
 
   // Format file size

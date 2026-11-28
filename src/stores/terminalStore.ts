@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { isRunningInTauri, safeInvoke } from "../utils/tauriBridge";
+import { shellQuote } from "../utils/shell";
 
 export interface TerminalSession {
   id: string;
@@ -54,7 +55,7 @@ interface TerminalState {
 //    so that the desktop/webview native right-click context menu (Paste/Copy) functions identically to normal terminals.
 // 6. set -s escape-time 10 & bell-action none & visual-bell off: eliminates lag and visual bell screen flashing
 export const TMUX_SETUP_AND_ATTACH = (name: string) =>
-  `tmux set -g mouse on 2>/dev/null; tmux set -s set-clipboard on 2>/dev/null; tmux set -as terminal-overrides ',*:Ms=\\E]52;%p1%s;%p2%s\\007' 2>/dev/null; tmux set -s escape-time 10 2>/dev/null; tmux set -g bell-action none 2>/dev/null; tmux set -g visual-bell off 2>/dev/null; tmux bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel 2>/dev/null; tmux bind-key -T copy-mode-vi MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel 2>/dev/null; tmux bind -n WheelUpPane if-shell -F -t = "#{mouse_any_flag}" "send-keys -M" "if -Ft= '#{pane_in_mode}' 'send-keys -M' 'copy-mode -e; send-keys -M'" 2>/dev/null; tmux bind -n WheelDownPane if-shell -F -t = "#{mouse_any_flag}" "send-keys -M" "if -Ft= '#{pane_in_mode}' 'send-keys -M' ''" 2>/dev/null; tmux unbind-key -n MouseDown3Pane 2>/dev/null; tmux unbind-key -n MouseDown3Status 2>/dev/null; tmux unbind-key -n MouseDown3StatusLeft 2>/dev/null; tmux unbind-key -n M-MouseDown3Pane 2>/dev/null; tmux attach -d -t "${name}"\n`;
+  `tmux set -g mouse on 2>/dev/null; tmux set -s set-clipboard on 2>/dev/null; tmux set -as terminal-overrides ',*:Ms=\\E]52;%p1%s;%p2%s\\007' 2>/dev/null; tmux set -s escape-time 10 2>/dev/null; tmux set -g bell-action none 2>/dev/null; tmux set -g visual-bell off 2>/dev/null; tmux bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel 2>/dev/null; tmux bind-key -T copy-mode-vi MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel 2>/dev/null; tmux bind -n WheelUpPane if-shell -F -t = "#{mouse_any_flag}" "send-keys -M" "if -Ft= '#{pane_in_mode}' 'send-keys -M' 'copy-mode -e; send-keys -M'" 2>/dev/null; tmux bind -n WheelDownPane if-shell -F -t = "#{mouse_any_flag}" "send-keys -M" "if -Ft= '#{pane_in_mode}' 'send-keys -M' ''" 2>/dev/null; tmux unbind-key -n MouseDown3Pane 2>/dev/null; tmux unbind-key -n MouseDown3Status 2>/dev/null; tmux unbind-key -n MouseDown3StatusLeft 2>/dev/null; tmux unbind-key -n M-MouseDown3Pane 2>/dev/null; tmux attach -d -t ${shellQuote(name)}\n`;
 
 export const useTerminalStore = create<TerminalState>((set, get) => ({
   sessions: [],
@@ -327,23 +328,23 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
 
   clearAllSessions: () => {
     const { sessions } = get();
+    // Only close backend PTY sessions owned by THIS window so other windows stay untouched.
     for (const session of sessions) {
       if (session.backendSessionId) {
         safeInvoke("terminal_close", { sessionId: session.backendSessionId }).catch(() => {});
       }
     }
-    safeInvoke("terminal_close_all").catch(() => {});
     set({ sessions: [], activeSessionId: null });
   },
 
   resetForProject: async (serverId: string, projectPath: string, serverName?: string, remoteProxy?: string) => {
     const { sessions } = get();
-    for (const session of sessions) {
-      if (session.backendSessionId) {
-        safeInvoke("terminal_close", { sessionId: session.backendSessionId }).catch(() => {});
-      }
-    }
-    safeInvoke("terminal_close_all").catch(() => {});
+    // Close ONLY sessions owned by this window and await completion before mounting the replacement terminal.
+    await Promise.allSettled(
+      sessions
+        .filter((s) => Boolean(s.backendSessionId))
+        .map((s) => safeInvoke("terminal_close", { sessionId: s.backendSessionId }))
+    );
 
     const srvLabel = serverName ? `[${serverName}] ` : "";
     const newId = `term-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;

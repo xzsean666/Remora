@@ -7,7 +7,7 @@ use tauri::ipc::Channel as TauriChannel;
 use tauri::Emitter;
 use tracing::{info, warn};
 use crate::connection::ConnectionManager;
-use crate::core::{AppError, Result};
+use crate::core::{shell_quote, shell_quote_path, AppError, Result};
 
 pub struct TerminalSession {
     pub id: String,
@@ -30,35 +30,37 @@ impl TerminalSession {
         let mut proxy_display = None;
 
         if let Some(proxy) = remote_proxy {
-            let trimmed = proxy.trim();
+            let trimmed = proxy.replace(['\r', '\n', '\0'], "");
+            let trimmed = trimmed.trim();
             if !trimmed.is_empty() {
                 let proxy_url = if !trimmed.contains("://") {
                     format!("http://{}", trimmed)
                 } else {
                     trimmed.to_string()
                 };
-                let safe_url = proxy_url.replace(['\r', '\n'], "").replace('"', "\\\"");
-                proxy_display = Some(safe_url.clone());
+                let quoted_url = shell_quote(&proxy_url);
+                proxy_display = Some(quoted_url.clone());
 
-                let no_proxy_val = remote_no_proxy
+                let no_proxy_raw = remote_no_proxy
                     .map(|s| s.trim())
                     .filter(|s| !s.is_empty())
                     .unwrap_or(DEFAULT_NO_PROXY);
-                let safe_no_proxy = no_proxy_val.replace(['\r', '\n'], "").replace('"', "\\\"");
+                let clean_no_proxy = no_proxy_raw.replace(['\r', '\n', '\0'], "");
+                let quoted_no_proxy = shell_quote(clean_no_proxy.trim());
 
                 parts.push(format!(
-                    "export http_proxy=\"{url}\" https_proxy=\"{url}\" all_proxy=\"{url}\" HTTP_PROXY=\"{url}\" HTTPS_PROXY=\"{url}\" ALL_PROXY=\"{url}\" no_proxy=\"{no_proxy}\" NO_PROXY=\"{no_proxy}\"",
-                    url = safe_url,
-                    no_proxy = safe_no_proxy
+                    "export http_proxy={url} https_proxy={url} all_proxy={url} HTTP_PROXY={url} HTTPS_PROXY={url} ALL_PROXY={url} no_proxy={no_proxy} NO_PROXY={no_proxy}",
+                    url = quoted_url,
+                    no_proxy = quoted_no_proxy
                 ));
             }
         }
 
         if let Some(dir) = initial_dir {
-            let trimmed = dir.trim();
+            let clean_dir = dir.replace(['\r', '\n', '\0'], "");
+            let trimmed = clean_dir.trim();
             if !trimmed.is_empty() {
-                let safe_dir = trimmed.replace(['\r', '\n'], "").replace('"', "\\\"");
-                parts.push(format!("cd \"{}\"", safe_dir));
+                parts.push(format!("cd {}", shell_quote_path(trimmed)));
             }
         }
 
@@ -67,7 +69,7 @@ impl TerminalSession {
         } else {
             parts.push("clear".to_string());
             if let Some(disp) = proxy_display {
-                parts.push(format!("printf \"\\033[36m[Remora] Remote proxy active: %s\\033[0m\\n\" \"{}\"", disp));
+                parts.push(format!("printf '\\033[36m[Remora] Remote proxy active: %s\\033[0m\\n' {}", disp));
             }
             Some(format!("{}\n", parts.join(" && ")))
         }

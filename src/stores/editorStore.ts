@@ -9,7 +9,7 @@ import {
   isParquetFilePath,
   type ReadBinaryFileResponse,
 } from "../utils/tauriBridge";
-import { clearEditorCache } from "../utils/editorCache";
+import { clearEditorCache, getTabKey } from "../utils/editorCache";
 import { useLayoutStore } from "./layoutStore";
 
 export interface EditorTab {
@@ -30,6 +30,7 @@ export interface EditorTab {
   fileSize?: number;
   svgSource?: string;
   viewMode?: "preview" | "source" | "split" | "grid";
+  lossyEncoding?: boolean;
 }
 
 export interface ConflictInfo {
@@ -43,6 +44,7 @@ interface ReadFileResponse {
   content: string;
   mtime: number;
   size: number;
+  lossy_encoding?: boolean;
 }
 
 interface WriteFileResponse {
@@ -50,48 +52,103 @@ interface WriteFileResponse {
   new_mtime: number;
 }
 
+function isSameTab(
+  tab: EditorTab,
+  keyOrPath: string,
+  serverId?: string,
+  fallbackActiveKey?: string | null
+): boolean {
+  if (serverId !== undefined) {
+    return tab.serverId === serverId && tab.path === keyOrPath;
+  }
+  const tabKey = getTabKey(tab.serverId, tab.path);
+  if (tabKey === keyOrPath) return true;
+  if (fallbackActiveKey && tabKey === fallbackActiveKey && tab.path === keyOrPath) {
+    return true;
+  }
+  return !keyOrPath.includes("::") && tab.path === keyOrPath;
+}
+
+function findTabIndex(
+  tabs: EditorTab[],
+  keyOrPath: string,
+  serverId?: string,
+  fallbackActiveKey?: string | null
+): number {
+  if (serverId !== undefined) {
+    return tabs.findIndex((t) => t.serverId === serverId && t.path === keyOrPath);
+  }
+  const exactKeyIdx = tabs.findIndex((t) => getTabKey(t.serverId, t.path) === keyOrPath);
+  if (exactKeyIdx >= 0) return exactKeyIdx;
+  if (fallbackActiveKey) {
+    const activeMatch = tabs.findIndex(
+      (t) => getTabKey(t.serverId, t.path) === fallbackActiveKey && t.path === keyOrPath
+    );
+    if (activeMatch >= 0) return activeMatch;
+  }
+  return tabs.findIndex((t) => t.path === keyOrPath);
+}
+
 interface EditorState {
   tabs: EditorTab[];
   activeTabPath: string | null;
+  activeTabServerId: string | null;
+  activeTabKey: string | null;
   loading: boolean;
   conflictInfo: ConflictInfo | null;
 
-  openFile: (serverId: string, path: string, isPreview?: boolean, targetPosition?: { line: number; ch?: number }) => Promise<void>;
-  closeTab: (path: string) => void;
-  closeOtherTabs: (path: string) => void;
+  openFile: (
+    serverId: string,
+    path: string,
+    isPreview?: boolean,
+    targetPosition?: { line: number; ch?: number }
+  ) => Promise<void>;
+  closeTab: (pathOrKey: string, serverId?: string) => void;
+  closeOtherTabs: (pathOrKey: string, serverId?: string) => void;
   closeAllTabs: () => void;
-  setActiveTab: (path: string) => void;
-  pinTab: (path: string) => void;
-  updateContent: (path: string, content: string) => void;
-  toggleSvgViewMode: (path: string) => void;
-  setMarkdownViewMode: (path: string, mode: "preview" | "source" | "split") => void;
-  toggleMarkdownViewMode: (path: string) => void;
-  setCsvViewMode: (path: string, mode: "grid" | "source") => void;
-  toggleCsvViewMode: (path: string) => void;
+  setActiveTab: (pathOrKey: string, serverId?: string) => void;
+  pinTab: (pathOrKey: string, serverId?: string) => void;
+  updateContent: (pathOrKey: string, content: string, serverId?: string) => void;
+  toggleSvgViewMode: (pathOrKey: string, serverId?: string) => void;
+  setMarkdownViewMode: (
+    pathOrKey: string,
+    mode: "preview" | "source" | "split",
+    serverId?: string
+  ) => void;
+  toggleMarkdownViewMode: (pathOrKey: string, serverId?: string) => void;
+  setCsvViewMode: (pathOrKey: string, mode: "grid" | "source", serverId?: string) => void;
+  toggleCsvViewMode: (pathOrKey: string, serverId?: string) => void;
   saveActiveFile: () => Promise<boolean>;
-  saveFile: (path: string, forceOverwrite?: boolean) => Promise<boolean>;
+  saveFile: (pathOrKey: string, forceOverwrite?: boolean, serverId?: string) => Promise<boolean>;
   resolveConflict: (action: "overwrite" | "reload" | "cancel") => Promise<void>;
 }
 
 export const useEditorStore = create<EditorState>((set, get) => ({
   tabs: [],
   activeTabPath: null,
+  activeTabServerId: null,
+  activeTabKey: null,
   loading: false,
   conflictInfo: null,
 
-  openFile: async (serverId: string, path: string, isPreview = false, targetPosition?: { line: number; ch?: number }) => {
-    // Automatically ensure the editor display area is open when opening any file
+  openFile: async (
+    serverId: string,
+    path: string,
+    isPreview = false,
+    targetPosition?: { line: number; ch?: number }
+  ) => {
     useLayoutStore.getState().setEditorOpen(true);
 
     const { tabs } = get();
-    const existingIndex = tabs.findIndex((t) => t.path === path);
+    const existingIndex = tabs.findIndex(
+      (t) => t.serverId === serverId && t.path === path
+    );
+    const tabKey = getTabKey(serverId, path);
 
-    // If file is already opened in a tab
     if (existingIndex >= 0) {
       const updatedTabs = [...tabs];
       const existingTab = { ...updatedTabs[existingIndex] };
       if (!isPreview && existingTab.isPreview) {
-        // Promote preview tab to permanent tab
         existingTab.isPreview = false;
       }
       if (targetPosition) {
@@ -101,7 +158,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         }
       }
       updatedTabs[existingIndex] = existingTab;
-      set({ tabs: updatedTabs, activeTabPath: path });
+      set({
+        tabs: updatedTabs,
+        activeTabPath: path,
+        activeTabServerId: serverId,
+        activeTabKey: tabKey,
+      });
       return;
     }
 
@@ -211,6 +273,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           targetPosition,
           fileType: "csv",
           fileSize: res.size,
+          lossyEncoding: res.lossy_encoding,
           viewMode: targetPosition ? "source" : "grid",
         };
       } else if (isMd) {
@@ -230,6 +293,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           isPreview,
           targetPosition,
           fileType: "markdown",
+          fileSize: res.size,
+          lossyEncoding: res.lossy_encoding,
           viewMode: targetPosition ? "source" : "preview",
         };
       } else {
@@ -249,6 +314,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           isPreview,
           targetPosition,
           fileType: "text",
+          fileSize: res.size,
+          lossyEncoding: res.lossy_encoding,
         };
       }
 
@@ -256,9 +323,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       let newTabs: EditorTab[];
 
       if (isPreview) {
-        // Replace existing clean preview tab if one exists
         const previewIdx = currentTabs.findIndex((t) => t.isPreview && !t.isDirty);
         if (previewIdx >= 0) {
+          const replaced = currentTabs[previewIdx];
+          clearEditorCache(getTabKey(replaced.serverId, replaced.path));
           newTabs = [...currentTabs];
           newTabs[previewIdx] = newTab;
         } else {
@@ -271,6 +339,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       set({
         tabs: newTabs,
         activeTabPath: path,
+        activeTabServerId: serverId,
+        activeTabKey: tabKey,
         loading: false,
       });
     } catch (err) {
@@ -279,9 +349,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
   },
 
-  toggleSvgViewMode: (path: string) => {
-    const { tabs } = get();
-    const idx = tabs.findIndex((t) => t.path === path);
+  toggleSvgViewMode: (pathOrKey: string, serverId?: string) => {
+    const { tabs, activeTabKey } = get();
+    const idx = findTabIndex(tabs, pathOrKey, serverId, activeTabKey);
     if (idx === -1) return;
     const tab = tabs[idx];
     const newMode = tab.viewMode === "source" ? "preview" : "source";
@@ -290,9 +360,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({ tabs: updatedTabs });
   },
 
-  setMarkdownViewMode: (path: string, mode: "preview" | "source" | "split") => {
-    const { tabs } = get();
-    const idx = tabs.findIndex((t) => t.path === path);
+  setMarkdownViewMode: (
+    pathOrKey: string,
+    mode: "preview" | "source" | "split",
+    serverId?: string
+  ) => {
+    const { tabs, activeTabKey } = get();
+    const idx = findTabIndex(tabs, pathOrKey, serverId, activeTabKey);
     if (idx === -1) return;
     const tab = tabs[idx];
     const updatedTabs = [...tabs];
@@ -300,9 +374,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({ tabs: updatedTabs });
   },
 
-  toggleMarkdownViewMode: (path: string) => {
-    const { tabs } = get();
-    const idx = tabs.findIndex((t) => t.path === path);
+  toggleMarkdownViewMode: (pathOrKey: string, serverId?: string) => {
+    const { tabs, activeTabKey } = get();
+    const idx = findTabIndex(tabs, pathOrKey, serverId, activeTabKey);
     if (idx === -1) return;
     const tab = tabs[idx];
     const newMode = tab.viewMode === "preview" ? "source" : "preview";
@@ -311,9 +385,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({ tabs: updatedTabs });
   },
 
-  setCsvViewMode: (path: string, mode: "grid" | "source") => {
-    const { tabs } = get();
-    const idx = tabs.findIndex((t) => t.path === path);
+  setCsvViewMode: (pathOrKey: string, mode: "grid" | "source", serverId?: string) => {
+    const { tabs, activeTabKey } = get();
+    const idx = findTabIndex(tabs, pathOrKey, serverId, activeTabKey);
     if (idx === -1) return;
     const tab = tabs[idx];
     const updatedTabs = [...tabs];
@@ -321,9 +395,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({ tabs: updatedTabs });
   },
 
-  toggleCsvViewMode: (path: string) => {
-    const { tabs } = get();
-    const idx = tabs.findIndex((t) => t.path === path);
+  toggleCsvViewMode: (pathOrKey: string, serverId?: string) => {
+    const { tabs, activeTabKey } = get();
+    const idx = findTabIndex(tabs, pathOrKey, serverId, activeTabKey);
     if (idx === -1) return;
     const tab = tabs[idx];
     const newMode = tab.viewMode === "grid" ? "source" : "grid";
@@ -332,62 +406,93 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({ tabs: updatedTabs });
   },
 
-
-  closeTab: (path: string) => {
-    const { tabs, activeTabPath } = get();
-    const tabIndex = tabs.findIndex((t) => t.path === path);
+  closeTab: (pathOrKey: string, serverId?: string) => {
+    const { tabs, activeTabKey } = get();
+    const tabIndex = findTabIndex(tabs, pathOrKey, serverId, activeTabKey);
     if (tabIndex === -1) return;
 
-    clearEditorCache(path);
+    const target = tabs[tabIndex];
+    const targetKey = getTabKey(target.serverId, target.path);
+    clearEditorCache(targetKey);
 
-    const newTabs = tabs.filter((t) => t.path !== path);
-    let newActivePath = activeTabPath;
+    const newTabs = tabs.filter((_, idx) => idx !== tabIndex);
+    let nextActiveTab: EditorTab | null = null;
 
-    if (activeTabPath === path) {
-      if (newTabs.length === 0) {
-        newActivePath = null;
-      } else if (tabIndex >= newTabs.length) {
-        newActivePath = newTabs[newTabs.length - 1].path;
-      } else {
-        newActivePath = newTabs[tabIndex].path;
+    if (activeTabKey === targetKey) {
+      if (newTabs.length > 0) {
+        nextActiveTab =
+          tabIndex >= newTabs.length ? newTabs[newTabs.length - 1] : newTabs[tabIndex];
       }
+    } else {
+      nextActiveTab = newTabs.find((t) => getTabKey(t.serverId, t.path) === activeTabKey) || null;
     }
 
-    set({ tabs: newTabs, activeTabPath: newActivePath });
+    set({
+      tabs: newTabs,
+      activeTabPath: nextActiveTab ? nextActiveTab.path : null,
+      activeTabServerId: nextActiveTab ? nextActiveTab.serverId : null,
+      activeTabKey: nextActiveTab ? getTabKey(nextActiveTab.serverId, nextActiveTab.path) : null,
+    });
   },
 
-  closeOtherTabs: (path: string) => {
-    const { tabs } = get();
-    tabs.forEach((t) => {
-      if (t.path !== path) {
-        clearEditorCache(t.path);
+  closeOtherTabs: (pathOrKey: string, serverId?: string) => {
+    const { tabs, activeTabKey } = get();
+    const keepIdx = findTabIndex(tabs, pathOrKey, serverId, activeTabKey);
+    if (keepIdx === -1) return;
+    const keepTab = tabs[keepIdx];
+    const keepKey = getTabKey(keepTab.serverId, keepTab.path);
+
+    tabs.forEach((t, idx) => {
+      if (idx !== keepIdx) {
+        clearEditorCache(getTabKey(t.serverId, t.path));
       }
     });
-    const remaining = tabs.filter((t) => t.path === path);
-    set({ tabs: remaining, activeTabPath: path });
+
+    set({
+      tabs: [keepTab],
+      activeTabPath: keepTab.path,
+      activeTabServerId: keepTab.serverId,
+      activeTabKey: keepKey,
+    });
   },
 
   closeAllTabs: () => {
     clearEditorCache();
-    set({ tabs: [], activeTabPath: null });
+    set({
+      tabs: [],
+      activeTabPath: null,
+      activeTabServerId: null,
+      activeTabKey: null,
+    });
   },
 
-  setActiveTab: (path: string) => {
-    set({ activeTabPath: path });
+  setActiveTab: (pathOrKey: string, serverId?: string) => {
+    const { tabs, activeTabKey } = get();
+    const idx = findTabIndex(tabs, pathOrKey, serverId, activeTabKey);
+    if (idx === -1) return;
+    const tab = tabs[idx];
+    set({
+      activeTabPath: tab.path,
+      activeTabServerId: tab.serverId,
+      activeTabKey: getTabKey(tab.serverId, tab.path),
+    });
   },
 
-  pinTab: (path: string) => {
+  pinTab: (pathOrKey: string, serverId?: string) => {
     set((state) => ({
-      tabs: state.tabs.map((t) => (t.path === path ? { ...t, isPreview: false } : t)),
+      tabs: state.tabs.map((t) =>
+        isSameTab(t, pathOrKey, serverId, state.activeTabKey)
+          ? { ...t, isPreview: false }
+          : t
+      ),
     }));
   },
 
-  updateContent: (path: string, content: string) => {
+  updateContent: (pathOrKey: string, content: string, serverId?: string) => {
     set((state) => ({
       tabs: state.tabs.map((tab) => {
-        if (tab.path === path) {
+        if (isSameTab(tab, pathOrKey, serverId, state.activeTabKey)) {
           const isDirty = content !== tab.savedContent;
-          // Editing content makes it permanent (not preview)
           return {
             ...tab,
             content,
@@ -401,17 +506,17 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   saveActiveFile: async () => {
-    const { activeTabPath, saveFile } = get();
+    const { activeTabPath, activeTabServerId, saveFile } = get();
     if (!activeTabPath) return false;
-    return saveFile(activeTabPath);
+    return saveFile(activeTabPath, false, activeTabServerId || undefined);
   },
 
-  saveFile: async (path: string, forceOverwrite = false) => {
-    const { tabs } = get();
-    const tab = tabs.find((t) => t.path === path);
-    if (!tab) return false;
+  saveFile: async (pathOrKey: string, forceOverwrite = false, serverId?: string) => {
+    const { tabs, activeTabKey } = get();
+    const idx = findTabIndex(tabs, pathOrKey, serverId, activeTabKey);
+    if (idx === -1) return false;
+    const tab = tabs[idx];
 
-    // If not dirty and not forcing overwrite, skip
     if (!tab.isDirty && !forceOverwrite) return true;
 
     try {
@@ -425,7 +530,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       if (res.success) {
         set((state) => ({
           tabs: state.tabs.map((t) => {
-            if (t.path !== path) return t;
+            if (t.serverId !== tab.serverId || t.path !== tab.path) return t;
             let updatedImageDataUrl = t.imageDataUrl;
             if (t.fileType === "image" && t.mimeType?.includes("svg")) {
               try {
@@ -474,7 +579,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (!conflictInfo) return;
 
     if (action === "overwrite") {
-      await saveFile(conflictInfo.path, true);
+      await saveFile(conflictInfo.path, true, conflictInfo.serverId);
     } else if (action === "reload") {
       try {
         const res = await invoke<ReadFileResponse>("sftp_read_file", {
@@ -483,7 +588,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         });
         set({
           tabs: tabs.map((t) =>
-            t.path === conflictInfo.path
+            t.serverId === conflictInfo.serverId && t.path === conflictInfo.path
               ? {
                   ...t,
                   content: res.content,

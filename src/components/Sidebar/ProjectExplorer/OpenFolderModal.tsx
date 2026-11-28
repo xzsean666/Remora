@@ -16,7 +16,12 @@ import {
   CornerDownRight,
   Compass,
 } from "lucide-react";
-import { safeInvoke as invoke, formatErrorMessage } from "../../../utils/tauriBridge";
+import {
+  safeInvoke as invoke,
+  formatErrorMessage,
+  sftpCanonicalize,
+} from "../../../utils/tauriBridge";
+import { connectServerWithTofu } from "../../../utils/sshConnect";
 import { useFileTreeStore, RecentProject, FileEntry } from "../../../stores/fileTreeStore";
 import { useConnectionStore } from "../../../stores/connectionStore";
 import { useLayoutStore } from "../../../stores/layoutStore";
@@ -103,7 +108,15 @@ export const OpenFolderModal: React.FC<OpenFolderModalProps> = ({
     async (srvId: string, rawDir: string) => {
       if (!srvId) return;
 
-      const expanded = expandPath(rawDir, srvId);
+      const rawTrimmed = rawDir.trim();
+      let expanded = expandPath(rawDir, srvId);
+      if (isServerConnected(srvId) && (rawTrimmed === "~" || rawTrimmed.startsWith("~/"))) {
+        try {
+          expanded = await sftpCanonicalize(srvId, rawTrimmed);
+        } catch {
+          // Keep heuristic expandPath fallback if canonicalize fails
+        }
+      }
       let targetPath = expanded === "/" ? "/" : expanded.replace(/\/+$/, "");
       if (!targetPath.startsWith("/")) {
         targetPath = "/" + targetPath;
@@ -204,7 +217,7 @@ export const OpenFolderModal: React.FC<OpenFolderModalProps> = ({
     setIsConnecting(true);
     setServerState(selectedServerId, "connecting");
     try {
-      await invoke("connect_server", { serverId: selectedServerId });
+      await connectServerWithTofu(selectedServerId);
       setServerState(selectedServerId, "connected");
       await loadDirectory(selectedServerId, pathInput || currentBrowsePath);
     } catch (err) {
@@ -225,8 +238,8 @@ export const OpenFolderModal: React.FC<OpenFolderModalProps> = ({
       return;
     }
 
-    const cleanPath = expandPath(rawPath, srvId);
-    if (!cleanPath) {
+    const trimmedRaw = rawPath.trim();
+    if (!trimmedRaw) {
       alert("Please enter or select a valid remote directory path.");
       return;
     }
@@ -240,7 +253,7 @@ export const OpenFolderModal: React.FC<OpenFolderModalProps> = ({
       if (!isConn) {
         setServerState(srvId, "connecting");
         try {
-          await invoke("connect_server", { serverId: srvId });
+          await connectServerWithTofu(srvId);
           setServerState(srvId, "connected");
         } catch (err) {
           setServerState(srvId, "failed", { error: formatErrorMessage(err) });
@@ -250,12 +263,21 @@ export const OpenFolderModal: React.FC<OpenFolderModalProps> = ({
         }
       }
 
+      let cleanPath = expandPath(trimmedRaw, srvId);
+      if (trimmedRaw === "~" || trimmedRaw.startsWith("~/")) {
+        try {
+          cleanPath = await sftpCanonicalize(srvId, trimmedRaw);
+        } catch {
+          // Keep heuristic expandPath fallback if canonicalize fails
+        }
+      }
+
       setActiveServerId(srvId);
       setActiveSidebarTab("explorer");
       await setRoot(srvId, cleanPath, targetServerMeta?.name);
       onClose();
     } catch (err) {
-      alert(`Failed to open directory ${cleanPath}: ${formatErrorMessage(err)}`);
+      alert(`Failed to open directory ${trimmedRaw}: ${formatErrorMessage(err)}`);
     } finally {
       setIsConnecting(false);
     }
@@ -508,11 +530,18 @@ export const OpenFolderModal: React.FC<OpenFolderModalProps> = ({
                   )}
                   <button
                     type="button"
-                    onClick={() => {
-                      const p =
+                    onClick={async () => {
+                      let p =
                         currentMeta?.username === "root"
                           ? "/root"
                           : `/home/${currentMeta?.username || "ubuntu"}`;
+                      if (selectedServerId && isSelectedSrvConnected) {
+                        try {
+                          p = await sftpCanonicalize(selectedServerId, "~");
+                        } catch {
+                          // Fall back to default home guess
+                        }
+                      }
                       setPathInput(p);
                       loadDirectory(selectedServerId, p);
                     }}

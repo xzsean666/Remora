@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { X, Sparkles, Key, Globe, Cpu, Check, RotateCcw, Eye, EyeOff } from "lucide-react";
-import { getAiConfig, saveAiConfig } from "../../../services/aiCommitService";
+import { loadAiConfigAsync, saveAiConfigAsync } from "../../../services/aiCommitService";
 
 interface AiConfigModalProps {
   isOpen: boolean;
@@ -20,19 +20,25 @@ export const AiConfigModal: React.FC<AiConfigModalProps> = ({
   const [savedSuccess, setSavedSuccess] = useState(false);
 
   useEffect(() => {
+    let active = true;
     if (isOpen) {
-      const cfg = getAiConfig();
-      setApiKey(cfg.apiKey);
-      setBaseUrl(cfg.baseUrl);
-      setModel(cfg.model);
-      setSavedSuccess(false);
+      loadAiConfigAsync().then((cfg) => {
+        if (!active) return;
+        setApiKey(cfg.apiKey);
+        setBaseUrl(cfg.baseUrl);
+        setModel(cfg.model);
+        setSavedSuccess(false);
+      });
     }
+    return () => {
+      active = false;
+    };
   }, [isOpen]);
 
   if (!isOpen) return null;
 
-  const handleSave = () => {
-    saveAiConfig({
+  const handleSave = async () => {
+    await saveAiConfigAsync({
       apiKey: apiKey.trim(),
       baseUrl: baseUrl.trim(),
       model: model.trim(),
