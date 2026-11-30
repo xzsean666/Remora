@@ -456,6 +456,28 @@ export async function safeInvoke<T = any>(cmd: string, args?: Record<string, any
     case "transfer_clear_completed": {
       return undefined as unknown as T;
     }
+    case "ai_chat_completion": {
+      const req = args?.request as {
+        endpoint: string;
+        apiKey?: string;
+        headers?: Record<string, string>;
+        body: Record<string, unknown>;
+      };
+      const resp = await fetch(req.endpoint, {
+        method: "POST",
+        headers: {
+          ...(req.apiKey ? { Authorization: `Bearer ${req.apiKey}` } : {}),
+          "Content-Type": "application/json",
+          ...(req.headers || {}),
+        },
+        body: JSON.stringify(req.body),
+      });
+      return {
+        status: resp.status,
+        contentType: resp.headers.get("content-type") || "",
+        body: await resp.text(),
+      } as unknown as T;
+    }
     case "sftp_rename":
     case "sftp_remove":
     case "sftp_trash":

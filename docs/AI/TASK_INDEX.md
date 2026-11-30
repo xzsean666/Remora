@@ -92,20 +92,23 @@
 | **TASK-081** | 修复 Release 构建脚本文件描述符与 inotify 耗尽导致的 Too many open files 崩溃 (Fix Too Many Open Files Crash in Release Build Script via File Descriptor & inotify Auto-Boost) | TASK-015, TASK-048, TASK-066 | **DONE** | `docs/AI/tasks/TASK-081.md` |
 | **TASK-082** | 全面审计落地安全加固、并发性能治理与前端分片及缺陷修复 (Full Audit Remediation: Security Hardening, Backend Concurrency/Performance, & Frontend Bundle Splitting/Bug Fixes) | TASK-060, TASK-063, TASK-068, TASK-072, TASK-079 | **DONE** | `docs/AI/tasks/TASK-082.md` |
 | **TASK-083** | 跨平台系统剪贴板文件复制修复与复制成功反馈优化 (Cross-Platform OS Clipboard File Copy Fix & Toast Feedback) | TASK-079, TASK-082 | **DONE** | `docs/AI/tasks/TASK-083.md` |
+| **TASK-084** | 升级 AI Commit 引擎支持 NVIDIA AI API (NIM) 与 Nemotron 3.5 模型预设并消除 WebView CORS 阻塞 | TASK-060, TASK-063, TASK-082 | **DONE** | `docs/AI/tasks/TASK-084.md` |
 
 ---
 
 ## 2. 任务状态统计
 
-- **已完成 (DONE)**: 84
+- **已完成 (DONE)**: 85
 - **进行中 (IN_PROGRESS)**: 0
 - **待处理 (TODO)**: 0
 - **阻塞中 (BLOCKED)**: 0
-- **总任务数**: 84
+- **总任务数**: 85
 
 ---
 
 ## 3. 项目执行总结
+
+- **TASK-084** 圆满完成：升级 AI Commit 引擎支持 NVIDIA AI API (NIM) 与 Nemotron 3.5 模型预设并消除 WebView CORS 阻塞。核心落地四项改进：1) **Rust 原生 HTTP 代理规避 CORS**：在 `src-tauri/src/lib.rs` 基于已有 `reqwest` (`rustls-no-provider`, `system-proxy`) 与 `rustls` (`ring`) 新增 `ai_chat_completion` 命令与 `validate_ai_endpoint` 校验，彻底解决 `https://integrate.api.nvidia.com/v1/chat/completions` 无 CORS 响应头被 WebView 拦截的问题；2) **多服务商自适应与 400/422 回退重试**：在 `aiCommitService.ts` 新增 `normalizeAiBaseUrl`、`detectAiProvider`（区分 `nvidia` / `openrouter` / `openai-compatible`）、`reasoning_content` 提取与推理参数被拒自动标准重试；3) **模型选型与配置模板**：选型 `nvidia/nemotron-3.5-lightning-30b-a3b`（30B MoE 仅激活 3B 参数，速度与代码 Diff 理解兼优）为主推荐，并将 `nvidia/nemotron-3.5-bolt-e4b` 作为超轻量备选写入 `.env.example`、`vite.config.ts`（支持 `NVIDIA_API_KEY`）与 `.env` 示例；4) **可视化配置升级**：`AiConfigModal.tsx` 增加服务商识别徽标与 NVIDIA 快捷预设按钮，保存时自动规范化 Base URL；全量 Rust 57 项单测 + 1 项 E2E、`pnpm tsc --noEmit`、`pnpm build` 及 `dist/` 零密钥泄露检查全部通过。
 
 - **TASK-083** 圆满完成：跨平台系统剪贴板文件复制修复与复制成功反馈优化 (Cross-Platform OS Clipboard File Copy Fix & Toast Feedback)。彻底解决 Ubuntu (X11/Wayland) 与 Windows 下复制远端文件无法粘贴到本地电脑以及后端吞错假成功问题：1) **Linux (Ubuntu X11 & Wayland)**：复用 Tauri 已有 GTK/GDK/GLib 通过 `app.run_on_main_thread` 调用 `gtk::Clipboard::set_with_data` + `store()`，同时提供 `x-special/gnome-copied-files`、`text/uri-list`、`application/x-kde-cutselection` 与 `UTF8_STRING`；2) **Windows**：使用 `clipboard-win` + `windows-sys` 在单次剪贴板锁内先执行 `EmptyClipboard()` 再写入清理 `\\?\` 前缀后的 UTF-16 `DROPFILES` (`CF_HDROP`)；3) **错误透传、暂存批隔离与远程副本**：移除吞错、`clipboard_staging/batch_*` 保留最近 3 批、同目录远程粘贴自动生成 `_copy` 副本；4) **多态 Toast 与双向协同**：升级 `showClipboardToast` 支持 `success`/`info`/`warning`/`error` 图标与样式，复制成功展示绿色对勾提示，外部新复制的截图或文件自动覆盖失效旧 `fileTreeStore.clipboard`。
 

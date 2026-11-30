@@ -239,6 +239,129 @@ fn delete_ai_api_key(state: State<'_, Arc<AppState>>) -> Result<()> {
     state.keyring.delete_secret(KEYRING_AI_API_KEY)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AiChatRequest {
+    endpoint: String,
+    api_key: Option<String>,
+    headers: Option<std::collections::HashMap<String, String>>,
+    body: serde_json::Value,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AiChatResponse {
+    status: u16,
+    content_type: String,
+    body: String,
+}
+
+fn validate_ai_endpoint(endpoint: &str) -> Result<String> {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidArgument("AI endpoint cannot be empty".into()));
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(AppError::InvalidArgument(
+            "AI endpoint contains invalid whitespace or control characters".into(),
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return Err(AppError::InvalidArgument(
+            "AI endpoint must start with https:// or http://".into(),
+        ));
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    if host.is_empty() {
+        return Err(AppError::InvalidArgument("AI endpoint is missing a valid host".into()));
+    }
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+async fn ai_chat_completion(
+    request: AiChatRequest,
+    state: State<'_, Arc<AppState>>,
+) -> Result<AiChatResponse> {
+    let endpoint = validate_ai_endpoint(&request.endpoint)?;
+
+    let resolved_key = match request.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(k) => k.to_string(),
+        None => state
+            .keyring
+            .get_secret(KEYRING_AI_API_KEY)?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                AppError::InvalidArgument("AI API key is not configured".into())
+            })?,
+    };
+
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| AppError::Internal(format!("Failed to build HTTP client: {}", e)))?;
+
+    let payload = serde_json::to_string(&request.body)
+        .map_err(|e| AppError::InvalidArgument(format!("Invalid AI request body: {}", e)))?;
+
+    let mut req_builder = client
+        .post(&endpoint)
+        .header(
+            reqwest::header::AUTHORIZATION,
+            format!("Bearer {}", resolved_key),
+        )
+        .header(reqwest::header::CONTENT_TYPE, "application/json");
+
+    if let Some(extra_headers) = request.headers {
+        for (name, value) in extra_headers {
+            let lower_name = name.to_ascii_lowercase();
+            if lower_name == "authorization" || lower_name == "content-type" {
+                continue;
+            }
+            if let (Ok(header_name), Ok(header_val)) = (
+                reqwest::header::HeaderName::from_bytes(name.as_bytes()),
+                reqwest::header::HeaderValue::from_str(&value),
+            ) {
+                req_builder = req_builder.header(header_name, header_val);
+            }
+        }
+    }
+
+    let resp = req_builder
+        .body(payload)
+        .send()
+        .await
+        .map_err(|e| AppError::Connection(format!("AI request failed: {}", e)))?;
+
+    let status = resp.status().as_u16();
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| AppError::Connection(format!("Failed to read AI response body: {}", e)))?;
+
+    Ok(AiChatResponse {
+        status,
+        content_type,
+        body,
+    })
+}
+
 // --- SSH Key Commands ---
 
 #[tauri::command]
@@ -2684,6 +2807,7 @@ pub fn run() {
             get_ai_api_key,
             set_ai_api_key,
             delete_ai_api_key,
+            ai_chat_completion,
             create_new_window,
             check_update,
             install_update,
@@ -2880,5 +3004,22 @@ github.com
         assert!(plain_text.ends_with("remora test clip.txt"));
 
         let _ = std::fs::remove_file(&test_file);
+    }
+
+    #[test]
+    fn test_validate_ai_endpoint() {
+        assert_eq!(
+            validate_ai_endpoint("  https://integrate.api.nvidia.com/v1/chat/completions  ")
+                .unwrap(),
+            "https://integrate.api.nvidia.com/v1/chat/completions"
+        );
+        assert_eq!(
+            validate_ai_endpoint("http://127.0.0.1/v1/chat/completions").unwrap(),
+            "http://127.0.0.1/v1/chat/completions"
+        );
+        assert!(validate_ai_endpoint("").is_err());
+        assert!(validate_ai_endpoint("file:///etc/passwd").is_err());
+        assert!(validate_ai_endpoint("https://").is_err());
+        assert!(validate_ai_endpoint("https://example.com/v1\nHeader: bad").is_err());
     }
 }

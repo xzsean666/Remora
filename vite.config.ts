@@ -13,37 +13,59 @@ export default defineConfig(({ command, mode }) => {
 
   // Only inject .env AI API key during local `vite dev` (`command === "serve"`).
   // Production bundles MUST NEVER bake API keys into static frontend assets.
+  const hasExplicitAiKey = Boolean(
+    env.AI_API_KEY ||
+      env.VITE_AI_API_KEY ||
+      process.env.AI_API_KEY ||
+      process.env.VITE_AI_API_KEY
+  );
+  const hasNvidiaKey = Boolean(
+    env.NVIDIA_API_KEY ||
+      env.VITE_NVIDIA_API_KEY ||
+      process.env.NVIDIA_API_KEY ||
+      process.env.VITE_NVIDIA_API_KEY
+  );
+  const hasOpenRouterKey = Boolean(
+    env.OPEN_ROUTER_API_KEY || process.env.OPEN_ROUTER_API_KEY
+  );
+
   const devAiApiKey =
     command === "serve"
       ? env.AI_API_KEY ||
         env.VITE_AI_API_KEY ||
         process.env.AI_API_KEY ||
         process.env.VITE_AI_API_KEY ||
+        env.NVIDIA_API_KEY ||
+        env.VITE_NVIDIA_API_KEY ||
+        process.env.NVIDIA_API_KEY ||
+        process.env.VITE_NVIDIA_API_KEY ||
         env.OPEN_ROUTER_API_KEY ||
         process.env.OPEN_ROUTER_API_KEY ||
         ""
       : "";
 
-  const isUsingOpenRouterOnly =
-    !env.AI_API_KEY &&
-    !env.VITE_AI_API_KEY &&
-    !process.env.AI_API_KEY &&
-    !process.env.VITE_AI_API_KEY &&
-    Boolean(env.OPEN_ROUTER_API_KEY || process.env.OPEN_ROUTER_API_KEY);
+  const isUsingNvidiaOnly = !hasExplicitAiKey && hasNvidiaKey;
+  const isUsingOpenRouterOnly = !hasExplicitAiKey && !hasNvidiaKey && hasOpenRouterKey;
 
-  const defaultBaseUrl = isUsingOpenRouterOnly
-    ? "https://openrouter.ai/api/v1"
-    : "http://127.0.0.1/v1";
+  const defaultBaseUrl = isUsingNvidiaOnly
+    ? "https://integrate.api.nvidia.com/v1"
+    : isUsingOpenRouterOnly
+      ? "https://openrouter.ai/api/v1"
+      : "http://127.0.0.1/v1";
 
-  const defaultModel = isUsingOpenRouterOnly
-    ? "nvidia/nemotron-3.5-lightning:free"
-    : "qwen3.5:2b-optimized";
+  const defaultModel = isUsingNvidiaOnly
+    ? "nvidia/nemotron-3.5-lightning-30b-a3b"
+    : isUsingOpenRouterOnly
+      ? "nvidia/nemotron-3.5-lightning:free"
+      : "qwen3.5:2b-optimized";
 
   const aiBaseUrl =
     env.AI_BASE_URL ||
     env.VITE_AI_BASE_URL ||
     process.env.AI_BASE_URL ||
     process.env.VITE_AI_BASE_URL ||
+    env.NVIDIA_BASE_URL ||
+    process.env.NVIDIA_BASE_URL ||
     env.OPENROUTER_BASE_URL ||
     process.env.OPENROUTER_BASE_URL ||
     defaultBaseUrl;
