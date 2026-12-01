@@ -1,11 +1,12 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::Emitter;
 use tokio::sync::{Mutex, RwLock};
 use tracing::{error, info, warn};
 use russh::client::Handle;
-use crate::connection::client_handler::{ClientHandler, HostKeyInfo, HostKeyPolicy};
+use crate::connection::client_handler::{verify_host_key, ClientHandler, HostKeyInfo, HostKeyPolicy};
 use crate::connection::state::ConnectionState;
 use crate::core::{AppError, AuthType, Result, ServerConfig};
 
@@ -15,6 +16,8 @@ pub struct ConnectionSession {
     pub secret: Option<String>,
     pub state: Arc<RwLock<ConnectionState>>,
     pub handle: Arc<RwLock<Option<Arc<Handle<ClientHandler>>>>>,
+    pub active_generation: Arc<AtomicU64>,
+    pub next_generation: Arc<AtomicU64>,
 }
 
 #[derive(Clone)]
@@ -109,8 +112,61 @@ impl ConnectionManager {
         secret: Option<&str>,
         policy: HostKeyPolicy,
     ) -> Result<HostKeyInfo> {
+        self.connect_with_policy_opts(server, secret, policy, false)
+            .await
+    }
+
+    pub async fn connect_with_policy_opts(
+        &self,
+        server: &ServerConfig,
+        secret: Option<&str>,
+        policy: HostKeyPolicy,
+        force_reconnect: bool,
+    ) -> Result<HostKeyInfo> {
         let per_server_lock = self.get_connect_lock(&server.id).await;
         let _guard = per_server_lock.lock().await;
+
+        // Coalesce concurrent connect/ensure requests onto an already-healthy active session
+        // unless caller explicitly requested a forced reconnect or connection settings changed.
+        if !force_reconnect {
+            let sessions = self.sessions.read().await;
+            if let Some(existing_lock) = sessions.get(&server.id) {
+                let mut existing = existing_lock.write().await;
+                let is_connected = *existing.state.read().await == ConnectionState::Connected;
+                let has_live_handle = existing
+                    .handle
+                    .read()
+                    .await
+                    .as_ref()
+                    .is_some_and(|h| !h.is_closed());
+                let same_endpoint = existing.server.host == server.host
+                    && existing.server.port == server.port
+                    && existing.server.username == server.username
+                    && existing.server.auth_type == server.auth_type
+                    && existing.server.key_path == server.key_path;
+
+                if is_connected && has_live_handle && same_endpoint {
+                    if let Some(ref fp) = existing.server.host_key_fingerprint {
+                        let existing_info = HostKeyInfo {
+                            algorithm: "cached".to_string(),
+                            fingerprint: fp.clone(),
+                        };
+                        if verify_host_key(&policy, &existing_info).is_ok() {
+                            if secret.is_some() {
+                                existing.secret = secret.map(|s| s.to_string());
+                            }
+                            existing.server.remote_proxy = server.remote_proxy.clone();
+                            existing.server.remote_no_proxy = server.remote_no_proxy.clone();
+                            info!(
+                                "Reusing existing active SSH connection for server {}",
+                                server.name
+                            );
+                            return Ok(existing_info);
+                        }
+                    }
+                }
+            }
+        }
 
         let state_arc = Arc::new(RwLock::new(ConnectionState::Connecting));
         let handle_arc: Arc<RwLock<Option<Arc<Handle<ClientHandler>>>>> =
@@ -134,15 +190,23 @@ impl ConnectionManager {
                     secret: secret.map(|s| s.to_string()),
                     state: state_arc.clone(),
                     handle: handle_arc.clone(),
+                    active_generation: Arc::new(AtomicU64::new(0)),
+                    next_generation: Arc::new(AtomicU64::new(0)),
                 }));
                 sessions.insert(server.id.clone(), session);
             }
         }
 
-        let session_state_arc = {
+        let (session_state_arc, session_handle_arc, active_gen_arc, conn_gen) = {
             let sessions = self.sessions.read().await;
             let session = sessions.get(&server.id).unwrap().read().await;
-            session.state.clone()
+            let gen = session.next_generation.fetch_add(1, Ordering::SeqCst) + 1;
+            (
+                session.state.clone(),
+                session.handle.clone(),
+                session.active_generation.clone(),
+                gen,
+            )
         };
 
         let mut config = russh::client::Config::default();
@@ -151,7 +215,14 @@ impl ConnectionManager {
         config.keepalive_max = 6;
         let config = Arc::new(config);
 
-        let handler = ClientHandler::new(server.id.clone(), session_state_arc.clone(), policy);
+        let handler = ClientHandler::new(
+            server.id.clone(),
+            session_state_arc.clone(),
+            session_handle_arc,
+            conn_gen,
+            active_gen_arc.clone(),
+            policy,
+        );
         let observed_key_ref = handler.observed_key.clone();
         let mismatch_ref = handler.key_mismatch.clone();
         let addr = format!("{}:{}", server.host, server.port);
@@ -376,6 +447,9 @@ impl ConnectionManager {
                     let session_lock = sessions.get(&server.id).unwrap();
                     let mut session = session_lock.write().await;
                     session.server = updated_server;
+                    // Advance active generation BEFORE replacing/disconnecting old_handle so
+                    // the old handle's async disconnected() callback ignores this transition.
+                    session.active_generation.store(conn_gen, Ordering::SeqCst);
                     *session.state.write().await = ConnectionState::Connected;
                     let mut handle_guard = session.handle.write().await;
                     handle_guard.replace(Arc::new(handle))
@@ -415,6 +489,7 @@ impl ConnectionManager {
             let mut sessions = self.sessions.write().await;
             if let Some(session_lock) = sessions.remove(server_id) {
                 let session = session_lock.read().await;
+                session.active_generation.store(0, Ordering::SeqCst);
                 *session.state.write().await = ConnectionState::Disconnected;
                 let mut handle_guard = session.handle.write().await;
                 handle_guard.take()
@@ -537,6 +612,28 @@ impl ConnectionManager {
 
                 let backoff_secs = 1u64 << (attempt - 1);
                 tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+
+                // If another concurrent path already restored an active healthy connection during backoff,
+                // preserve it instead of tearing it down.
+                if this.get_state(&server_id_owned).await == ConnectionState::Connected
+                    && this.get_active_handle(&server_id_owned).await.is_ok()
+                {
+                    info!(
+                        "Server {} already became connected during reconnect backoff; keeping active connection",
+                        server_id_owned
+                    );
+                    if let Some(ref app) = app_handle {
+                        let _ = app.emit(
+                            "connection-state-changed",
+                            serde_json::json!({
+                                "serverId": server_id_owned,
+                                "state": ConnectionState::Connected
+                            }),
+                        );
+                    }
+                    this.reconnecting.write().await.remove(&server_id_owned);
+                    return;
+                }
 
                 match this.connect(&server, secret.as_deref()).await {
                     Ok(_) => {

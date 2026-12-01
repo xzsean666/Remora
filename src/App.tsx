@@ -22,6 +22,7 @@ import { useFileTreeStore } from "./stores/fileTreeStore";
 import { useConnectionStore } from "./stores/connectionStore";
 import { useTerminalStore } from "./stores/terminalStore";
 import { useServerOverviewStore } from "./stores/serverOverviewStore";
+import { useHostKeyStore } from "./stores/hostKeyStore";
 import {
   createNewWindow,
   checkUpdate,
@@ -177,32 +178,51 @@ export default function App() {
 
       await useConnectionStore.getState().syncConnectionStates();
 
-      // 1. Auto-heal disconnected active terminal
-      const { sessions, activeSessionId, reconnectSession } = useTerminalStore.getState();
-      const active = sessions.find((s) => s.id === activeSessionId);
-      if (active && active.status === "disconnected") {
-        console.info("[Remora] Foreground resume: auto-recovering disconnected terminal", active.id);
-        reconnectSession(active.id);
-      }
+      const hasHostKeyChallenge = Boolean(useHostKeyStore.getState().challenge);
 
-      // 2. Auto-heal workspace server connection and refresh directory
+      // 1. Auto-heal workspace server connection and refresh directory
       const { currentServerId, rootPath, refreshPath } = useFileTreeStore.getState();
-      const { isServerConnected, reconnect } = useConnectionStore.getState();
+      const connStore = useConnectionStore.getState();
       if (currentServerId && rootPath) {
-        const wasDisconnected = !isServerConnected(currentServerId);
-        if (wasDisconnected) {
+        const srvStatus = connStore.serverStates[currentServerId] || "disconnected";
+        const srvError = connStore.serverDetails[currentServerId]?.error || "";
+        const isSecurityBlocked = hasHostKeyChallenge || srvError.includes("HOST_KEY_");
+        const shouldAutoReconnect =
+          !isSecurityBlocked && (srvStatus === "disconnected" || srvStatus === "failed");
+
+        if (shouldAutoReconnect) {
           console.info("[Remora] Foreground resume: auto-recovering workspace server", currentServerId);
           try {
-            await reconnect(currentServerId);
+            await connStore.reconnect(currentServerId);
           } catch (e) {
             console.warn("[Remora] Failed to reconnect workspace server on resume:", e);
           }
         }
-        // Only refresh directory tree if the connection was broken/recovered, or at least 30s has passed.
+        // Only refresh directory tree if connected and connection was recovered or at least 30s has passed.
         // Always pass silent: true to prevent UI Loader2 flickering when switching windows to copy/paste!
-        if (wasDisconnected || now - lastFileTreeResumeTime > 30000) {
+        if (
+          useConnectionStore.getState().isServerConnected(currentServerId) &&
+          (shouldAutoReconnect || now - lastFileTreeResumeTime > 30000)
+        ) {
           lastFileTreeResumeTime = now;
           refreshPath(rootPath, true).catch(() => {});
+        }
+      }
+
+      // 2. Auto-heal disconnected active terminal (avoid racing active connect/reconnecting or host key modal)
+      const { sessions, activeSessionId, reconnectSession } = useTerminalStore.getState();
+      const active = sessions.find((s) => s.id === activeSessionId);
+      if (active && active.status === "disconnected" && !hasHostKeyChallenge) {
+        const latestConn = useConnectionStore.getState();
+        const activeSrvStatus = latestConn.serverStates[active.serverId] || "disconnected";
+        const activeSrvErr = latestConn.serverDetails[active.serverId]?.error || "";
+        if (
+          activeSrvStatus !== "connecting" &&
+          activeSrvStatus !== "reconnecting" &&
+          !activeSrvErr.includes("HOST_KEY_")
+        ) {
+          console.info("[Remora] Foreground resume: auto-recovering disconnected terminal", active.id);
+          reconnectSession(active.id);
         }
       }
 

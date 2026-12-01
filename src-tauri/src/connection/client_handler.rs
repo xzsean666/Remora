@@ -1,8 +1,9 @@
-use russh::client::{DisconnectReason, Handler};
+use russh::client::{DisconnectReason, Handle, Handler};
 use russh::keys::{HashAlg, PublicKeyOrCertificate};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
-use tracing::warn;
+use tracing::{debug, warn};
 use crate::connection::state::ConnectionState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +27,9 @@ pub enum HostKeyPolicy {
 pub struct ClientHandler {
     pub server_id: String,
     pub state: Arc<RwLock<ConnectionState>>,
+    pub handle: Arc<RwLock<Option<Arc<Handle<ClientHandler>>>>>,
+    pub generation: u64,
+    pub active_generation: Arc<AtomicU64>,
     pub policy: HostKeyPolicy,
     pub observed_key: Arc<Mutex<Option<HostKeyInfo>>>,
     pub key_mismatch: Arc<Mutex<Option<(String, HostKeyInfo)>>>,
@@ -35,11 +39,17 @@ impl ClientHandler {
     pub fn new(
         server_id: String,
         state: Arc<RwLock<ConnectionState>>,
+        handle: Arc<RwLock<Option<Arc<Handle<ClientHandler>>>>>,
+        generation: u64,
+        active_generation: Arc<AtomicU64>,
         policy: HostKeyPolicy,
     ) -> Self {
         Self {
             server_id,
             state,
+            handle,
+            generation,
+            active_generation,
             policy,
             observed_key: Arc::new(Mutex::new(None)),
             key_mismatch: Arc::new(Mutex::new(None)),
@@ -121,11 +131,23 @@ impl Handler for ClientHandler {
     ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
         let server_id = self.server_id.clone();
         let state = self.state.clone();
+        let handle = self.handle.clone();
+        let generation = self.generation;
+        let active_generation = self.active_generation.clone();
         async move {
+            let current_active = active_generation.load(Ordering::SeqCst);
+            if generation == 0 || generation != current_active {
+                debug!(
+                    "Ignoring stale SSH disconnect for server {} (gen {} != active {}): {:?}",
+                    server_id, generation, current_active, reason
+                );
+                return Ok(());
+            }
             warn!(
-                "SSH connection for server {} disconnected: {:?}",
-                server_id, reason
+                "SSH connection for server {} (gen {}) disconnected: {:?}",
+                server_id, generation, reason
             );
+            *handle.write().await = None;
             *state.write().await = ConnectionState::Disconnected;
             Ok(())
         }

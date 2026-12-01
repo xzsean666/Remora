@@ -162,4 +162,57 @@ mod tests {
             Err(Some("SHA256:AAAA1111".to_string()))
         );
     }
+
+    #[tokio::test]
+    async fn test_stale_client_handler_disconnected_does_not_clobber_active_state() {
+        use super::super::client_handler::{ClientHandler, HostKeyPolicy};
+        use russh::client::{DisconnectReason, Handler};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Arc;
+        use tokio::sync::RwLock;
+
+        let state = Arc::new(RwLock::new(ConnectionState::Connected));
+        let handle = Arc::new(RwLock::new(None));
+        let active_generation = Arc::new(AtomicU64::new(2));
+
+        // Stale handler from generation 1 fires asynchronously after generation 2 took over
+        let mut stale_handler = ClientHandler::new(
+            "srv-gen".to_string(),
+            state.clone(),
+            handle.clone(),
+            1,
+            active_generation.clone(),
+            HostKeyPolicy::TrustMismatchOverride,
+        );
+        stale_handler
+            .disconnected(DisconnectReason::ReceivedDisconnect(
+                russh::client::RemoteDisconnectInfo {
+                    reason_code: russh::Disconnect::ByApplication,
+                    message: "replaced".to_string(),
+                    lang_tag: String::new(),
+                },
+            ))
+            .await
+            .unwrap();
+
+        // Active generation 2 MUST remain Connected
+        assert_eq!(*state.read().await, ConnectionState::Connected);
+
+        // Current active handler (generation 2) disconnecting SHOULD transition to Disconnected
+        let mut active_handler = ClientHandler::new(
+            "srv-gen".to_string(),
+            state.clone(),
+            handle.clone(),
+            2,
+            active_generation.clone(),
+            HostKeyPolicy::TrustMismatchOverride,
+        );
+        active_handler
+            .disconnected(DisconnectReason::Error(russh::Error::Disconnect))
+            .await
+            .unwrap();
+
+        assert_eq!(*state.read().await, ConnectionState::Disconnected);
+        assert_eq!(active_generation.load(Ordering::SeqCst), 2);
+    }
 }

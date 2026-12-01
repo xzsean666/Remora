@@ -5,6 +5,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { Channel } from "@tauri-apps/api/core";
 import { RotateCcw, RefreshCw, X, Copy as CopyIcon } from "lucide-react";
 import { safeInvoke, formatErrorMessage } from "../../utils/tauriBridge";
+import { connectServerWithTofu } from "../../utils/sshConnect";
 import { TerminalSession, useTerminalStore, TMUX_SETUP_AND_ATTACH } from "../../stores/terminalStore";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useLayoutStore } from "../../stores/layoutStore";
@@ -93,6 +94,7 @@ export const XtermView: React.FC<XtermViewProps> = ({ session, isActive }) => {
   const backendSessionIdRef = useRef<string | null>(null);
   const startSessionRef = useRef<(() => void) | null>(null);
   const activeChannelRef = useRef<Channel<number[] | Uint8Array> | null>(null);
+  const lastReconnectCountRef = useRef<number>(session.reconnectCount || 0);
   const { updateSessionStatus, updateBackendSessionId, reconnectSession, removeSession } = useTerminalStore();
 
   const isTmuxSession = Boolean(session.tmuxSessionName);
@@ -651,7 +653,7 @@ export const XtermView: React.FC<XtermViewProps> = ({ session, isActive }) => {
         term.writeln("\r\n\x1b[36m[Remora] Reconnecting SSH server...\x1b[0m");
         try {
           connState.setServerState(session.serverId, "connecting");
-          await safeInvoke("connect_server", { serverId: session.serverId });
+          await connectServerWithTofu(session.serverId);
           connState.setServerState(session.serverId, "connected");
           connState.setActiveServerId(session.serverId);
         } catch (e) {
@@ -879,7 +881,9 @@ export const XtermView: React.FC<XtermViewProps> = ({ session, isActive }) => {
 
   // Handle explicit session reconnect trigger (from Tab button, Enter key, or overlay button)
   useEffect(() => {
-    if (session.reconnectCount && session.reconnectCount > 0) {
+    const currentCount = session.reconnectCount || 0;
+    if (currentCount > lastReconnectCountRef.current) {
+      lastReconnectCountRef.current = currentCount;
       if (termRef.current) {
         termRef.current.writeln("\r\n\x1b[36m[Remora] Reconnecting terminal session...\x1b[0m");
       }

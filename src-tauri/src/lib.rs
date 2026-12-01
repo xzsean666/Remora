@@ -444,7 +444,22 @@ async fn do_connect_server(
     state: &AppState,
     app: Option<&tauri::AppHandle>,
 ) -> Result<()> {
-    state.sftp.close_session(server_id).await;
+    do_connect_server_with_opts(server_id, trust_mode, false, state, app).await
+}
+
+async fn do_connect_server_with_opts(
+    server_id: &str,
+    trust_mode: Option<&str>,
+    force_reconnect: bool,
+    state: &AppState,
+    app: Option<&tauri::AppHandle>,
+) -> Result<()> {
+    let already_healthy = !force_reconnect
+        && state.connection.get_state(server_id).await == ConnectionState::Connected
+        && state.connection.get_active_handle(server_id).await.is_ok();
+    if !already_healthy {
+        state.sftp.close_session(server_id).await;
+    }
 
     let mut server = state
         .storage
@@ -498,7 +513,7 @@ async fn do_connect_server(
 
     let res = state
         .connection
-        .connect_with_policy(&server, secret.as_deref(), policy)
+        .connect_with_policy_opts(&server, secret.as_deref(), policy, force_reconnect)
         .await;
 
     if let Ok(ref host_info) = res {
@@ -531,13 +546,15 @@ async fn ensure_server_connected(
     app: Option<&tauri::AppHandle>,
 ) -> Result<()> {
     let current_state = state.connection.get_state(server_id).await;
-    if current_state != ConnectionState::Connected {
+    if current_state != ConnectionState::Connected
+        || state.connection.get_active_handle(server_id).await.is_err()
+    {
         tracing::info!(
             "Server {} is not connected (state: {:?}), attempting auto-reconnect before SFTP operation",
             server_id,
             current_state
         );
-        do_connect_server(server_id, None, state, app).await?;
+        do_connect_server_with_opts(server_id, None, false, state, app).await?;
     }
     Ok(())
 }
@@ -1586,7 +1603,7 @@ async fn terminal_open(
                 server_id,
                 e
             );
-            do_connect_server(&server_id, None, &state, Some(&app)).await?;
+            do_connect_server_with_opts(&server_id, None, true, &state, Some(&app)).await?;
             state
                 .terminal
                 .open(&server_id, cols, rows, initial_dir, proxy, no_proxy, on_data, Some(app))
