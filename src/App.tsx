@@ -16,6 +16,7 @@ import { ServerOverviewModal } from "./components/StatusBar/ServerOverviewModal"
 import { HostKeyModal } from "./components/Sidebar/ServerManager/HostKeyModal";
 import { GitPanel } from "./components/Sidebar/Git/GitPanel";
 import { SearchPanel } from "./components/Sidebar/Search/SearchPanel";
+import { QuickOpenModal } from "./components/Common/QuickOpenModal";
 import { useLayoutStore } from "./stores/layoutStore";
 import { useEditorStore } from "./stores/editorStore";
 import { useFileTreeStore } from "./stores/fileTreeStore";
@@ -72,6 +73,7 @@ export default function App() {
     import.meta.env.VITE_APP_VERSION || "0.1.36"
   );
   const [startupWarning, setStartupWarning] = useState<string | null>(null);
+  const [isQuickOpenOpen, setIsQuickOpenOpen] = useState(false);
 
   // Global Clipboard Toast
   const [clipboardToast, setClipboardToast] = useState<{
@@ -163,6 +165,11 @@ export default function App() {
         if (e.key === "e" || e.key === "E") {
           e.preventDefault();
           toggleEditor();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+        if (e.key === "p" || e.key === "P") {
+          e.preventDefault();
+          setIsQuickOpenOpen((prev) => !prev);
         }
       }
     };
@@ -525,6 +532,12 @@ export default function App() {
 
       {/* SSH Host Key Verification Modal (TOFU) */}
       <HostKeyModal />
+
+      {/* Workspace File Quick Open Modal (Ctrl+P) */}
+      <QuickOpenModal
+        isOpen={isQuickOpenOpen}
+        onClose={() => setIsQuickOpenOpen(false)}
+      />
 
       {/* Global Copy Feedback Toast */}
       {clipboardToast && (

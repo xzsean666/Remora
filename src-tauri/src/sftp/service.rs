@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
+use tokio::task::JoinSet;
 use tracing::{info, warn};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
@@ -13,7 +14,7 @@ use crate::sftp::file_entry::{from_dir_entry, sort_file_entries};
 
 pub struct SftpService {
     connection: Arc<ConnectionManager>,
-    sessions: Arc<RwLock<HashMap<String, Arc<Mutex<SftpSession>>>>>,
+    sessions: Arc<RwLock<HashMap<String, Arc<SftpSession>>>>,
 }
 
 impl SftpService {
@@ -24,7 +25,7 @@ impl SftpService {
         }
     }
 
-    pub async fn get_or_create_session(&self, server_id: &str) -> Result<Arc<Mutex<SftpSession>>> {
+    pub async fn get_or_create_session(&self, server_id: &str) -> Result<Arc<SftpSession>> {
         {
             let sessions = self.sessions.read().await;
             if let Some(sftp_session) = sessions.get(server_id) {
@@ -43,7 +44,7 @@ impl SftpService {
             .await
             .map_err(|e| AppError::Sftp(format!("Failed to initialize SFTP session: {}", e)))?;
 
-        let session_arc = Arc::new(Mutex::new(sftp));
+        let session_arc = Arc::new(sftp);
         {
             let mut sessions = self.sessions.write().await;
             sessions.insert(server_id.to_string(), session_arc.clone());
@@ -57,8 +58,7 @@ impl SftpService {
     }
 
     pub async fn canonicalize(&self, server_id: &str, path: &str) -> Result<String> {
-        let session_arc = self.get_or_create_session(server_id).await?;
-        let sftp = session_arc.lock().await;
+        let sftp = self.get_or_create_session(server_id).await?;
         sftp.canonicalize(path)
             .await
             .map_err(|e| AppError::Sftp(format!("Failed to canonicalize {}: {}", path, e)))
@@ -79,8 +79,7 @@ impl SftpService {
     }
 
     async fn do_read_dir(&self, server_id: &str, path: &str) -> Result<Vec<FileEntry>> {
-        let session_arc = self.get_or_create_session(server_id).await?;
-        let sftp = session_arc.lock().await;
+        let sftp = self.get_or_create_session(server_id).await?;
 
         let target_path = if path == "~" {
             sftp.canonicalize(".").await.unwrap_or_else(|_| "/root".to_string())
@@ -95,22 +94,59 @@ impl SftpService {
         match entries_res {
             Ok(dir_stream) => {
                 let mut entries = Vec::new();
+                let mut symlink_indices = Vec::new();
                 for entry in dir_stream {
                     let name = entry.file_name();
                     if name == "." || name == ".." {
                         continue;
                     }
-                    let mut item = from_dir_entry(&entry);
-                    // lstat from READDIR marks symlinks to dirs as is_dir=false; stat them to fix expansion.
+                    let item = from_dir_entry(&entry);
                     if item.is_symlink && !item.is_dir {
-                        if let Ok(target_meta) = sftp.metadata(&item.path).await {
-                            if target_meta.is_dir() {
-                                item.is_dir = true;
-                            }
-                        }
+                        symlink_indices.push((entries.len(), item.path.clone()));
                     }
                     entries.push(item);
                 }
+
+                // Resolve symlink directory targets concurrently in bounded batches without holding a mutex
+                if !symlink_indices.is_empty() {
+                    const MAX_CONCURRENT_STATS: usize = 16;
+                    let mut join_set = JoinSet::new();
+                    let mut pending = symlink_indices.into_iter();
+
+                    for _ in 0..MAX_CONCURRENT_STATS {
+                        if let Some((idx, sym_path)) = pending.next() {
+                            let sftp_clone = sftp.clone();
+                            join_set.spawn(async move {
+                                let is_dir = sftp_clone
+                                    .metadata(&sym_path)
+                                    .await
+                                    .map(|m| m.is_dir())
+                                    .unwrap_or(false);
+                                (idx, is_dir)
+                            });
+                        }
+                    }
+
+                    while let Some(res) = join_set.join_next().await {
+                        if let Ok((idx, is_dir)) = res {
+                            if is_dir {
+                                entries[idx].is_dir = true;
+                            }
+                        }
+                        if let Some((idx, sym_path)) = pending.next() {
+                            let sftp_clone = sftp.clone();
+                            join_set.spawn(async move {
+                                let is_dir = sftp_clone
+                                    .metadata(&sym_path)
+                                    .await
+                                    .map(|m| m.is_dir())
+                                    .unwrap_or(false);
+                                (idx, is_dir)
+                            });
+                        }
+                    }
+                }
+
                 sort_file_entries(&mut entries);
                 Ok(entries)
             }
@@ -135,8 +171,7 @@ impl SftpService {
     }
 
     async fn do_read_file(&self, server_id: &str, path: &str) -> Result<ReadFileResult> {
-        let session_arc = self.get_or_create_session(server_id).await?;
-        let sftp = session_arc.lock().await;
+        let sftp = self.get_or_create_session(server_id).await?;
 
         let meta = sftp
             .metadata(path)
@@ -196,8 +231,7 @@ impl SftpService {
     }
 
     async fn do_read_binary_file(&self, server_id: &str, path: &str) -> Result<ReadBinaryFileResult> {
-        let session_arc = self.get_or_create_session(server_id).await?;
-        let sftp = session_arc.lock().await;
+        let sftp = self.get_or_create_session(server_id).await?;
 
         let meta = sftp
             .metadata(path)
@@ -260,8 +294,7 @@ impl SftpService {
             .decode(data_base64)
             .map_err(|e| AppError::Sftp(format!("Failed to decode base64 binary data: {}", e)))?;
 
-        let session_arc = self.get_or_create_session(server_id).await?;
-        let sftp = session_arc.lock().await;
+        let sftp = self.get_or_create_session(server_id).await?;
 
         let mut file = sftp
             .open_with_flags(
@@ -303,8 +336,7 @@ impl SftpService {
         content: &str,
         expected_mtime: Option<u64>,
     ) -> Result<WriteFileResult> {
-        let session_arc = self.get_or_create_session(server_id).await?;
-        let sftp = session_arc.lock().await;
+        let sftp = self.get_or_create_session(server_id).await?;
 
         // Conflict Detection: check if remote file was modified after expected_mtime
         if let Some(expected) = expected_mtime {
@@ -350,8 +382,7 @@ impl SftpService {
 
     pub async fn create_file(&self, server_id: &str, path: &str) -> Result<()> {
         let res = async {
-            let session_arc = self.get_or_create_session(server_id).await?;
-            let sftp = session_arc.lock().await;
+            let sftp = self.get_or_create_session(server_id).await?;
 
             let mut file = sftp
                 .open_with_flags(path, OpenFlags::WRITE | OpenFlags::CREATE)
@@ -374,8 +405,7 @@ impl SftpService {
 
     pub async fn create_dir(&self, server_id: &str, path: &str) -> Result<()> {
         let res = async {
-            let session_arc = self.get_or_create_session(server_id).await?;
-            let sftp = session_arc.lock().await;
+            let sftp = self.get_or_create_session(server_id).await?;
 
             sftp.create_dir(path)
                 .await
@@ -392,8 +422,7 @@ impl SftpService {
 
     pub async fn rename(&self, server_id: &str, old_path: &str, new_path: &str) -> Result<()> {
         let res = async {
-            let session_arc = self.get_or_create_session(server_id).await?;
-            let sftp = session_arc.lock().await;
+            let sftp = self.get_or_create_session(server_id).await?;
 
             sftp.rename(old_path, new_path)
                 .await
@@ -410,8 +439,7 @@ impl SftpService {
 
     pub async fn remove(&self, server_id: &str, path: &str, is_dir: bool) -> Result<()> {
         let res = async {
-            let session_arc = self.get_or_create_session(server_id).await?;
-            let sftp = session_arc.lock().await;
+            let sftp = self.get_or_create_session(server_id).await?;
 
             if is_dir {
                 Self::remove_remote_dir_recursive(&sftp, path).await?;
@@ -480,8 +508,7 @@ impl SftpService {
     }
 
     async fn do_trash(&self, server_id: &str, path: &str) -> Result<String> {
-        let session_arc = self.get_or_create_session(server_id).await?;
-        let sftp = session_arc.lock().await;
+        let sftp = self.get_or_create_session(server_id).await?;
 
         // 1. Resolve remote user home directory via canonicalize(".")
         let home = match sftp.canonicalize(".").await {
@@ -573,8 +600,7 @@ impl SftpService {
     }
 
     async fn do_stat(&self, server_id: &str, path: &str) -> Result<FileEntry> {
-        let session_arc = self.get_or_create_session(server_id).await?;
-        let sftp = session_arc.lock().await;
+        let sftp = self.get_or_create_session(server_id).await?;
 
         let meta = sftp
             .metadata(path)

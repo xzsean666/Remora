@@ -90,6 +90,24 @@ export default defineConfig(({ command, mode }) => {
         "@": path.resolve(__dirname, "./src"),
       },
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes("node_modules")) return;
+            if (id.includes("@codemirror") && !id.includes("@codemirror/language-data") && !id.includes("@codemirror/lang-")) {
+              return "vendor-codemirror-core";
+            }
+            if (id.includes("@xterm")) return "vendor-xterm";
+            if (id.includes("lucide-react")) return "vendor-lucide";
+            if (id.includes("highlight.js")) return "vendor-hljs";
+            if (id.includes("pdfjs-dist")) return "vendor-pdfjs";
+            if (id.includes("hyparquet")) return "vendor-parquet";
+            if (id.includes("react") || id.includes("zustand")) return "vendor-react";
+          },
+        },
+      },
+    },
     clearScreen: false,
     server: {
       port: 1420,

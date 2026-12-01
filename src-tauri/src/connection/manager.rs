@@ -209,11 +209,12 @@ impl ConnectionManager {
             )
         };
 
-        let mut config = russh::client::Config::default();
-        config.nodelay = true;
-        config.keepalive_interval = Some(Duration::from_secs(20));
-        config.keepalive_max = 6;
-        let config = Arc::new(config);
+        let config = Arc::new(russh::client::Config {
+            nodelay: true,
+            keepalive_interval: Some(Duration::from_secs(20)),
+            keepalive_max: 6,
+            ..Default::default()
+        });
 
         let handler = ClientHandler::new(
             server.id.clone(),

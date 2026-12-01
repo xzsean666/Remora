@@ -31,7 +31,7 @@ import { parseSshCommand } from "../../../utils/sshParser";
 import { OpenFolderModal } from "../ProjectExplorer/OpenFolderModal";
 import { KeyManagerModal } from "./KeyManagerModal";
 import { useSshKeyStore } from "../../../stores/sshKeyStore";
-import { copyTextToClipboard } from "../../../utils/clipboard";
+import { copyTextToClipboard, showClipboardToast } from "../../../utils/clipboard";
 
 export const DEFAULT_NO_PROXY =
   "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,172.17.0.0/16,172.18.0.0/16,172.19.0.0/16,172.20.0.0/16,192.168.0.0/16,*.local,.internal,host.docker.internal";
@@ -100,6 +100,7 @@ export const ServerManager: React.FC = () => {
     type: "success" | "error";
   } | null>(null);
   const [copiedProxy, setCopiedProxy] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const {
     setRoot,
@@ -214,7 +215,7 @@ export const ServerManager: React.FC = () => {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name || !host || !username) {
-      alert("Please fill in Server Name, Host and Username");
+      showClipboardToast("Please fill in Server Name, Host and Username", 3000, "warning");
       return;
     }
 
@@ -242,8 +243,9 @@ export const ServerManager: React.FC = () => {
       await loadServers();
       setShowAddModal(false);
       resetForm();
+      showClipboardToast("Server configuration saved", 2000, "success");
     } catch (err) {
-      alert(`Failed to save server: ${formatErrorMessage(err)}`);
+      showClipboardToast(`Failed to save server: ${formatErrorMessage(err)}`, 3500, "error");
     }
   };
 
@@ -258,7 +260,7 @@ export const ServerManager: React.FC = () => {
       }
     } catch (err) {
       setServerState(srv.id, "failed", { error: formatErrorMessage(err) });
-      alert(`SSH Connection to ${srv.name} failed: ${formatErrorMessage(err)}`);
+      showClipboardToast(`SSH Connection to ${srv.name} failed: ${formatErrorMessage(err)}`, 4000, "error");
     } finally {
       setConnectingId(null);
     }
@@ -282,13 +284,13 @@ export const ServerManager: React.FC = () => {
   };
 
   const handleDelete = async (id: string) => {
-    if (confirm("Are you sure you want to delete this server configuration?")) {
-      try {
-        await invoke("delete_server", { id });
-        await loadServers();
-      } catch (err) {
-        console.error("Failed to delete server:", err);
-      }
+    try {
+      await invoke("delete_server", { id });
+      setConfirmDeleteId(null);
+      await loadServers();
+      showClipboardToast("Server configuration deleted", 2000, "info");
+    } catch (err) {
+      showClipboardToast(`Failed to delete server: ${formatErrorMessage(err)}`, 3500, "error");
     }
   };
 
@@ -413,13 +415,32 @@ export const ServerManager: React.FC = () => {
                     <Pencil className="w-3.5 h-3.5" />
                   </button>
 
-                  <button
-                    onClick={() => handleDelete(srv.id)}
-                    title="Delete Server"
-                    className="p-1.5 text-vscode-textMuted hover:text-rose-400 hover:bg-vscode-hover rounded-md transition-colors"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {confirmDeleteId === srv.id ? (
+                    <div className="flex items-center gap-1 bg-rose-950/50 border border-rose-500/40 rounded px-1.5 py-0.5">
+                      <button
+                        onClick={() => handleDelete(srv.id)}
+                        title="Confirm delete server"
+                        className="text-[10px] font-semibold text-rose-300 hover:text-white cursor-pointer"
+                      >
+                        Delete?
+                      </button>
+                      <button
+                        onClick={() => setConfirmDeleteId(null)}
+                        title="Cancel"
+                        className="text-[10px] text-vscode-textMuted hover:text-white cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      onClick={() => setConfirmDeleteId(srv.id)}
+                      title="Delete Server"
+                      className="p-1.5 text-vscode-textMuted hover:text-rose-400 hover:bg-vscode-hover rounded-md transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -682,26 +703,26 @@ export const ServerManager: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => {
-                        const cmd = "ssh -i ~/ssh/sean -p 22 root@192.168.31.110";
+                        const cmd = "ssh -i ~/.ssh/id_ed25519 -p 22 user@server.example.com";
                         setSshCmdInput(cmd);
                         handleParseCommand(cmd);
                       }}
                       className="font-mono text-[10px] text-vscode-textMuted hover:text-white bg-vscode-sidebar px-1.5 py-0.5 rounded border border-vscode-border/60 hover:border-vscode-border transition-colors cursor-pointer select-all"
-                      title="Click to parse: ssh -i ~/ssh/sean -p 22 root@192.168.31.110"
+                      title="Click to parse: ssh -i ~/.ssh/id_ed25519 -p 22 user@server.example.com"
                     >
-                      ssh -i ~/ssh/sean -p 22 root@192.168.31.110
+                      ssh -i ~/.ssh/id_ed25519 -p 22 user@server.example.com
                     </button>
                     <button
                       type="button"
                       onClick={() => {
-                        const cmd = "ssh -p 2222 root@192.168.31.110";
+                        const cmd = "ssh -p 2222 user@server.example.com";
                         setSshCmdInput(cmd);
                         handleParseCommand(cmd);
                       }}
                       className="font-mono text-[10px] text-vscode-textMuted hover:text-white bg-vscode-sidebar px-1.5 py-0.5 rounded border border-vscode-border/60 hover:border-vscode-border transition-colors cursor-pointer select-all"
-                      title="Click to parse: ssh -p 2222 root@192.168.31.110"
+                      title="Click to parse: ssh -p 2222 user@server.example.com"
                     >
-                      ssh -p 2222 root@192.168.31.110
+                      ssh -p 2222 user@server.example.com
                     </button>
                   </div>
                 </div>

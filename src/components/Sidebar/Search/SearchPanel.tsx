@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from "react";
+import React, { useMemo, useRef, useEffect } from "react";
 import {
   Search,
   RotateCw,
@@ -80,48 +80,59 @@ export const SearchPanel: React.FC = () => {
     }
   };
 
-  const renderHighlightedLine = (
-    content: string,
-    matchStart?: number,
-    matchEnd?: number
-  ) => {
-    if (!query) return content;
+  const highlightRegex = useMemo(() => {
+    if (!query) return null;
     try {
       const flags = isCaseSensitive ? "g" : "gi";
       let pattern = isRegex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       if (isWholeWord) {
         pattern = `\\b${pattern}\\b`;
       }
-      const regex = new RegExp(pattern, flags);
-      const parts: React.ReactNode[] = [];
-      let lastIndex = 0;
-      let match: RegExpExecArray | null;
-
-      while ((match = regex.exec(content)) !== null) {
-        if (match.index > lastIndex) {
-          parts.push(content.substring(lastIndex, match.index));
-        }
-        parts.push(
-          <span
-            key={match.index}
-            className="bg-[#613214] text-yellow-300 font-medium px-0.5 rounded-xs border border-yellow-600/50"
-          >
-            {match[0]}
-          </span>
-        );
-        lastIndex = regex.lastIndex;
-        if (match[0].length === 0) {
-          regex.lastIndex++;
-        }
-      }
-      if (lastIndex < content.length) {
-        parts.push(content.substring(lastIndex));
-      }
-      if (parts.length > 0) {
-        return parts;
-      }
+      return new RegExp(pattern, flags);
     } catch {
-      // Fall through to UTF-16 byte/char offsets calculated by the backend
+      return null;
+    }
+  }, [query, isCaseSensitive, isRegex, isWholeWord]);
+
+  const renderHighlightedLine = (
+    content: string,
+    matchStart?: number,
+    matchEnd?: number
+  ) => {
+    if (!query) return content;
+    if (highlightRegex) {
+      try {
+        highlightRegex.lastIndex = 0;
+        const parts: React.ReactNode[] = [];
+        let lastIndex = 0;
+        let match: RegExpExecArray | null;
+
+        while ((match = highlightRegex.exec(content)) !== null) {
+          if (match.index > lastIndex) {
+            parts.push(content.substring(lastIndex, match.index));
+          }
+          parts.push(
+            <span
+              key={match.index}
+              className="bg-[#613214] text-yellow-300 font-medium px-0.5 rounded-xs border border-yellow-600/50"
+            >
+              {match[0]}
+            </span>
+          );
+          lastIndex = highlightRegex.lastIndex;
+          if (match[0].length === 0) {
+            highlightRegex.lastIndex++;
+          }
+        }
+        if (lastIndex < content.length) {
+          parts.push(content.substring(lastIndex));
+        }
+        if (parts.length > 0) {
+          return parts;
+        }
+      } catch {
+        // Fall through to UTF-16 byte/char offsets calculated by the backend
+      }
     }
 
     if (

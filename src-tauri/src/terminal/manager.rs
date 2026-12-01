@@ -4,7 +4,7 @@ use tokio::sync::RwLock;
 use tauri::ipc::Channel as TauriChannel;
 use crate::connection::ConnectionManager;
 use crate::core::{AppError, Result};
-use super::session::TerminalSession;
+use super::session::{TerminalOpenConfig, TerminalSession};
 
 pub struct TerminalManager {
     connection: Arc<ConnectionManager>,
@@ -22,21 +22,13 @@ impl TerminalManager {
     pub async fn open(
         &self,
         server_id: &str,
-        cols: u32,
-        rows: u32,
-        initial_dir: Option<String>,
-        remote_proxy: Option<String>,
-        remote_no_proxy: Option<String>,
+        config: TerminalOpenConfig,
         on_data: TauriChannel<Vec<u8>>,
         app: Option<tauri::AppHandle>,
     ) -> Result<String> {
         let session = TerminalSession::start(
             server_id,
-            cols,
-            rows,
-            initial_dir,
-            remote_proxy,
-            remote_no_proxy,
+            config,
             on_data,
             self.connection.clone(),
             app,

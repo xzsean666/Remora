@@ -52,7 +52,6 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
   const rootPath = useFileTreeStore((s) => s.rootPath);
   const isExpandedInStore = useFileTreeStore((s) => s.expandedPaths.includes(entry.path));
   const isSelected = useFileTreeStore((s) => s.selectedPaths.includes(entry.path));
-  const selectedPaths = useFileTreeStore((s) => s.selectedPaths);
   const selectItem = useFileTreeStore((s) => s.selectItem);
   const copySelectedItemsToClipboard = useFileTreeStore((s) => s.copySelectedItemsToClipboard);
   const isLoading = useFileTreeStore((s) => entry.is_dir && s.loadingPaths.includes(entry.path));
@@ -404,12 +403,17 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
       )}
 
       {/* Context Menu */}
-      {contextMenuPos && (
+      {contextMenuPos && (() => {
+        const currentSelected = useFileTreeStore.getState().selectedPaths;
+        const multiCount = currentSelected.length > 1 && currentSelected.includes(entry.path)
+          ? currentSelected.length
+          : 1;
+        return (
         <ContextMenu
           x={contextMenuPos.x}
           y={contextMenuPos.y}
           isDir={entry.is_dir}
-          selectedCount={selectedPaths.length > 1 && selectedPaths.includes(entry.path) ? selectedPaths.length : 1}
+          selectedCount={multiCount}
           onClose={() => setContextMenuPos(null)}
           onCopy={currentServerId ? () => copySelectedItemsToClipboard(currentServerId) : undefined}
           onNewFile={
@@ -433,9 +437,10 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
           onDelete={() => requestDelete(entry.path, entry.name, entry.is_dir, true)}
           onRefresh={entry.is_dir ? () => refreshPath(entry.path) : undefined}
           onCopyPath={() => {
-            if (selectedPaths.length > 1 && selectedPaths.includes(entry.path)) {
-              copyTextToClipboard(selectedPaths.join("\n"), {
-                toastLabel: `已复制 ${selectedPaths.length} 条路径`,
+            const latestSelected = useFileTreeStore.getState().selectedPaths;
+            if (latestSelected.length > 1 && latestSelected.includes(entry.path)) {
+              copyTextToClipboard(latestSelected.join("\n"), {
+                toastLabel: `已复制 ${latestSelected.length} 条路径`,
               });
             } else {
               copyTextToClipboard(entry.path, { toastLabel: `已复制路径: ${entry.name}` });
@@ -469,8 +474,9 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
           onDownload={
             currentServerId
               ? () => {
-                  if (selectedPaths.length > 1 && selectedPaths.includes(entry.path)) {
-                    for (const p of selectedPaths) {
+                  const latestSelected = useFileTreeStore.getState().selectedPaths;
+                  if (latestSelected.length > 1 && latestSelected.includes(entry.path)) {
+                    for (const p of latestSelected) {
                       const parts = p.split("/");
                       parts.pop();
                       const parent = parts.join("/") || rootPath || "/";
@@ -481,7 +487,7 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
                         downloadFile(currentServerId, p);
                       }
                     }
-                    showClipboardToast(`已开始下载选中的 ${selectedPaths.length} 个项目`);
+                    showClipboardToast(`已开始下载选中的 ${latestSelected.length} 个项目`);
                   } else if (entry.is_dir) {
                     downloadFolder(currentServerId, entry.path);
                     showClipboardToast(`已开始打包下载文件夹: ${entry.name}`);
@@ -492,7 +498,8 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
               : undefined
           }
         />
-      )}
+        );
+      })()}
     </div>
   );
 });

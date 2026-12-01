@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod tests {
+mod cases {
     use super::super::db::StorageService;
     use crate::core::{AuthType, LayoutPreferences, RecentProject, ServerConfig};
     use crate::security::KeyringService;

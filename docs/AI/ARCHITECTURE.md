@@ -198,67 +198,92 @@ Remora/
 ├── src-tauri/                  # Rust 后端
 │   ├── Cargo.toml
 │   ├── tauri.conf.json
-│   ├── src/
-│   │   ├── main.rs             # Tauri 应用入口与 IPC 路由注册
-│   │   ├── lib.rs              # 核心应用装配与 State 管理
-│   │   ├── core/               # 核心类型与错误定义
-│   │   │   ├── error.rs
-│   │   │   └── types.rs
-│   │   ├── connection/         # SSH 会话与通道管理
-│   │   │   ├── manager.rs
-│   │   │   ├── client_handler.rs
-│   │   │   └── keepalive.rs
-│   │   ├── terminal/           # PTY 会话与 Tauri Channel 绑定
-│   │   │   ├── manager.rs
-│   │   │   └── session.rs
-│   │   ├── sftp/               # 远程文件系统操作
-│   │   │   ├── service.rs
-│   │   │   └── file_entry.rs
-│   │   ├── transfer/           # 上传下载传输管理器
-│   │   │   ├── manager.rs
-│   │   │   └── worker.rs
-│   │   ├── storage/            # 本地 SQLite 数据层
-│   │   │   ├── db.rs
-│   │   │   └── models.rs
-│   │   └── security/           # 凭据与 OpenSSH 配置解析
-│   │       ├── keyring.rs
-│   │       └── ssh_config.rs
+│   └── src/
+│       ├── main.rs             # Tauri 应用入口
+│       ├── lib.rs              # 核心装配、AppState 与 IPC Handler 注册
+│       ├── commands/           # 按领域拆分的 Tauri IPC 命令层
+│       │   ├── ai.rs           # Keyring AI Key 与 SSRF 防护 HTTP 代理
+│       │   ├── clipboard.rs    # 跨平台系统剪贴板与远程文件粘贴
+│       │   ├── git.rs          # 单趟 Git 状态、Stage/Unstage/Discard 与 gh 切换
+│       │   ├── sftp.rs         # SFTP 目录/文本/二进制读写与回收站命令
+│       │   ├── ssh.rs          # SSH 连接/重连与 TOFU 主机指纹验证
+│       │   ├── storage.rs      # SQLite 服务器、历史与快捷命令 CRUD
+│       │   ├── system.rs       # 窗口、更新、服务器概览、全局搜索与 Quick Open
+│       │   ├── terminal.rs     # 终端 PTY 生命周期与 TMUX 管理
+│       │   └── transfer.rs     # 上传/下载/文件夹打包与默认下载目录
+│       ├── core/               # 核心类型、错误定义与安全 Shell 工具
+│       │   ├── error.rs
+│       │   ├── shell.rs
+│       │   └── types.rs
+│       ├── connection/         # SSH 会话、TOFU 主机校验与通道管理
+│       │   ├── client_handler.rs
+│       │   ├── manager.rs
+│       │   ├── state.rs
+│       │   └── tests.rs
+│       ├── terminal/           # PTY 会话与 Tauri Channel 绑定
+│       │   ├── manager.rs
+│       │   ├── session.rs
+│       │   └── tests.rs
+│       ├── sftp/               # 远程文件系统操作
+│       │   ├── file_entry.rs
+│       │   ├── service.rs
+│       │   └── tests.rs
+│       ├── transfer/           # 上传下载、文件夹打包与剪贴板传输管理
+│       │   ├── manager.rs
+│       │   ├── model.rs
+│       │   └── tests.rs
+│       ├── search/             # 远端跨文件搜索 (rg / git grep / grep)
+│       │   └── mod.rs
+│       ├── overview/           # 远程服务器负载实时探测
+│       │   └── service.rs
+│       ├── storage/            # 本地 SQLite 数据层
+│       │   ├── db.rs
+│       │   └── tests.rs
+│       └── security/           # OS Keyring 与 AES-256-GCM 凭据加密存储
+│           └── keyring.rs
+├── index.html
+├── package.json
+├── vite.config.ts
 └── src/                        # React 前端
-    ├── index.html
-    ├── package.json
-    ├── vite.config.ts
-    ├── src/
-    │   ├── main.tsx
-    │   ├── App.tsx
-    │   ├── api/                # Tauri IPC 包装调用
-    │   │   ├── connection.ts
-    │   │   ├── sftp.ts
-    │   │   ├── terminal.ts
-    │   │   └── storage.ts
-    │   ├── stores/             # Zustand 全局状态
-    │   │   ├── connectionStore.ts
-    │   │   ├── projectStore.ts
-    │   │   ├── fileTreeStore.ts
-    │   │   ├── editorStore.ts
-    │   │   ├── terminalStore.ts
-    │   │   ├── transferStore.ts
-    │   │   └── layoutStore.ts
-    │   ├── components/
-    │   │   ├── ActivityBar/
-    │   │   ├── Sidebar/        # 包含 Project Explorer、Server List
-    │   │   ├── Editor/         # 多模态文档与代码编辑区
-    │   │   │   ├── CodeEditor.tsx      # CodeMirror 6 代码编辑
-    │   │   │   ├── MarkdownViewer.tsx  # Markdown 富文本/分屏阅读器
-    │   │   │   ├── ImageViewer.tsx     # 远程图片预览与缩放平移
-    │   │   │   ├── PdfViewer.tsx       # PDF.js 高清 Canvas 渲染引擎
-    │   │   │   ├── CsvViewer.tsx       # CSV/TSV 表格与源码双模视图
-    │   │   │   ├── ParquetViewer.tsx   # Apache Parquet 列式数据与 Schema 预览
-    │   │   │   └── DataTableViewer.tsx # 通用暗色虚拟数据表格 (排序/搜索/分页/导出)
-    │   │   ├── Terminal/       # xterm.js 容器与 Tab 栏
-    │   │   ├── Transfer/       # 传输浮窗/面板
-    │   │   ├── StatusBar/      # 底部状态栏 (SSH 状态、编码、光标位置)
-    │   │   └── Layout/         # VS Code 式 Splitter 分割拉伸容器
-    │   └── utils/
-    │       ├── fileIcons.ts
-    │       └── keyboard.ts
+    ├── main.tsx
+    ├── App.tsx
+    ├── services/
+    │   └── aiCommitService.ts  # AI Commit 生成与服务商适配
+    ├── stores/                 # Zustand 全局状态
+    │   ├── connectionStore.ts
+    │   ├── editorStore.ts
+    │   ├── fileTreeStore.ts
+    │   ├── gitStore.ts
+    │   ├── hostKeyStore.ts
+    │   ├── layoutStore.ts
+    │   ├── quickSnippetStore.ts
+    │   ├── searchStore.ts
+    │   ├── serverOverviewStore.ts
+    │   ├── sshKeyStore.ts
+    │   ├── terminalStore.ts
+    │   └── transferStore.ts
+    ├── components/
+    │   ├── ActivityBar/
+    │   ├── Common/             # ErrorBoundary、QuickOpenModal (Ctrl+P) 等通用组件
+    │   ├── Sidebar/            # ProjectExplorer, Search, Git, ServerManager, QuickInput, TransferManager
+    │   ├── Editor/             # 多模态文档与代码编辑区
+    │   │   ├── CodeEditor.tsx      # CodeMirror 6 代码编辑
+    │   │   ├── MarkdownViewer.tsx  # Markdown 富文本/Mermaid/分屏阅读器
+    │   │   ├── ImageViewer.tsx     # 远程图片预览与缩放平移
+    │   │   ├── PdfViewer.tsx       # PDF.js 高清 Canvas 渲染引擎
+    │   │   ├── CsvViewer.tsx       # CSV/TSV 表格与源码双模视图
+    │   │   ├── ParquetViewer.tsx   # Apache Parquet 列式数据与 Schema 预览
+    │   │   └── DataTableViewer.tsx # 通用暗色虚拟数据表格 (排序/搜索/分页/导出)
+    │   ├── Terminal/           # xterm.js 容器、TMUX 管理与快捷键栏
+    │   ├── StatusBar/          # 底部状态栏与 ServerOverviewModal
+    │   └── Layout/             # Splitter 分割容器与移动端导航栏
+    └── utils/
+        ├── clipboard.ts
+        ├── editorCache.ts
+        ├── fileIcons.tsx
+        ├── mobileKeyboard.ts
+        ├── shell.ts
+        ├── sshConnect.ts
+        ├── sshParser.ts
+        └── tauriBridge.ts      # Tauri IPC 包装与浏览器预览 Mock 层
 ```

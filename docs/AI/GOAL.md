@@ -64,14 +64,15 @@
 
 ---
 
-## 3. 非目标 (Non-Goals / MVP Out of Scope)
+## 3. 非目标 (Non-Goals / Out of Scope)
 
-为了确保 MVP 周期聚焦与高质量交付，以下特性在 MVP 阶段**明确不做**：
+为了确保核心体验聚焦与轻量化，以下特性**当前仍不做**：
 - ❌ 内置语言服务器协议 (LSP / Language Server Protocol)
 - ❌ 交互式调试器 (Debugger / DAP)
-- ❌ 完整 Git 差异可视化客户端 (通过集成 Terminal 使用 git 命令)
 - ❌ 扩展插件系统 / 插件市场 (Extensions / Marketplace)
 - ❌ Docker / K8s 管理界面
 - ❌ 数据库可视化客户端
-- ❌ AI 补全集成 (聚焦于轻量编辑基础体验)
+- ❌ 行内 AI 代码自动补全 (Inline Autocomplete，区别于已实现的 Git AI Commit 生成)
 - ❌ 复杂的跨多个服务器多根工作区 (Multi-root Workspace)
+
+> **注 (MVP 后演进)**: 原 MVP 非目标中的“轻量 Git 状态/Diff/提交/分支管理”与“AI Commit Message 生成”已在后续迭代 (TASK-045 / TASK-060 / TASK-063 / TASK-073 / TASK-084) 中作为轻量集成能力交付。

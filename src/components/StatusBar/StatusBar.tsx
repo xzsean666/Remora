@@ -6,6 +6,7 @@ import { useEditorStore } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
 import { useServerOverviewStore } from "../../stores/serverOverviewStore";
 import { formatBytes, formatSpeedCompact, formatUptime } from "../../utils/tauriBridge";
+import { getTabKey } from "../../utils/editorCache";
 import { languages } from "@codemirror/language-data";
 import { LanguageDescription } from "@codemirror/language";
 
@@ -24,9 +25,11 @@ export const StatusBar: React.FC<StatusBarProps> = ({ activePath }) => {
     getConnectedServerIds,
   } = useConnectionStore();
   const { overview, setIsModalOpen } = useServerOverviewStore();
-  const { tabs, activeTabPath } = useEditorStore();
+  const { tabs, activeTabPath, activeTabKey } = useEditorStore();
   const { isRepo, currentBranch, changes } = useGitStore();
-  const activeTab = tabs.find((t) => t.path === activeTabPath);
+  const activeTab = activeTabKey
+    ? tabs.find((t) => getTabKey(t.serverId, t.path) === activeTabKey)
+    : tabs.find((t) => t.path === activeTabPath);
   const langDesc = activeTab ? LanguageDescription.matchFilename(languages, activeTab.path) : null;
   const languageName = langDesc ? langDesc.name : (activeTab ? "Plain Text" : null);
 

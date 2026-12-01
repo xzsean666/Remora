@@ -62,7 +62,7 @@ fn get_or_create_master_key(data_dir: &Path) -> Option<[u8; 32]> {
 
     let mut key = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut key);
-    if let Err(e) = std::fs::write(&key_path, &key) {
+    if let Err(e) = std::fs::write(&key_path, key) {
         warn!("Failed to persist fallback keystore key {:?}: {}", key_path, e);
         key.zeroize();
         return None;

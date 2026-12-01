@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod tests {
+mod cases {
     use super::super::manager::ConnectionManager;
     use super::super::state::ConnectionState;
     use crate::core::{AuthType, ServerConfig};

@@ -1,7 +1,71 @@
 import React, { useMemo, useState, useEffect, useRef } from "react";
 import { Marked, Renderer } from "marked";
-import hljs from "highlight.js";
+import hljs from "highlight.js/lib/core";
+import bash from "highlight.js/lib/languages/bash";
+import c from "highlight.js/lib/languages/c";
+import cpp from "highlight.js/lib/languages/cpp";
+import css from "highlight.js/lib/languages/css";
+import diff from "highlight.js/lib/languages/diff";
+import dockerfile from "highlight.js/lib/languages/dockerfile";
+import go from "highlight.js/lib/languages/go";
+import ini from "highlight.js/lib/languages/ini";
+import java from "highlight.js/lib/languages/java";
+import javascript from "highlight.js/lib/languages/javascript";
+import json from "highlight.js/lib/languages/json";
+import kotlin from "highlight.js/lib/languages/kotlin";
+import makefile from "highlight.js/lib/languages/makefile";
+import markdown from "highlight.js/lib/languages/markdown";
+import nginx from "highlight.js/lib/languages/nginx";
+import plaintext from "highlight.js/lib/languages/plaintext";
+import python from "highlight.js/lib/languages/python";
+import rust from "highlight.js/lib/languages/rust";
+import scss from "highlight.js/lib/languages/scss";
+import shell from "highlight.js/lib/languages/shell";
+import sql from "highlight.js/lib/languages/sql";
+import typescript from "highlight.js/lib/languages/typescript";
+import xml from "highlight.js/lib/languages/xml";
+import yaml from "highlight.js/lib/languages/yaml";
 import "highlight.js/styles/github-dark.css";
+
+hljs.registerLanguage("bash", bash);
+hljs.registerLanguage("sh", bash);
+hljs.registerLanguage("zsh", bash);
+hljs.registerLanguage("c", c);
+hljs.registerLanguage("cpp", cpp);
+hljs.registerLanguage("css", css);
+hljs.registerLanguage("diff", diff);
+hljs.registerLanguage("dockerfile", dockerfile);
+hljs.registerLanguage("docker", dockerfile);
+hljs.registerLanguage("go", go);
+hljs.registerLanguage("ini", ini);
+hljs.registerLanguage("toml", ini);
+hljs.registerLanguage("java", java);
+hljs.registerLanguage("javascript", javascript);
+hljs.registerLanguage("js", javascript);
+hljs.registerLanguage("jsx", javascript);
+hljs.registerLanguage("json", json);
+hljs.registerLanguage("kotlin", kotlin);
+hljs.registerLanguage("makefile", makefile);
+hljs.registerLanguage("markdown", markdown);
+hljs.registerLanguage("md", markdown);
+hljs.registerLanguage("nginx", nginx);
+hljs.registerLanguage("plaintext", plaintext);
+hljs.registerLanguage("text", plaintext);
+hljs.registerLanguage("txt", plaintext);
+hljs.registerLanguage("python", python);
+hljs.registerLanguage("py", python);
+hljs.registerLanguage("rust", rust);
+hljs.registerLanguage("rs", rust);
+hljs.registerLanguage("scss", scss);
+hljs.registerLanguage("shell", shell);
+hljs.registerLanguage("sql", sql);
+hljs.registerLanguage("typescript", typescript);
+hljs.registerLanguage("ts", typescript);
+hljs.registerLanguage("tsx", typescript);
+hljs.registerLanguage("xml", xml);
+hljs.registerLanguage("html", xml);
+hljs.registerLanguage("yaml", yaml);
+hljs.registerLanguage("yml", yaml);
 import {
   ListTree,
   Clock,
@@ -297,6 +361,7 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ tab }) => {
   // Render HTML using customized Marked parser
   const htmlContent = useMemo(() => {
     try {
+      let mermaidBlockSeq = 0;
       const marked = new Marked({
         gfm: true,
         breaks: true,
@@ -313,21 +378,17 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ tab }) => {
               try {
                 highlighted = hljs.highlight(rawText, { language: rawLang }).value;
               } catch {
-                highlighted = hljs.highlightAuto(rawText).value;
-              }
-            } else {
-              try {
-                highlighted = hljs.highlightAuto(rawText).value;
-              } catch {
                 highlighted = escapeHtml(rawText);
               }
+            } else {
+              highlighted = escapeHtml(rawText);
             }
 
             const langLabel = rawLang ? rawLang.toUpperCase() : "CODE";
             const encoded = encodeURIComponent(rawText);
 
             if (rawLang.toLowerCase() === "mermaid") {
-              const blockId = "mmd-" + Math.random().toString(36).slice(2, 9);
+              const blockId = `mmd-${mermaidBlockSeq++}`;
               const trimmedCode = rawText.trim();
               const cached = mermaidRenderCache.get(trimmedCode);
 

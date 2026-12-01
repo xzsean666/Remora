@@ -7,12 +7,12 @@
 **轻量级、高性能的跨平台 SSH 远程工作区客户端**  
 *A Lightweight, Blazing-Fast SSH Remote Workspace Client for Desktop & Mobile*
 
-[![Version](https://img.shields.io/badge/version-0.1.10-blue.svg)](https://github.com/xzsean666/Remora/releases)
+[![Version](https://img.shields.io/badge/version-0.1.36-blue.svg)](https://github.com/xzsean666/Remora/releases)
 [![Tauri](https://img.shields.io/badge/Tauri-2.x-24C8DB.svg?logo=tauri&logoColor=white)](https://tauri.app/)
 [![Rust](https://img.shields.io/badge/Rust-1.75+-orange.svg?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![React](https://img.shields.io/badge/React-19.x-61dafb.svg?logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178c6.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Android-lightgrey.svg)](#-安装与下载)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS%20%7C%20Android-lightgrey.svg)](#-安装与下载)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 <p align="center">
@@ -73,10 +73,12 @@
 - **桌面拖拽上传**: 支持从本地桌面将文件或整个文件夹直接拖放至远程资源管理器的目标节点，内置同名文件冲突检测与一键“覆盖/重命名”弹窗决策。
 - **僵尸通道自愈与前台恢复**: 解决长时间闲置后远端超时导致的 SFTP 僵尸通道死锁，自动剔除死会话并透明重连；App 切回前台自动探测连通性并刷新目录，告别虚假 "Empty folder" 错误。
 
-### 3. 📝 轻量高效的代码编辑器与防丢码策略
+### 3. 📝 轻量高效的代码与多模态文档编辑器
 - **现代编辑内核**: 基于 CodeMirror 6，搭配精心打磨的 One Dark 现代暗色主题。
-- **Tab 标签管理**: 完美支持“单击快速预览 (Preview Tab)”与“双击常驻编辑 (Edit Tab)”，支持多文件并行切换。
-- **常用代码特性**: 智能语法高亮、行号显示、括号匹配、全文搜索替换 (`Ctrl + F`)。
+- **多模态文档与数据查看**: 内置 Markdown 富文本 + Mermaid 图表/分屏阅读器、图片缩放平移（SVG 源码双模）、PDF 高清渲染、CSV/TSV 表格视图以及 Apache Parquet 采样与全文检索查看器。
+- **Tab 标签管理**: 完美支持“单击快速预览 (Preview Tab)”与“双击常驻编辑 (Edit Tab)”，支持按服务器隔离的多文件并行切换。
+- **常用代码特性**: 智能语法高亮、行号显示、括号匹配、全文搜索替换 (`Ctrl + F`) 与跨文件全局搜索 (`Ctrl + Shift + F`, `rg` -> `git grep` -> `grep` 级联加速)。
+- **轻量 Git 与 AI Commit**: 支持 Staged / Unstaged 分区、单文件 Stage / Unstage / Discard、差异对比、分支切换、Pull/Push/Sync、`gh` 多账号切换与 AI 智能 Commit Message 生成（支持 NVIDIA NIM、OpenRouter 与兼容自建端点）。
 - **远程极速保存 (`Ctrl + S`)**: 极低延迟写回远程文件，并在保存时比对远程文件修改时间（`mtime`），遇到并发修改时弹出冲突对比面板，杜绝静默覆盖。
 - **本地 Buffer 绝对安全**: 即使遭遇断网、服务器重启或连接闪断，前端 Zustand 状态机始终完整保护当前未保存代码，重连后可一键重新保存，绝不丢码。
 
@@ -266,6 +268,7 @@ chmod +x remora_*.AppImage
 
 | 快捷键 | 功能说明 |
 | :--- | :--- |
+| <kbd>Ctrl</kbd> + <kbd>P</kbd> | 快速搜索并打开远程工作区任意文件 (Quick Open) |
 | <kbd>Ctrl</kbd> + <kbd>S</kbd> | 保存当前活动编辑器的远程文件 |
 | <kbd>Ctrl</kbd> + <kbd>W</kbd> | 关闭当前活动的编辑器 Tab 标签页 |
 | <kbd>Ctrl</kbd> + <kbd>F</kbd> | 在当前代码编辑器中打开搜索与替换框 |
@@ -346,7 +349,9 @@ pnpm tsc --noEmit
 - [x] SFTP 闲置断连自愈、僵尸通道自动剔除与唤醒自动刷新
 - [x] 移动端 3-Tab 响应式布局、DOM 级保活与辅助键盘
 - [x] Android 原生 APK 打包构建与 GitHub Actions 自动发布流水线
-- [ ] 远程工作区全文文件内容搜索 (Ripgrep 远程集成)
+- [x] 远程工作区全文文件内容搜索 (Ripgrep 远程集成)
+- [x] Source Control Git 可视化、分支切换与 AI Commit 生成
+- [x] 多模态预览 (Markdown + Mermaid、PDF、CSV/TSV、Parquet、图片)
 - [ ] 终端分屏 (Vertical & Horizontal Split Terminal)
 - [ ] 常用 SSH 隧道与端口转发可视化管理 (Port Forwarding)
 

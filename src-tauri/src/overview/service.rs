@@ -139,7 +139,7 @@ impl OverviewService {
                 let parts: Vec<&str> = line.split(':').collect();
                 if parts.len() == 2 {
                     let key = parts[0].trim();
-                    let val_str = parts[1].trim().split_whitespace().next().unwrap_or("0");
+                    let val_str = parts[1].split_whitespace().next().unwrap_or("0");
                     let val_kb = val_str.parse::<u64>().unwrap_or(0);
                     match key {
                         "MemTotal" => mem_total = val_kb * 1024,

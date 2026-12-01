@@ -629,8 +629,8 @@ export async function safeInvoke<T = any>(cmd: string, args?: Record<string, any
     case "gh_get_auth_status": {
       const mockGh: GhAuthStatus = {
         is_installed: true,
-        active_account: "xzsean666",
-        accounts: ["xzsean666", "0xcube-666"],
+        active_account: "demo-user",
+        accounts: ["demo-user", "work-user"],
         error: null,
       };
       return mockGh as unknown as T;
@@ -638,11 +638,25 @@ export async function safeInvoke<T = any>(cmd: string, args?: Record<string, any
     case "gh_switch_account": {
       const mockGh: GhAuthStatus = {
         is_installed: true,
-        active_account: (args?.username as string) || "xzsean666",
-        accounts: ["xzsean666", "0xcube-666"],
+        active_account: (args?.username as string) || "demo-user",
+        accounts: ["demo-user", "work-user"],
         error: null,
       };
       return mockGh as unknown as T;
+    }
+    case "git_stage":
+    case "git_unstage":
+    case "git_discard": {
+      return undefined as unknown as T;
+    }
+    case "list_workspace_files": {
+      return [
+        "README.md",
+        "package.json",
+        "src/App.tsx",
+        "src/components/Sidebar/Git/GitPanel.tsx",
+        "src-tauri/src/lib.rs",
+      ] as unknown as T;
     }
     case "git_commit": {
       return `[main 7f8a9b] ${args?.message || "commit"}` as unknown as T;
@@ -885,6 +899,7 @@ export interface GitFileChange {
   path: string;
   status: string;
   staged: boolean;
+  unstaged?: boolean;
   raw_status: string;
 }
 
@@ -981,6 +996,44 @@ export async function gitShowCommit(
   commitHash: string
 ): Promise<string> {
   return await safeInvoke<string>("git_show_commit", { serverId, repoPath, commitHash });
+}
+
+export async function gitStage(
+  serverId: string,
+  repoPath: string,
+  filePath?: string
+): Promise<void> {
+  await safeInvoke("git_stage", { serverId, repoPath, filePath });
+}
+
+export async function gitUnstage(
+  serverId: string,
+  repoPath: string,
+  filePath?: string
+): Promise<void> {
+  await safeInvoke("git_unstage", { serverId, repoPath, filePath });
+}
+
+export async function gitDiscard(
+  serverId: string,
+  repoPath: string,
+  filePath: string,
+  isUntracked?: boolean
+): Promise<void> {
+  await safeInvoke("git_discard", {
+    serverId,
+    repoPath,
+    filePath,
+    isUntracked: Boolean(isUntracked),
+  });
+}
+
+export async function listWorkspaceFiles(
+  serverId: string,
+  rootPath: string,
+  limit = 5000
+): Promise<string[]> {
+  return await safeInvoke<string[]>("list_workspace_files", { serverId, rootPath, limit });
 }
 
 export interface ServerOverview {

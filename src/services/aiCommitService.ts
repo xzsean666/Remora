@@ -78,17 +78,6 @@ function readNonSecretAiConfig(): { baseUrl: string; model: string; legacyApiKey
   };
 }
 
-export function getAiConfig(): AiConfig {
-  const { baseUrl, model, legacyApiKey } = readNonSecretAiConfig();
-  const devKey = (import.meta as any).env?.VITE_AI_API_KEY || "";
-
-  return {
-    apiKey: cachedKeyringApiKey || legacyApiKey || devKey,
-    baseUrl,
-    model,
-  };
-}
-
 export async function loadAiConfigAsync(): Promise<AiConfig> {
   const { baseUrl, model, legacyApiKey } = readNonSecretAiConfig();
   const devKey = (import.meta as any).env?.VITE_AI_API_KEY || "";
@@ -152,10 +141,6 @@ export async function saveAiConfigAsync(config: Partial<AiConfig>): Promise<void
   }
 }
 
-export function saveAiConfig(config: Partial<AiConfig>): void {
-  void saveAiConfigAsync(config);
-}
-
 export function getSavedCommitLang(): "en" | "zh" {
   if (typeof localStorage !== "undefined") {
     try {
@@ -194,10 +179,12 @@ async function sendAiHttpRequest(
   body: Record<string, any>
 ): Promise<AiHttpResponse> {
   if (isRunningInTauri()) {
+    // Avoid re-transmitting cached Keyring secret over IPC when Rust already holds it
+    const shouldOmitStoredKey = Boolean(cachedKeyringApiKey && apiKey === cachedKeyringApiKey);
     return safeInvoke<AiHttpResponse>("ai_chat_completion", {
       request: {
         endpoint,
-        apiKey,
+        ...(shouldOmitStoredKey ? {} : { apiKey }),
         headers,
         body,
       },

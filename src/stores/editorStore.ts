@@ -10,6 +10,7 @@ import {
   type ReadBinaryFileResponse,
 } from "../utils/tauriBridge";
 import { clearEditorCache, getTabKey } from "../utils/editorCache";
+import { showClipboardToast } from "../utils/clipboard";
 import { useLayoutStore } from "./layoutStore";
 
 export interface EditorTab {
@@ -345,6 +346,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       });
     } catch (err) {
       console.error("Failed to read file via SFTP:", err);
+      showClipboardToast(`无法打开文件: ${formatErrorMessage(err)}`, 3500, "error");
       set({ loading: false });
     }
   },

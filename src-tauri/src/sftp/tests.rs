@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod tests {
+mod cases {
     use crate::core::FileEntry;
     use crate::sftp::file_entry::sort_file_entries;
 

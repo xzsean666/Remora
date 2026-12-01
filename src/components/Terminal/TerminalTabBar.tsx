@@ -4,6 +4,7 @@ import { useTerminalStore } from "../../stores/terminalStore";
 import { useFileTreeStore } from "../../stores/fileTreeStore";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useLayoutStore } from "../../stores/layoutStore";
+import { showClipboardToast } from "../../utils/clipboard";
 import { TmuxManagerModal } from "./TmuxManagerModal";
 
 interface TerminalTabBarProps {
@@ -32,7 +33,7 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
 
   const handleCreateTerminal = () => {
     if (!effectiveServerId) {
-      alert("Please connect to an SSH server and activate it first.");
+      showClipboardToast("Please connect to an SSH server and activate it first.", 3000, "warning");
       return;
     }
 

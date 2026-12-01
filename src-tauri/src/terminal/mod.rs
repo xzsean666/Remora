@@ -4,4 +4,4 @@ pub mod session;
 mod tests;
 
 pub use manager::TerminalManager;
-pub use session::TerminalSession;
+pub use session::{TerminalOpenConfig, TerminalSession};

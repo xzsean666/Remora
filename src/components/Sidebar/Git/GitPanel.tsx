@@ -25,6 +25,9 @@ import {
   Clock,
   User,
   RotateCw,
+  Plus,
+  Minus,
+  Undo2,
 } from "lucide-react";
 import { useGitStore, GitFileChange, GitCommitInfo } from "../../../stores/gitStore";
 import { useFileTreeStore } from "../../../stores/fileTreeStore";
@@ -73,6 +76,9 @@ export const GitPanel: React.FC = () => {
     clearDiff,
     fetchCommitDetail,
     clearCommitDetail,
+    stageChanges,
+    unstageChanges,
+    discardChange,
     commitChanges,
     pushChanges,
     pullChanges,
@@ -91,14 +97,21 @@ export const GitPanel: React.FC = () => {
   const [actionSuccessMsg, setActionSuccessMsg] = useState<string | null>(null);
 
   // Accordion open/close states
+  const [isStagedOpen, setIsStagedOpen] = useState(true);
   const [isChangesOpen, setIsChangesOpen] = useState(true);
   const [isOutgoingOpen, setIsOutgoingOpen] = useState(true);
   const [isIncomingOpen, setIsIncomingOpen] = useState(true);
   const [isRecentOpen, setIsRecentOpen] = useState(false);
   const [copiedHash, setCopiedHash] = useState(false);
+  const [confirmDiscardPath, setConfirmDiscardPath] = useState<string | null>(null);
 
   const ghMenuRef = useRef<HTMLDivElement>(null);
   const effectiveServerId = activeServerId || currentServerId;
+
+  const stagedChanges = changes.filter((c) => c.staged);
+  const unstagedChanges = changes.filter(
+    (c) => c.unstaged ?? !c.staged
+  );
 
   // Auto-expand outgoing when ahead > 0 or incoming when behind > 0
   useEffect(() => {
@@ -109,13 +122,12 @@ export const GitPanel: React.FC = () => {
     if (behind > 0) setIsIncomingOpen(true);
   }, [behind]);
 
-  // Auto-fetch status on server or rootPath change
+  // Auto-fetch status on server or rootPath change (fetchStatus already updates ghAuth)
   useEffect(() => {
     if (effectiveServerId && rootPath) {
       fetchStatus(effectiveServerId, rootPath);
-      fetchGhAuth(effectiveServerId);
     }
-  }, [effectiveServerId, rootPath, fetchStatus, fetchGhAuth]);
+  }, [effectiveServerId, rootPath, fetchStatus]);
 
   // Click outside to close gh dropdown menu
   useEffect(() => {
@@ -143,7 +155,6 @@ export const GitPanel: React.FC = () => {
   const handleRefresh = () => {
     if (effectiveServerId && rootPath) {
       fetchStatus(effectiveServerId, rootPath);
-      fetchGhAuth(effectiveServerId);
     }
   };
 
@@ -151,7 +162,6 @@ export const GitPanel: React.FC = () => {
     if (!effectiveServerId || !rootPath) return;
     try {
       await fetchRemote(effectiveServerId, rootPath);
-      fetchGhAuth(effectiveServerId);
       setActionSuccessMsg("已获取远端最新分支与提交状态");
     } catch {}
   };
@@ -182,11 +192,43 @@ export const GitPanel: React.FC = () => {
   const handleCommit = async () => {
     if (!effectiveServerId || !rootPath || !commitMessage.trim()) return;
     try {
-      await commitChanges(effectiveServerId, rootPath, true);
+      const stageAll = stagedChanges.length === 0;
+      await commitChanges(effectiveServerId, rootPath, stageAll);
       setActionSuccessMsg("Commit 提交成功");
     } catch {
       // Error is set in gitStore
     }
+  };
+
+  const handleStage = async (e: React.MouseEvent, filePath?: string) => {
+    e.stopPropagation();
+    if (!effectiveServerId || !rootPath) return;
+    try {
+      await stageChanges(effectiveServerId, rootPath, filePath);
+    } catch {}
+  };
+
+  const handleUnstage = async (e: React.MouseEvent, filePath?: string) => {
+    e.stopPropagation();
+    if (!effectiveServerId || !rootPath) return;
+    try {
+      await unstageChanges(effectiveServerId, rootPath, filePath);
+    } catch {}
+  };
+
+  const handleDiscard = async (e: React.MouseEvent, change: GitFileChange) => {
+    e.stopPropagation();
+    if (!effectiveServerId || !rootPath) return;
+    setConfirmDiscardPath(null);
+    try {
+      await discardChange(
+        effectiveServerId,
+        rootPath,
+        change.path,
+        change.status === "U" || change.raw_status === "??"
+      );
+      setActionSuccessMsg(`已撤销更改: ${change.path}`);
+    } catch {}
   };
 
   const handlePush = async () => {
@@ -633,13 +675,97 @@ export const GitPanel: React.FC = () => {
                 <span>
                   {operatingAction === "commit"
                     ? "提交中..."
-                    : `Commit (${changes.length})`}
+                    : stagedChanges.length > 0
+                      ? `Commit Staged (${stagedChanges.length})`
+                      : `Commit All (${changes.length})`}
                 </span>
               </button>
             </div>
 
             {/* Scrollable Sections Area */}
             <div className="flex-1 overflow-y-auto divide-y divide-vscode-border/30 min-h-0">
+              {/* 0. STAGED CHANGES SECTION */}
+              {stagedChanges.length > 0 && (
+                <div className="flex flex-col">
+                  <div
+                    onClick={() => setIsStagedOpen(!isStagedOpen)}
+                    className="px-2.5 py-1.5 bg-vscode-sidebar/95 hover:bg-[#252526] flex items-center justify-between text-[11px] font-semibold text-emerald-300 select-none cursor-pointer transition-colors"
+                  >
+                    <div className="flex items-center gap-1">
+                      {isStagedOpen ? (
+                        <ChevronDown className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 text-emerald-400" />
+                      )}
+                      <span className="tracking-wide">STAGED CHANGES</span>
+                      <span className="text-[10px] text-emerald-400/80 font-mono font-normal">
+                        ({stagedChanges.length})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => handleUnstage(e)}
+                      disabled={isOperating}
+                      title="取消暂存全部 (Unstage All)"
+                      className="p-0.5 rounded hover:bg-[#333333] text-vscode-textMuted hover:text-white transition-colors cursor-pointer disabled:opacity-40"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {isStagedOpen && (
+                    <div className="p-1 space-y-0.5">
+                      {stagedChanges.map((change) => {
+                        const parts = change.path.split("/");
+                        const fileName = parts.pop() || change.path;
+                        const dirPath = parts.join("/");
+                        return (
+                          <div
+                            key={`staged:${change.path}`}
+                            onClick={() => handleOpenFile(change)}
+                            className="group w-full px-2 py-1 rounded hover:bg-vscode-hover text-xs flex items-center justify-between transition-colors cursor-pointer font-mono"
+                            title={`${change.path} (Staged · ${change.status})\n点击在编辑器打开`}
+                          >
+                            <div className="flex items-center gap-2 truncate min-w-0 mr-2">
+                              <FileCode className="w-3.5 h-3.5 text-emerald-400/80 flex-shrink-0" />
+                              <span className="truncate text-vscode-textBright font-medium">
+                                {fileName}
+                              </span>
+                              {dirPath && (
+                                <span className="truncate text-[10px] text-vscode-textMuted/70">
+                                  {dirPath}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1 flex-shrink-0">
+                              <button
+                                type="button"
+                                onClick={(e) => handleViewDiff(e, change)}
+                                className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[#333333] text-vscode-textMuted hover:text-white transition-all cursor-pointer"
+                                title="查看代码 Diff"
+                              >
+                                <Eye className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => handleUnstage(e, change.path)}
+                                disabled={isOperating}
+                                className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[#333333] text-vscode-textMuted hover:text-white transition-all cursor-pointer disabled:opacity-40"
+                                title="取消暂存 (Unstage)"
+                              >
+                                <Minus className="w-3 h-3" />
+                              </button>
+                              {getStatusBadge(change.status)}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* 1. CHANGES SECTION */}
               <div className="flex flex-col">
                 <div
@@ -654,26 +780,42 @@ export const GitPanel: React.FC = () => {
                     )}
                     <span className="tracking-wide">CHANGES</span>
                     <span className="text-[10px] text-vscode-textMuted font-mono font-normal">
-                      ({changes.length})
+                      ({unstagedChanges.length})
                     </span>
                   </div>
+                  {unstagedChanges.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={(e) => handleStage(e)}
+                      disabled={isOperating}
+                      title="暂存全部更改 (Stage All)"
+                      className="p-0.5 rounded hover:bg-[#333333] text-vscode-textMuted hover:text-white transition-colors cursor-pointer disabled:opacity-40"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
 
                 {isChangesOpen && (
                   <div className="p-1 space-y-0.5">
-                    {changes.length === 0 ? (
+                    {unstagedChanges.length === 0 ? (
                       <div className="py-3 text-center text-xs text-vscode-textMuted/60">
-                        <p className="text-[11px]">Working tree clean (工作区无修改)</p>
+                        <p className="text-[11px]">
+                          {stagedChanges.length > 0
+                            ? "全部修改已暂存，可直接提交"
+                            : "Working tree clean (工作区无修改)"}
+                        </p>
                       </div>
                     ) : (
-                      changes.map((change) => {
+                      unstagedChanges.map((change) => {
                         const parts = change.path.split("/");
                         const fileName = parts.pop() || change.path;
                         const dirPath = parts.join("/");
+                        const isConfirming = confirmDiscardPath === change.path;
 
                         return (
                           <div
-                            key={change.path}
+                            key={`unstaged:${change.path}`}
                             onClick={() => handleOpenFile(change)}
                             className="group w-full px-2 py-1 rounded hover:bg-vscode-hover text-xs flex items-center justify-between transition-colors cursor-pointer font-mono"
                             title={`${change.path} (${change.status})\n点击在编辑器打开`}
@@ -690,15 +832,64 @@ export const GitPanel: React.FC = () => {
                               )}
                             </div>
 
-                            <div className="flex items-center gap-1.5 flex-shrink-0">
-                              <button
-                                type="button"
-                                onClick={(e) => handleViewDiff(e, change)}
-                                className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[#333333] text-vscode-textMuted hover:text-white transition-all cursor-pointer"
-                                title="查看代码 Diff"
-                              >
-                                <Eye className="w-3 h-3" />
-                              </button>
+                            <div className="flex items-center gap-1 flex-shrink-0">
+                              {isConfirming ? (
+                                <div
+                                  className="flex items-center gap-1 bg-rose-950/60 border border-rose-500/40 rounded px-1 py-0.2"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleDiscard(e, change)}
+                                    className="text-[10px] text-rose-300 hover:text-white font-semibold cursor-pointer"
+                                    title="确认撤销此文件修改"
+                                  >
+                                    丢弃?
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setConfirmDiscardPath(null);
+                                    }}
+                                    className="text-[10px] text-vscode-textMuted hover:text-white cursor-pointer"
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleViewDiff(e, change)}
+                                    className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[#333333] text-vscode-textMuted hover:text-white transition-all cursor-pointer"
+                                    title="查看代码 Diff"
+                                  >
+                                    <Eye className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setConfirmDiscardPath(change.path);
+                                    }}
+                                    disabled={isOperating}
+                                    className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-rose-900/40 text-vscode-textMuted hover:text-rose-300 transition-all cursor-pointer disabled:opacity-40"
+                                    title="撤销更改 (Discard Changes)"
+                                  >
+                                    <Undo2 className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleStage(e, change.path)}
+                                    disabled={isOperating}
+                                    className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[#333333] text-vscode-textMuted hover:text-emerald-300 transition-all cursor-pointer disabled:opacity-40"
+                                    title="暂存 (Stage Changes)"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                  </button>
+                                </>
+                              )}
                               {getStatusBadge(change.status)}
                             </div>
                           </div>

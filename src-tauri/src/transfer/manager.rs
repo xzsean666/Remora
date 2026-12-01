@@ -5,9 +5,10 @@ use std::sync::Arc;
 use std::time::Instant;
 use tauri::Emitter;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 use tracing::{error, info, warn};
 use uuid::Uuid;
+use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::OpenFlags;
 
 use crate::connection::ConnectionManager;
@@ -17,16 +18,27 @@ use crate::transfer::model::{TransferDirection, TransferItem, TransferStatus};
 
 const CHUNK_SIZE: usize = 32 * 1024; // 32 KB chunk size aligned with SSH max packet size
 
+type TransferSessionMap = Arc<RwLock<HashMap<String, Arc<SftpSession>>>>;
+type TasksMap = Arc<RwLock<HashMap<String, Arc<TaskHandle>>>>;
+
 struct TaskHandle {
     item: Arc<RwLock<TransferItem>>,
     cancelled: Arc<AtomicBool>,
 }
 
+#[derive(Clone)]
+struct TransferContext {
+    transfer_sessions: TransferSessionMap,
+    connection: Option<Arc<ConnectionManager>>,
+    sftp_service: Arc<SftpService>,
+    app_handle: Option<tauri::AppHandle>,
+}
+
 pub struct TransferManager {
     sftp: Arc<SftpService>,
     connection: Option<Arc<ConnectionManager>>,
-    tasks: Arc<RwLock<HashMap<String, Arc<TaskHandle>>>>,
-    transfer_sessions: Arc<RwLock<HashMap<String, Arc<Mutex<russh_sftp::client::SftpSession>>>>>,
+    tasks: TasksMap,
+    transfer_sessions: TransferSessionMap,
 }
 
 impl TransferManager {
@@ -56,7 +68,7 @@ impl TransferManager {
     pub async fn get_transfer_sftp_session(
         &self,
         server_id: &str,
-    ) -> Result<Arc<Mutex<russh_sftp::client::SftpSession>>> {
+    ) -> Result<Arc<SftpSession>> {
         Self::get_or_open_transfer_sftp_session(
             &self.transfer_sessions,
             &self.connection,
@@ -67,11 +79,11 @@ impl TransferManager {
     }
 
     async fn get_or_open_transfer_sftp_session(
-        transfer_sessions: &Arc<RwLock<HashMap<String, Arc<Mutex<russh_sftp::client::SftpSession>>>>>,
+        transfer_sessions: &TransferSessionMap,
         connection: &Option<Arc<ConnectionManager>>,
         sftp_service: &Arc<SftpService>,
         server_id: &str,
-    ) -> Result<Arc<Mutex<russh_sftp::client::SftpSession>>> {
+    ) -> Result<Arc<SftpSession>> {
         {
             let sessions = transfer_sessions.read().await;
             if let Some(session) = sessions.get(server_id) {
@@ -82,9 +94,9 @@ impl TransferManager {
         if let Some(conn) = connection {
             match conn.open_channel(server_id).await {
                 Ok(channel) => match channel.request_subsystem(true, "sftp").await {
-                    Ok(_) => match russh_sftp::client::SftpSession::new(channel.into_stream()).await {
+                    Ok(_) => match SftpSession::new(channel.into_stream()).await {
                         Ok(sftp) => {
-                            let session_arc = Arc::new(Mutex::new(sftp));
+                            let session_arc = Arc::new(sftp);
                             let mut sessions = transfer_sessions.write().await;
                             sessions.insert(server_id.to_string(), session_arc.clone());
                             return Ok(session_arc);
@@ -106,7 +118,7 @@ impl TransferManager {
     }
 
     async fn invalidate_transfer_session(
-        transfer_sessions: &Arc<RwLock<HashMap<String, Arc<Mutex<russh_sftp::client::SftpSession>>>>>,
+        transfer_sessions: &TransferSessionMap,
         server_id: &str,
     ) {
         let mut sessions = transfer_sessions.write().await;
@@ -125,7 +137,7 @@ impl TransferManager {
                 tasks.get(&id).map(|t| t.item.clone())
             };
             if let Some(item_arc) = item_arc {
-                let status = item_arc.read().await.status.clone();
+                let status = item_arc.read().await.status;
                 if matches!(
                     status,
                     TransferStatus::Completed | TransferStatus::Failed | TransferStatus::Cancelled
@@ -140,10 +152,7 @@ impl TransferManager {
         }
     }
 
-    async fn prune_finished_if_needed(
-        tasks_map: &Arc<RwLock<HashMap<String, Arc<TaskHandle>>>>,
-        max_total: usize,
-    ) {
+    async fn prune_finished_if_needed(tasks_map: &TasksMap, max_total: usize) {
         let current_len = tasks_map.read().await.len();
         if current_len <= max_total {
             return;
@@ -176,7 +185,7 @@ impl TransferManager {
         for task in tasks.values() {
             items.push(task.item.read().await.clone());
         }
-        items.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        items.sort_by_key(|item| std::cmp::Reverse(item.started_at));
         items
     }
 
@@ -204,6 +213,27 @@ impl TransferManager {
         }
     }
 
+    async fn compute_local_dir_size(dir: &Path) -> u64 {
+        let mut total = 0u64;
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(current) = stack.pop() {
+            let Ok(mut entries) = tokio::fs::read_dir(&current).await else {
+                continue;
+            };
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let Ok(ft) = entry.file_type().await else {
+                    continue;
+                };
+                if ft.is_dir() {
+                    stack.push(entry.path());
+                } else if let Ok(meta) = entry.metadata().await {
+                    total = total.saturating_add(meta.len());
+                }
+            }
+        }
+        total
+    }
+
     pub async fn start_upload(
         &self,
         server_id: &str,
@@ -215,7 +245,12 @@ impl TransferManager {
             .await
             .map_err(|e| AppError::Sftp(format!("Local file metadata error: {}", e)))?;
 
-        let total_bytes = local_meta.len();
+        let total_bytes = if local_meta.is_dir() {
+            Self::compute_local_dir_size(Path::new(local_path)).await
+        } else {
+            local_meta.len()
+        };
+
         let filename = Path::new(local_path)
             .file_name()
             .and_then(|n| n.to_str())
@@ -252,9 +287,12 @@ impl TransferManager {
             tasks.insert(task_id.clone(), task_handle.clone());
         }
 
-        let sftp_service = self.sftp.clone();
-        let connection = self.connection.clone();
-        let transfer_sessions = self.transfer_sessions.clone();
+        let ctx = TransferContext {
+            transfer_sessions: self.transfer_sessions.clone(),
+            connection: self.connection.clone(),
+            sftp_service: self.sftp.clone(),
+            app_handle,
+        };
         let server_id_owned = server_id.to_string();
         let local_path_owned = local_path.to_string();
         let remote_path_owned = remote_path.to_string();
@@ -262,15 +300,12 @@ impl TransferManager {
 
         tokio::spawn(async move {
             Self::execute_upload(
-                transfer_sessions,
-                connection,
-                sftp_service,
+                ctx,
                 server_id_owned,
                 local_path_owned,
                 remote_path_owned,
                 total_bytes,
                 task_handle_clone,
-                app_handle,
             )
             .await;
         });
@@ -279,61 +314,62 @@ impl TransferManager {
     }
 
     async fn execute_upload(
-        transfer_sessions: Arc<RwLock<HashMap<String, Arc<Mutex<russh_sftp::client::SftpSession>>>>>,
-        connection: Option<Arc<ConnectionManager>>,
-        sftp_service: Arc<SftpService>,
+        ctx: TransferContext,
         server_id: String,
         local_path: String,
         remote_path: String,
         total_bytes: u64,
         task: Arc<TaskHandle>,
-        app_handle: Option<tauri::AppHandle>,
     ) {
         {
             let mut item = task.item.write().await;
             item.status = TransferStatus::Transferring;
             item.updated_at = chrono::Utc::now().timestamp_millis();
-            Self::emit_progress(&app_handle, &item);
+            Self::emit_progress(&ctx.app_handle, &item);
         }
 
         let is_dir = match tokio::fs::metadata(&local_path).await {
             Ok(m) => m.is_dir(),
             Err(e) => {
-                Self::fail_task(&task, &app_handle, format!("Failed to stat local file: {}", e)).await;
+                Self::fail_task(&task, &ctx.app_handle, format!("Failed to stat local file: {}", e)).await;
                 return;
             }
         };
 
         if is_dir {
             if let Err(e) = Self::upload_directory_recursive(
-                &transfer_sessions,
-                &connection,
-                sftp_service,
+                &ctx,
                 &server_id,
                 Path::new(&local_path),
                 &remote_path,
                 &task,
-                &app_handle,
             )
             .await
             {
-                Self::fail_task(&task, &app_handle, e.to_string()).await;
+                Self::fail_task(&task, &ctx.app_handle, e.to_string()).await;
                 return;
             }
 
             let mut item = task.item.write().await;
             item.status = TransferStatus::Completed;
+            item.transferred_bytes = item.transferred_bytes.max(total_bytes);
             item.updated_at = chrono::Utc::now().timestamp_millis();
-            Self::emit_progress(&app_handle, &item);
+            Self::emit_progress(&ctx.app_handle, &item);
             info!("Directory upload task {} completed successfully", item.id);
             return;
         }
 
-        let session_res = Self::get_or_open_transfer_sftp_session(&transfer_sessions, &connection, &sftp_service, &server_id).await;
-        let session = match session_res {
+        let session = match Self::get_or_open_transfer_sftp_session(
+            &ctx.transfer_sessions,
+            &ctx.connection,
+            &ctx.sftp_service,
+            &server_id,
+        )
+        .await
+        {
             Ok(s) => s,
             Err(e) => {
-                Self::fail_task(&task, &app_handle, format!("Failed to get SFTP session: {}", e)).await;
+                Self::fail_task(&task, &ctx.app_handle, format!("Failed to get SFTP session: {}", e)).await;
                 return;
             }
         };
@@ -341,24 +377,22 @@ impl TransferManager {
         let mut local_file = match tokio::fs::File::open(&local_path).await {
             Ok(f) => f,
             Err(e) => {
-                Self::fail_task(&task, &app_handle, format!("Failed to open local file: {}", e)).await;
+                Self::fail_task(&task, &ctx.app_handle, format!("Failed to open local file: {}", e)).await;
                 return;
             }
         };
 
-        let remote_file_res = {
-            let sftp = session.lock().await;
-            sftp.open_with_flags(
+        let mut remote_file = match session
+            .open_with_flags(
                 &remote_path,
                 OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE,
             )
             .await
-        };
-
-        let mut remote_file = match remote_file_res {
+        {
             Ok(f) => f,
             Err(e) => {
-                Self::fail_task(&task, &app_handle, format!("Failed to open remote file: {}", e)).await;
+                Self::invalidate_transfer_session(&ctx.transfer_sessions, &server_id).await;
+                Self::fail_task(&task, &ctx.app_handle, format!("Failed to open remote file: {}", e)).await;
                 return;
             }
         };
@@ -374,7 +408,7 @@ impl TransferManager {
                 let mut item = task.item.write().await;
                 item.status = TransferStatus::Cancelled;
                 item.updated_at = chrono::Utc::now().timestamp_millis();
-                Self::emit_progress(&app_handle, &item);
+                Self::emit_progress(&ctx.app_handle, &item);
                 return;
             }
 
@@ -382,13 +416,14 @@ impl TransferManager {
                 Ok(0) => break, // EOF reached
                 Ok(n) => n,
                 Err(e) => {
-                    Self::fail_task(&task, &app_handle, format!("Read local file error: {}", e)).await;
+                    Self::fail_task(&task, &ctx.app_handle, format!("Read local file error: {}", e)).await;
                     return;
                 }
             };
 
             if let Err(e) = remote_file.write_all(&buffer[..read_bytes]).await {
-                Self::fail_task(&task, &app_handle, format!("Write SFTP file error: {}", e)).await;
+                Self::invalidate_transfer_session(&ctx.transfer_sessions, &server_id).await;
+                Self::fail_task(&task, &ctx.app_handle, format!("Write SFTP file error: {}", e)).await;
                 return;
             }
 
@@ -406,7 +441,7 @@ impl TransferManager {
                 item.transferred_bytes = transferred;
                 item.speed_bps = speed_bps;
                 item.updated_at = chrono::Utc::now().timestamp_millis();
-                Self::emit_progress(&app_handle, &item);
+                Self::emit_progress(&ctx.app_handle, &item);
                 last_emit = Instant::now();
             }
 
@@ -419,7 +454,8 @@ impl TransferManager {
         }
 
         if let Err(e) = remote_file.flush().await {
-            Self::fail_task(&task, &app_handle, format!("Flush SFTP file error: {}", e)).await;
+            Self::invalidate_transfer_session(&ctx.transfer_sessions, &server_id).await;
+            Self::fail_task(&task, &ctx.app_handle, format!("Flush SFTP file error: {}", e)).await;
             return;
         }
 
@@ -427,21 +463,18 @@ impl TransferManager {
         item.status = TransferStatus::Completed;
         item.transferred_bytes = total_bytes;
         item.updated_at = chrono::Utc::now().timestamp_millis();
-        Self::emit_progress(&app_handle, &item);
+        Self::emit_progress(&ctx.app_handle, &item);
         info!("Upload task {} completed successfully", item.id);
     }
 
     async fn upload_directory_recursive(
-        transfer_sessions: &Arc<RwLock<HashMap<String, Arc<Mutex<russh_sftp::client::SftpSession>>>>>,
-        connection: &Option<Arc<ConnectionManager>>,
-        sftp_service: Arc<SftpService>,
+        ctx: &TransferContext,
         server_id: &str,
         local_dir: &Path,
         remote_dir: &str,
         task: &Arc<TaskHandle>,
-        app_handle: &Option<tauri::AppHandle>,
     ) -> Result<()> {
-        let _ = sftp_service.create_dir(server_id, remote_dir).await;
+        let _ = ctx.sftp_service.create_dir(server_id, remote_dir).await;
 
         let mut dir_reader = tokio::fs::read_dir(local_dir)
             .await
@@ -466,59 +499,52 @@ impl TransferManager {
 
             if file_type.is_dir() {
                 Box::pin(Self::upload_directory_recursive(
-                    transfer_sessions,
-                    connection,
-                    sftp_service.clone(),
+                    ctx,
                     server_id,
                     &child_local,
                     &child_remote,
                     task,
-                    app_handle,
                 ))
                 .await?;
             } else {
-                Self::upload_file_stream(
-                    transfer_sessions,
-                    connection,
-                    sftp_service.clone(),
-                    server_id,
-                    &child_local,
-                    &child_remote,
-                    task,
-                    app_handle,
-                )
-                .await?;
+                Self::upload_file_stream(ctx, server_id, &child_local, &child_remote, task).await?;
             }
         }
         Ok(())
     }
 
     async fn upload_file_stream(
-        transfer_sessions: &Arc<RwLock<HashMap<String, Arc<Mutex<russh_sftp::client::SftpSession>>>>>,
-        connection: &Option<Arc<ConnectionManager>>,
-        sftp_service: Arc<SftpService>,
+        ctx: &TransferContext,
         server_id: &str,
         local_path: &Path,
         remote_path: &str,
         task: &Arc<TaskHandle>,
-        app_handle: &Option<tauri::AppHandle>,
     ) -> Result<()> {
-        let session = Self::get_or_open_transfer_sftp_session(transfer_sessions, connection, &sftp_service, server_id).await?;
+        let session = Self::get_or_open_transfer_sftp_session(
+            &ctx.transfer_sessions,
+            &ctx.connection,
+            &ctx.sftp_service,
+            server_id,
+        )
+        .await?;
         let mut local_file = tokio::fs::File::open(local_path)
             .await
             .map_err(|e| AppError::Sftp(format!("Failed to open local file: {}", e)))?;
 
-        let remote_file_res = {
-            let sftp = session.lock().await;
-            sftp.open_with_flags(
+        let remote_file_res = session
+            .open_with_flags(
                 remote_path,
                 OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE,
             )
-            .await
-        };
+            .await;
 
-        let mut remote_file = remote_file_res
-            .map_err(|e| AppError::Sftp(format!("Failed to open remote file: {}", e)))?;
+        let mut remote_file = match remote_file_res {
+            Ok(f) => f,
+            Err(e) => {
+                Self::invalidate_transfer_session(&ctx.transfer_sessions, server_id).await;
+                return Err(AppError::Sftp(format!("Failed to open remote file: {}", e)));
+            }
+        };
 
         let mut buffer = vec![0u8; CHUNK_SIZE];
         let mut transferred = 0u64;
@@ -535,10 +561,10 @@ impl TransferManager {
             if read_bytes == 0 {
                 break;
             }
-            remote_file
-                .write_all(&buffer[..read_bytes])
-                .await
-                .map_err(|e| AppError::Sftp(format!("Write SFTP file error: {}", e)))?;
+            if let Err(e) = remote_file.write_all(&buffer[..read_bytes]).await {
+                Self::invalidate_transfer_session(&ctx.transfer_sessions, server_id).await;
+                return Err(AppError::Sftp(format!("Write SFTP file error: {}", e)));
+            }
 
             transferred += read_bytes as u64;
 
@@ -551,7 +577,7 @@ impl TransferManager {
                     item.speed_bps = (transferred as f64 / elapsed_sec) as u64;
                 }
                 item.updated_at = chrono::Utc::now().timestamp_millis();
-                Self::emit_progress(app_handle, &item);
+                Self::emit_progress(&ctx.app_handle, &item);
                 last_emit = Instant::now();
             }
             drop(item);
@@ -567,13 +593,13 @@ impl TransferManager {
         {
             let mut item = task.item.write().await;
             item.updated_at = chrono::Utc::now().timestamp_millis();
-            Self::emit_progress(app_handle, &item);
+            Self::emit_progress(&ctx.app_handle, &item);
         }
 
-        remote_file
-            .flush()
-            .await
-            .map_err(|e| AppError::Sftp(format!("Flush SFTP file error: {}", e)))?;
+        if let Err(e) = remote_file.flush().await {
+            Self::invalidate_transfer_session(&ctx.transfer_sessions, server_id).await;
+            return Err(AppError::Sftp(format!("Flush SFTP file error: {}", e)));
+        }
         Ok(())
     }
 
@@ -594,8 +620,8 @@ impl TransferManager {
             .and_then(|n| n.to_str())
             .unwrap_or("file");
 
-        let (base_name, ext) = if filename_str.ends_with(".tar.gz") {
-            (&filename_str[..filename_str.len() - 7], ".tar.gz")
+        let (base_name, ext) = if let Some(stripped) = filename_str.strip_suffix(".tar.gz") {
+            (stripped, ".tar.gz")
         } else if let Some(dot_pos) = filename_str.rfind('.') {
             (&filename_str[..dot_pos], &filename_str[dot_pos..])
         } else {
@@ -635,11 +661,25 @@ SAFE_FOLDER_NAME=$(echo "$FOLDER_NAME" | sed 's/[,|\/]/_/g')
 if git -C "$TARGET_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     FILES_COUNT=$(git -C "$TARGET_DIR" ls-files --cached --others --exclude-standard 2>/dev/null | head -n 1 | wc -l)
     if [ "$FILES_COUNT" -gt 0 ]; then
-        git -C "$TARGET_DIR" ls-files -z --cached --others --exclude-standard 2>/dev/null | \
-            tar -czf "$ARCHIVE_PATH" -C "$TARGET_DIR" --null -T - --transform "s,^,$SAFE_FOLDER_NAME/," 2>/dev/null
+        if tar --version 2>/dev/null | grep -qi "GNU tar"; then
+            git -C "$TARGET_DIR" ls-files -z --cached --others --exclude-standard 2>/dev/null | \
+                tar -czf "$ARCHIVE_PATH" -C "$TARGET_DIR" --null -T - --transform "s,^,$SAFE_FOLDER_NAME/," 2>/dev/null
+        else
+            # Portable fallback for BSD/macOS/BusyBox tar (no GNU --transform/--null)
+            STAGE_LINK="/tmp/remora_stage_$$"
+            ln -s "$TARGET_DIR" "$STAGE_LINK" 2>/dev/null || true
+            if [ -L "$STAGE_LINK" ]; then
+                git -C "$TARGET_DIR" ls-files --cached --others --exclude-standard 2>/dev/null | \
+                    sed "s|^|remora_stage_$$/|" | \
+                    tar -czhf "$ARCHIVE_PATH" -C /tmp -T - 2>/dev/null || \
+                    tar --exclude='.git' --exclude='node_modules' --exclude='target' -czf "$ARCHIVE_PATH" -C "$PARENT_DIR" "$FOLDER_NAME" 2>/dev/null
+                rm -f "$STAGE_LINK"
+            else
+                tar --exclude='.git' --exclude='node_modules' --exclude='target' -czf "$ARCHIVE_PATH" -C "$PARENT_DIR" "$FOLDER_NAME" 2>/dev/null
+            fi
+        fi
     else
-        tar -czf "$ARCHIVE_PATH" -C "$PARENT_DIR" --files-from /dev/null --transform "s,^,$SAFE_FOLDER_NAME/," 2>/dev/null || \
-            tar -czf "$ARCHIVE_PATH" -C "$PARENT_DIR" "$FOLDER_NAME" 2>/dev/null
+        tar -czf "$ARCHIVE_PATH" -C "$PARENT_DIR" "$FOLDER_NAME" 2>/dev/null
     fi
 elif tar --help 2>&1 | grep -q "exclude-vcs-ignores"; then
     tar --exclude-vcs --exclude-vcs-ignores -czf "$ARCHIVE_PATH" -C "$PARENT_DIR" "$FOLDER_NAME" 2>/dev/null
@@ -720,8 +760,12 @@ fi"#,
             tasks.insert(task_id.clone(), task_handle.clone());
         }
 
-        let sftp_service = self.sftp.clone();
-        let transfer_sessions = self.transfer_sessions.clone();
+        let ctx = TransferContext {
+            transfer_sessions: self.transfer_sessions.clone(),
+            connection: Some(connection),
+            sftp_service: self.sftp.clone(),
+            app_handle,
+        };
         let server_id_owned = server_id.to_string();
         let remote_path_owned = remote_path.to_string();
         let local_path_owned = effective_local_path;
@@ -729,14 +773,11 @@ fi"#,
 
         tokio::spawn(async move {
             Self::execute_download_folder(
-                transfer_sessions,
-                connection,
-                sftp_service,
+                ctx,
                 server_id_owned,
                 remote_path_owned,
                 local_path_owned,
                 task_handle_clone,
-                app_handle,
             )
             .await;
         });
@@ -751,22 +792,16 @@ fi"#,
         local_path: &str,
         app_handle: Option<tauri::AppHandle>,
     ) -> Result<String> {
-        let session = match Self::get_or_open_transfer_sftp_session(
+        let session = Self::get_or_open_transfer_sftp_session(
             &self.transfer_sessions,
             &self.connection,
             &self.sftp,
             server_id,
         )
-        .await
-        {
-            Ok(s) => s,
-            Err(e) => return Err(e),
-        };
+        .await?;
 
-        let total_bytes = match {
-            let sftp = session.lock().await;
-            sftp.metadata(remote_path).await
-        } {
+        let meta_res = session.metadata(remote_path).await;
+        let total_bytes = match meta_res {
             Ok(meta) => meta.len(),
             Err(e) => {
                 warn!(
@@ -781,8 +816,7 @@ fi"#,
                     server_id,
                 )
                 .await?;
-                let sftp = fresh_session.lock().await;
-                let meta = sftp
+                let meta = fresh_session
                     .metadata(remote_path)
                     .await
                     .map_err(|err| AppError::Sftp(format!("Stat remote file failed: {}", err)))?;
@@ -798,7 +832,10 @@ fi"#,
 
         let effective_local_path = if local_path.trim().is_empty() {
             let dir = Self::get_default_download_dir();
-            dir.join(&filename).to_string_lossy().to_string()
+            let desired = dir.join(&filename);
+            Self::get_safe_local_download_path(&desired)
+                .to_string_lossy()
+                .to_string()
         } else {
             local_path.to_string()
         };
@@ -833,9 +870,12 @@ fi"#,
             tasks.insert(task_id.clone(), task_handle.clone());
         }
 
-        let sftp_service = self.sftp.clone();
-        let connection = self.connection.clone();
-        let transfer_sessions = self.transfer_sessions.clone();
+        let ctx = TransferContext {
+            transfer_sessions: self.transfer_sessions.clone(),
+            connection: self.connection.clone(),
+            sftp_service: self.sftp.clone(),
+            app_handle,
+        };
         let server_id_owned = server_id.to_string();
         let remote_path_owned = remote_path.to_string();
         let local_path_owned = effective_local_path;
@@ -843,15 +883,12 @@ fi"#,
 
         tokio::spawn(async move {
             Self::execute_download(
-                transfer_sessions,
-                connection,
-                sftp_service,
+                ctx,
                 server_id_owned,
                 remote_path_owned,
                 local_path_owned,
                 total_bytes,
                 task_handle_clone,
-                app_handle,
             )
             .await;
         });
@@ -860,41 +897,40 @@ fi"#,
     }
 
     async fn execute_download(
-        transfer_sessions: Arc<RwLock<HashMap<String, Arc<Mutex<russh_sftp::client::SftpSession>>>>>,
-        connection: Option<Arc<ConnectionManager>>,
-        sftp_service: Arc<SftpService>,
+        ctx: TransferContext,
         server_id: String,
         remote_path: String,
         local_path: String,
         total_bytes: u64,
         task: Arc<TaskHandle>,
-        app_handle: Option<tauri::AppHandle>,
     ) {
         {
             let mut item = task.item.write().await;
             item.status = TransferStatus::Transferring;
             item.updated_at = chrono::Utc::now().timestamp_millis();
-            Self::emit_progress(&app_handle, &item);
+            Self::emit_progress(&ctx.app_handle, &item);
         }
 
-        let session_res = Self::get_or_open_transfer_sftp_session(&transfer_sessions, &connection, &sftp_service, &server_id).await;
-        let session = match session_res {
+        let session = match Self::get_or_open_transfer_sftp_session(
+            &ctx.transfer_sessions,
+            &ctx.connection,
+            &ctx.sftp_service,
+            &server_id,
+        )
+        .await
+        {
             Ok(s) => s,
             Err(e) => {
-                Self::fail_task(&task, &app_handle, format!("Failed to get SFTP session: {}", e)).await;
+                Self::fail_task(&task, &ctx.app_handle, format!("Failed to get SFTP session: {}", e)).await;
                 return;
             }
         };
 
-        let remote_file_res = {
-            let sftp = session.lock().await;
-            sftp.open_with_flags(&remote_path, OpenFlags::READ).await
-        };
-
-        let mut remote_file = match remote_file_res {
+        let mut remote_file = match session.open_with_flags(&remote_path, OpenFlags::READ).await {
             Ok(f) => f,
             Err(e) => {
-                Self::fail_task(&task, &app_handle, format!("Failed to open remote file: {}", e)).await;
+                Self::invalidate_transfer_session(&ctx.transfer_sessions, &server_id).await;
+                Self::fail_task(&task, &ctx.app_handle, format!("Failed to open remote file: {}", e)).await;
                 return;
             }
         };
@@ -902,7 +938,7 @@ fi"#,
         if let Some(parent) = Path::new(&local_path).parent() {
             if !parent.exists() {
                 if let Err(e) = tokio::fs::create_dir_all(parent).await {
-                    Self::fail_task(&task, &app_handle, format!("Failed to create download directory: {}", e)).await;
+                    Self::fail_task(&task, &ctx.app_handle, format!("Failed to create download directory: {}", e)).await;
                     return;
                 }
             }
@@ -911,7 +947,7 @@ fi"#,
         let mut local_file = match tokio::fs::File::create(&local_path).await {
             Ok(f) => f,
             Err(e) => {
-                Self::fail_task(&task, &app_handle, format!("Failed to create local file: {}", e)).await;
+                Self::fail_task(&task, &ctx.app_handle, format!("Failed to create local file: {}", e)).await;
                 return;
             }
         };
@@ -929,7 +965,7 @@ fi"#,
                 let mut item = task.item.write().await;
                 item.status = TransferStatus::Cancelled;
                 item.updated_at = chrono::Utc::now().timestamp_millis();
-                Self::emit_progress(&app_handle, &item);
+                Self::emit_progress(&ctx.app_handle, &item);
                 return;
             }
 
@@ -937,13 +973,14 @@ fi"#,
                 Ok(0) => break,
                 Ok(n) => n,
                 Err(e) => {
-                    Self::fail_task(&task, &app_handle, format!("Read SFTP error: {}", e)).await;
+                    Self::invalidate_transfer_session(&ctx.transfer_sessions, &server_id).await;
+                    Self::fail_task(&task, &ctx.app_handle, format!("Read SFTP error: {}", e)).await;
                     return;
                 }
             };
 
             if let Err(e) = local_file.write_all(&buffer[..read_bytes]).await {
-                Self::fail_task(&task, &app_handle, format!("Write local file error: {}", e)).await;
+                Self::fail_task(&task, &ctx.app_handle, format!("Write local file error: {}", e)).await;
                 return;
             }
 
@@ -961,7 +998,7 @@ fi"#,
                 item.transferred_bytes = transferred;
                 item.speed_bps = speed_bps;
                 item.updated_at = chrono::Utc::now().timestamp_millis();
-                Self::emit_progress(&app_handle, &item);
+                Self::emit_progress(&ctx.app_handle, &item);
                 last_emit = Instant::now();
             }
 
@@ -974,7 +1011,7 @@ fi"#,
         }
 
         if let Err(e) = local_file.flush().await {
-            Self::fail_task(&task, &app_handle, format!("Flush local file error: {}", e)).await;
+            Self::fail_task(&task, &ctx.app_handle, format!("Flush local file error: {}", e)).await;
             return;
         }
 
@@ -982,25 +1019,32 @@ fi"#,
         item.status = TransferStatus::Completed;
         item.transferred_bytes = total_bytes;
         item.updated_at = chrono::Utc::now().timestamp_millis();
-        Self::emit_progress(&app_handle, &item);
+        Self::emit_progress(&ctx.app_handle, &item);
         info!("Download task {} completed successfully", item.id);
     }
 
     async fn execute_download_folder(
-        transfer_sessions: Arc<RwLock<HashMap<String, Arc<Mutex<russh_sftp::client::SftpSession>>>>>,
-        connection: Arc<ConnectionManager>,
-        sftp_service: Arc<SftpService>,
+        ctx: TransferContext,
         server_id: String,
         remote_path: String,
         local_path: String,
         task: Arc<TaskHandle>,
-        app_handle: Option<tauri::AppHandle>,
     ) {
+        let Some(connection) = ctx.connection.clone() else {
+            Self::fail_task(
+                &task,
+                &ctx.app_handle,
+                "SSH ConnectionManager is not initialized for folder archiving".into(),
+            )
+            .await;
+            return;
+        };
+
         {
             let mut item = task.item.write().await;
             item.status = TransferStatus::Transferring;
             item.updated_at = chrono::Utc::now().timestamp_millis();
-            Self::emit_progress(&app_handle, &item);
+            Self::emit_progress(&ctx.app_handle, &item);
         }
 
         let remote_archive = format!("/tmp/remora_archive_{}.tar.gz", Uuid::new_v4());
@@ -1020,13 +1064,13 @@ fi"#,
                 } else {
                     let err = format!("Remote packaging failed: {}", output.trim());
                     let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
-                    Self::fail_task(&task, &app_handle, err).await;
+                    Self::fail_task(&task, &ctx.app_handle, err).await;
                     return;
                 }
             }
             Err(e) => {
                 let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
-                Self::fail_task(&task, &app_handle, format!("Folder packaging error: {}", e)).await;
+                Self::fail_task(&task, &ctx.app_handle, format!("Folder packaging error: {}", e)).await;
                 return;
             }
         };
@@ -1037,7 +1081,7 @@ fi"#,
             let mut item = task.item.write().await;
             item.status = TransferStatus::Cancelled;
             item.updated_at = chrono::Utc::now().timestamp_millis();
-            Self::emit_progress(&app_handle, &item);
+            Self::emit_progress(&ctx.app_handle, &item);
             return;
         }
 
@@ -1045,31 +1089,33 @@ fi"#,
             let mut item = task.item.write().await;
             item.total_bytes = total_bytes;
             item.updated_at = chrono::Utc::now().timestamp_millis();
-            Self::emit_progress(&app_handle, &item);
+            Self::emit_progress(&ctx.app_handle, &item);
         }
 
-        let session_res = Self::get_or_open_transfer_sftp_session(&transfer_sessions, &Some(connection.clone()), &sftp_service, &server_id).await;
-        let session = match session_res {
+        let session = match Self::get_or_open_transfer_sftp_session(
+            &ctx.transfer_sessions,
+            &Some(connection.clone()),
+            &ctx.sftp_service,
+            &server_id,
+        )
+        .await
+        {
             Ok(s) => s,
             Err(e) => {
                 let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
-                Self::fail_task(&task, &app_handle, format!("Failed to get SFTP session: {}", e)).await;
+                Self::fail_task(&task, &ctx.app_handle, format!("Failed to get SFTP session: {}", e)).await;
                 return;
             }
         };
 
-        let remote_file_res = {
-            let sftp = session.lock().await;
-            sftp.open_with_flags(&remote_archive, OpenFlags::READ).await
-        };
-
-        let mut remote_file = match remote_file_res {
+        let mut remote_file = match session.open_with_flags(&remote_archive, OpenFlags::READ).await {
             Ok(f) => f,
             Err(e) => {
+                Self::invalidate_transfer_session(&ctx.transfer_sessions, &server_id).await;
                 let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
                 Self::fail_task(
                     &task,
-                    &app_handle,
+                    &ctx.app_handle,
                     format!("Failed to open remote archive file: {}", e),
                 )
                 .await;
@@ -1083,7 +1129,7 @@ fi"#,
                     let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
                     Self::fail_task(
                         &task,
-                        &app_handle,
+                        &ctx.app_handle,
                         format!("Failed to create download directory: {}", e),
                     )
                     .await;
@@ -1096,7 +1142,7 @@ fi"#,
             Ok(f) => f,
             Err(e) => {
                 let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
-                Self::fail_task(&task, &app_handle, format!("Failed to create local file: {}", e)).await;
+                Self::fail_task(&task, &ctx.app_handle, format!("Failed to create local file: {}", e)).await;
                 return;
             }
         };
@@ -1115,7 +1161,7 @@ fi"#,
                 let mut item = task.item.write().await;
                 item.status = TransferStatus::Cancelled;
                 item.updated_at = chrono::Utc::now().timestamp_millis();
-                Self::emit_progress(&app_handle, &item);
+                Self::emit_progress(&ctx.app_handle, &item);
                 return;
             }
 
@@ -1123,15 +1169,16 @@ fi"#,
                 Ok(0) => break,
                 Ok(n) => n,
                 Err(e) => {
+                    Self::invalidate_transfer_session(&ctx.transfer_sessions, &server_id).await;
                     let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
-                    Self::fail_task(&task, &app_handle, format!("Read SFTP error: {}", e)).await;
+                    Self::fail_task(&task, &ctx.app_handle, format!("Read SFTP error: {}", e)).await;
                     return;
                 }
             };
 
             if let Err(e) = local_file.write_all(&buffer[..read_bytes]).await {
                 let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
-                Self::fail_task(&task, &app_handle, format!("Write local file error: {}", e)).await;
+                Self::fail_task(&task, &ctx.app_handle, format!("Write local file error: {}", e)).await;
                 return;
             }
 
@@ -1149,7 +1196,7 @@ fi"#,
                 item.transferred_bytes = transferred;
                 item.speed_bps = speed_bps;
                 item.updated_at = chrono::Utc::now().timestamp_millis();
-                Self::emit_progress(&app_handle, &item);
+                Self::emit_progress(&ctx.app_handle, &item);
                 last_emit = Instant::now();
             }
 
@@ -1163,7 +1210,7 @@ fi"#,
 
         if let Err(e) = local_file.flush().await {
             let _ = connection.exec_command(&server_id, &cleanup_cmd).await;
-            Self::fail_task(&task, &app_handle, format!("Flush local file error: {}", e)).await;
+            Self::fail_task(&task, &ctx.app_handle, format!("Flush local file error: {}", e)).await;
             return;
         }
 
@@ -1178,7 +1225,7 @@ fi"#,
             transferred
         };
         item.updated_at = chrono::Utc::now().timestamp_millis();
-        Self::emit_progress(&app_handle, &item);
+        Self::emit_progress(&ctx.app_handle, &item);
         info!(
             "Folder archive download task {} completed successfully",
             item.id

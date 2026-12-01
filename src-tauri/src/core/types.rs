@@ -17,7 +17,7 @@ impl AuthType {
         }
     }
 
-    pub fn from_str(s: &str) -> Self {
+    pub fn parse(s: &str) -> Self {
         match s {
             "password" => AuthType::Password,
             "private_key" => AuthType::PrivateKey,
@@ -43,15 +43,6 @@ pub struct ServerConfig {
     pub host_key_fingerprint: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Project {
-    pub id: String,
-    pub server_id: String,
-    pub name: String,
-    pub remote_path: String,
-    pub created_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

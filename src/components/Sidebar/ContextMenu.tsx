@@ -1,13 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import { FilePlus, FolderPlus, Edit2, Trash2, Copy, RefreshCw, Download, Terminal, ClipboardPaste, Archive } from "lucide-react";
 
-export interface ContextMenuAction {
-  label: string;
-  icon: React.ReactNode;
-  onClick: () => void;
-  danger?: boolean;
-}
-
 interface ContextMenuProps {
   x: number;
   y: number;

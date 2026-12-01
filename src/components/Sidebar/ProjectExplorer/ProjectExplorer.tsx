@@ -770,20 +770,33 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
 
   // Global Copy & Paste Keyboard shortcut listener (Ctrl+C / Ctrl+V / Cmd+C / Cmd+V)
   useEffect(() => {
+    const isExplorerShortcutsEligible = () => {
+      const { activeSidebarTab, isSidebarOpen } = useLayoutStore.getState();
+      if (!isSidebarOpen || activeSidebarTab !== "explorer") {
+        return false;
+      }
+      if (document.querySelector(".fixed.inset-0")) {
+        return false;
+      }
+      const activeEl = document.activeElement;
+      if (
+        activeEl &&
+        (activeEl.tagName === "INPUT" ||
+          activeEl.tagName === "TEXTAREA" ||
+          (activeEl as HTMLElement).isContentEditable ||
+          activeEl.closest(".cm-editor") ||
+          activeEl.closest(".xterm") ||
+          activeEl.closest("[data-terminal-container]"))
+      ) {
+        return false;
+      }
+      return true;
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
       // Handle Ctrl+C / Cmd+C for file copying
       if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C")) {
-        const activeEl = document.activeElement;
-        const isEditable =
-          activeEl &&
-          (activeEl.tagName === "INPUT" ||
-            activeEl.tagName === "TEXTAREA" ||
-            (activeEl as HTMLElement).isContentEditable ||
-            activeEl.closest(".cm-editor") ||
-            activeEl.closest(".xterm") ||
-            activeEl.closest("[data-terminal-container]"));
-
-        if (isEditable) {
+        if (!isExplorerShortcutsEligible()) {
           return;
         }
 
@@ -802,17 +815,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
       }
 
       if ((e.ctrlKey || e.metaKey) && (e.key === "v" || e.key === "V")) {
-        const activeEl = document.activeElement;
-        const isEditable =
-          activeEl &&
-          (activeEl.tagName === "INPUT" ||
-            activeEl.tagName === "TEXTAREA" ||
-            (activeEl as HTMLElement).isContentEditable ||
-            activeEl.closest(".cm-editor") ||
-            activeEl.closest(".xterm") ||
-            activeEl.closest("[data-terminal-container]"));
-
-        if (isEditable) {
+        if (!isExplorerShortcutsEligible()) {
           return;
         }
 
@@ -836,17 +839,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
     };
 
     const handleWindowPaste = (e: ClipboardEvent) => {
-      const activeEl = document.activeElement;
-      const isEditable =
-        activeEl &&
-        (activeEl.tagName === "INPUT" ||
-          activeEl.tagName === "TEXTAREA" ||
-          (activeEl as HTMLElement).isContentEditable ||
-          activeEl.closest(".cm-editor") ||
-          activeEl.closest(".xterm") ||
-          activeEl.closest("[data-terminal-container]"));
-
-      if (isEditable) {
+      if (!isExplorerShortcutsEligible()) {
         return;
       }
 

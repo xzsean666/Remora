@@ -9,6 +9,14 @@ use tracing::{info, warn};
 use crate::connection::ConnectionManager;
 use crate::core::{shell_quote, shell_quote_path, AppError, Result};
 
+pub struct TerminalOpenConfig {
+    pub cols: u32,
+    pub rows: u32,
+    pub initial_dir: Option<String>,
+    pub remote_proxy: Option<String>,
+    pub remote_no_proxy: Option<String>,
+}
+
 pub struct TerminalSession {
     pub id: String,
     pub server_id: String,
@@ -77,15 +85,18 @@ impl TerminalSession {
 
     pub async fn start(
         server_id: &str,
-        cols: u32,
-        rows: u32,
-        initial_dir: Option<String>,
-        remote_proxy: Option<String>,
-        remote_no_proxy: Option<String>,
+        config: TerminalOpenConfig,
         on_data: TauriChannel<Vec<u8>>,
         connection: Arc<ConnectionManager>,
         app_handle: Option<tauri::AppHandle>,
     ) -> Result<Self> {
+        let TerminalOpenConfig {
+            cols,
+            rows,
+            initial_dir,
+            remote_proxy,
+            remote_no_proxy,
+        } = config;
         let id = format!("term-{}", uuid::Uuid::new_v4());
         let channel = match tokio::time::timeout(
             Duration::from_secs(10),

@@ -12,6 +12,9 @@ import {
   gitFetch,
   gitShowCommit,
   gitGetSummaryDiff,
+  gitStage,
+  gitUnstage,
+  gitDiscard,
 } from "../utils/tauriBridge";
 import { useFileTreeStore } from "./fileTreeStore";
 import { useConnectionStore } from "./connectionStore";
@@ -25,6 +28,7 @@ export interface GitFileChange {
   path: string;
   status: "M" | "A" | "D" | "U" | "R" | string;
   staged: boolean;
+  unstaged?: boolean;
   raw_status: string;
 }
 
@@ -98,7 +102,6 @@ interface GitState {
   fetchRemote: (serverId?: string, repoPath?: string) => Promise<void>;
   fetchGhAuth: (serverId?: string) => Promise<void>;
   switchGhAccount: (serverId: string, username: string) => Promise<void>;
-  isPathIgnored: (filePath: string, rootPath?: string) => boolean;
   switchBranch: (serverId: string, repoPath: string, branch: string, createNew?: boolean) => Promise<void>;
   fetchDiff: (serverId: string, repoPath: string, filePath: string) => Promise<void>;
   clearDiff: () => void;
@@ -106,6 +109,9 @@ interface GitState {
   clearCommitDetail: () => void;
 
   // Git operations
+  stageChanges: (serverId: string, repoPath: string, filePath?: string) => Promise<void>;
+  unstageChanges: (serverId: string, repoPath: string, filePath?: string) => Promise<void>;
+  discardChange: (serverId: string, repoPath: string, filePath: string, isUntracked?: boolean) => Promise<void>;
   commitChanges: (serverId: string, repoPath: string, stageAll?: boolean) => Promise<void>;
   pushChanges: (serverId: string, repoPath: string) => Promise<void>;
   pullChanges: (serverId: string, repoPath: string) => Promise<void>;
@@ -180,23 +186,6 @@ export const useGitStore = create<GitState>((set, get) => ({
   setCommitLang: (lang: "en" | "zh") => {
     saveCommitLang(lang);
     set({ commitLang: lang });
-  },
-
-  isPathIgnored: (filePath: string, rootPath?: string) => {
-    const state = get();
-    if (!state.isRepo) return false;
-    const base = rootPath || useFileTreeStore.getState().rootPath || "";
-    let rel = filePath;
-    if (base && filePath.startsWith(base)) {
-      rel = filePath.slice(base.length).replace(/^\/+/, "");
-    }
-    rel = rel.replace(/^\/+/, "").replace(/\/+$/, "");
-    if (!rel) return false;
-    if (rel === ".git" || rel.startsWith(".git/")) return true;
-    return state.ignored.some((ign) => {
-      const cleanIgn = ign.replace(/^\/+/, "").replace(/\/+$/, "");
-      return rel === cleanIgn || rel.startsWith(cleanIgn + "/");
-    });
   },
 
   fetchStatus: async (overrideServerId?: string, overridePath?: string) => {
@@ -384,6 +373,56 @@ export const useGitStore = create<GitState>((set, get) => ({
 
   clearCommitDetail: () => {
     set({ selectedCommit: null, commitDetail: null, commitDetailLoading: false });
+  },
+
+  stageChanges: async (serverId: string, repoPath: string, filePath?: string) => {
+    set({ isOperating: true, error: null });
+    try {
+      await gitStage(serverId, repoPath, filePath);
+      set({ isOperating: false });
+      await get().fetchStatus(serverId, repoPath);
+    } catch (err: any) {
+      set({
+        error: `暂存失败: ${formatErrorMessage(err)}`,
+        isOperating: false,
+      });
+      throw err;
+    }
+  },
+
+  unstageChanges: async (serverId: string, repoPath: string, filePath?: string) => {
+    set({ isOperating: true, error: null });
+    try {
+      await gitUnstage(serverId, repoPath, filePath);
+      set({ isOperating: false });
+      await get().fetchStatus(serverId, repoPath);
+    } catch (err: any) {
+      set({
+        error: `取消暂存失败: ${formatErrorMessage(err)}`,
+        isOperating: false,
+      });
+      throw err;
+    }
+  },
+
+  discardChange: async (
+    serverId: string,
+    repoPath: string,
+    filePath: string,
+    isUntracked?: boolean
+  ) => {
+    set({ isOperating: true, error: null });
+    try {
+      await gitDiscard(serverId, repoPath, filePath, isUntracked);
+      set({ isOperating: false });
+      await get().fetchStatus(serverId, repoPath);
+    } catch (err: any) {
+      set({
+        error: `撤销更改失败: ${formatErrorMessage(err)}`,
+        isOperating: false,
+      });
+      throw err;
+    }
   },
 
   commitChanges: async (serverId: string, repoPath: string, stageAll: boolean = true) => {

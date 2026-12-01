@@ -22,7 +22,6 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 thiserror = "2"
 tracing = "0.1"
-tracing-subscriber = "0.3"
 rusqlite = { version = "0.33", features = ["bundled"] }
 keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
 dirs = "6.0"
@@ -31,7 +30,6 @@ chrono = { version = "0.4", features = ["serde"] }
 russh = "0.63"
 russh-sftp = "2.4"
 async-trait = "0.1"
-ssh-key = { version = "0.6", features = ["ed25519", "rsa", "encryption"] }
 base64 = "0.22"
 png = "0.17"
 sha2 = "0.10"

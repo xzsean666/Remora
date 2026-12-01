@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo } from "react";
 import Papa from "papaparse";
 import { DataTableViewer, type ColumnDef } from "./DataTableViewer";
 import type { EditorTab } from "../../stores/editorStore";
@@ -9,12 +9,10 @@ interface CsvViewerProps {
 }
 
 export const CsvViewer: React.FC<CsvViewerProps> = ({ tab }) => {
-  const [parseError, setParseError] = useState<string | null>(null);
-
   // Parse CSV content using PapaParse
-  const { columns, data, delimiter } = useMemo(() => {
+  const { columns, data, delimiter, parseError } = useMemo(() => {
     if (!tab.content) {
-      return { columns: [], data: [], delimiter: "," };
+      return { columns: [], data: [], delimiter: ",", parseError: null as string | null };
     }
 
     try {
@@ -25,11 +23,13 @@ export const CsvViewer: React.FC<CsvViewerProps> = ({ tab }) => {
       });
 
       if (parsed.errors && parsed.errors.length > 0 && parsed.data.length === 0) {
-        setParseError(parsed.errors[0]?.message || "Failed to parse CSV format");
-        return { columns: [], data: [], delimiter: "," };
+        return {
+          columns: [],
+          data: [],
+          delimiter: ",",
+          parseError: parsed.errors[0]?.message || "Failed to parse CSV format",
+        };
       }
-
-      setParseError(null);
 
       const fieldNames = parsed.meta.fields || [];
       const inferredColumns: ColumnDef[] = fieldNames.map((name) => {
@@ -56,10 +56,15 @@ export const CsvViewer: React.FC<CsvViewerProps> = ({ tab }) => {
         columns: inferredColumns,
         data: parsed.data,
         delimiter: parsed.meta.delimiter || ",",
+        parseError: null as string | null,
       };
     } catch (e: any) {
-      setParseError(e?.message || "Error parsing CSV file");
-      return { columns: [], data: [], delimiter: "," };
+      return {
+        columns: [],
+        data: [],
+        delimiter: ",",
+        parseError: e?.message || "Error parsing CSV file",
+      };
     }
   }, [tab.content]);
 

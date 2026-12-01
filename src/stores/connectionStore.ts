@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { safeInvoke as invoke, isRunningInTauri, formatErrorMessage } from "../utils/tauriBridge";
+import { connectServerWithTofu } from "../utils/sshConnect";
 import { listen } from "@tauri-apps/api/event";
 
 export type ConnectionStatus =
@@ -60,7 +61,6 @@ interface ConnectionState {
     status: ConnectionStatus,
     detail?: { attempt?: number; error?: string }
   ) => void;
-  setConnectedServer: (id: string | null, name?: string | null, proxy?: string | null) => void;
   syncConnectionStates: () => Promise<void>;
   reconnect: (serverId?: string) => Promise<void>;
   initListener: () => Promise<() => void>;
@@ -218,27 +218,6 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
     });
   },
 
-  setConnectedServer: (id, name = null, proxy = null) => {
-    if (!id) {
-      get().setActiveServerId(null);
-      return;
-    }
-
-    if (name) {
-      get().registerServerMeta({
-        id,
-        name,
-        host: "",
-        port: 22,
-        username: "",
-        remoteProxy: proxy || undefined,
-      });
-    }
-
-    get().setServerState(id, "connected");
-    get().setActiveServerId(id);
-  },
-
   syncConnectionStates: async () => {
     try {
       const allStates = await invoke<Record<string, BackendConnectionState | string>>(
@@ -318,8 +297,19 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
     try {
       await invoke("reconnect_server", { serverId: targetId });
     } catch (err) {
+      const msg = formatErrorMessage(err);
+      if (msg.includes("HOST_KEY_UNVERIFIED|") || msg.includes("HOST_KEY_MISMATCH|")) {
+        try {
+          await connectServerWithTofu(targetId);
+          get().setServerState(targetId, "connected");
+          return;
+        } catch (tofuErr) {
+          get().setServerState(targetId, "failed", { error: formatErrorMessage(tofuErr) });
+          return;
+        }
+      }
       console.error("Failed to trigger reconnect:", err);
-      get().setServerState(targetId, "failed", { error: formatErrorMessage(err) });
+      get().setServerState(targetId, "failed", { error: msg });
     }
   },
 

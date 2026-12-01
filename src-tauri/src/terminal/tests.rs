@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod tests {
+mod cases {
     use std::sync::Arc;
     use crate::connection::ConnectionManager;
     use crate::terminal::TerminalManager;
