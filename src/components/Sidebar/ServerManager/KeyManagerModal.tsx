@@ -20,6 +20,7 @@ export const KeyManagerModal: React.FC<KeyManagerModalProps> = ({
   const [privateKey, setPrivateKey] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [confirmDeleteKeyId, setConfirmDeleteKeyId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -197,18 +198,37 @@ export const KeyManagerModal: React.FC<KeyManagerModalProps> = ({
                             Select
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (confirm(`Delete private key "${k.name}"?`)) {
-                              deleteKey(k.id);
-                            }
-                          }}
-                          title="Delete Key"
-                          className="p-1.5 text-vscode-textMuted hover:text-rose-400 hover:bg-vscode-hover rounded transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {confirmDeleteKeyId === k.id ? (
+                          <div className="flex items-center gap-1 bg-rose-950/60 border border-rose-500/40 rounded px-1.5 py-0.5 text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteKeyId(null);
+                                deleteKey(k.id);
+                              }}
+                              className="text-rose-300 hover:text-white font-semibold cursor-pointer"
+                            >
+                              删除?
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteKeyId(null)}
+                              className="text-vscode-textMuted hover:text-white cursor-pointer"
+                              title="取消"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteKeyId(k.id)}
+                            title="Delete Key"
+                            className="p-1.5 text-vscode-textMuted hover:text-rose-400 hover:bg-vscode-hover rounded transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}

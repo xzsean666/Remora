@@ -51,11 +51,12 @@ interface FileTreeState {
   loadingPaths: string[];
   dirErrors: Record<string, string>;
   dragOverPath: string | null;
+  renamingPath: string | null;
   deleteTarget: { path: string; name: string; isDir: boolean; paths?: string[] } | null;
 
   setRoot: (serverId: string, rootPath: string, serverName?: string) => Promise<void>;
   switchServer: (serverId: string | null) => Promise<void>;
-  closeWorkspace: () => void;
+  closeWorkspace: () => Promise<void>;
   loadRecentProjects: () => Promise<void>;
   removeRecentProject: (id: string) => Promise<void>;
   loadDirectory: (dirPath: string, silent?: boolean) => Promise<void>;
@@ -76,6 +77,7 @@ interface FileTreeState {
   setClipboard: (clipboard: TreeClipboard | null) => void;
   copySelectedItemsToClipboard: (serverId: string) => Promise<boolean>;
   setDragOverPath: (path: string | null) => void;
+  setRenamingPath: (path: string | null) => void;
   requestDelete: (path: string, name: string, isDir: boolean, allSelected?: boolean) => void;
   cancelDelete: () => void;
   confirmDelete: (permanent: boolean) => Promise<void>;
@@ -126,6 +128,7 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
   loadingPaths: [],
   dirErrors: {},
   dragOverPath: null,
+  renamingPath: null,
   deleteTarget: null,
 
   restoreLastWorkspace: async () => {
@@ -167,6 +170,14 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
     const cleanPath = rootPath.length > 1 && rootPath.endsWith("/") ? rootPath.slice(0, -1) : rootPath;
     const projectName = cleanPath.split("/").filter(Boolean).pop() || cleanPath;
 
+    const currentState = get();
+    if (currentState.rootPath && (currentState.currentServerId !== serverId || currentState.rootPath !== cleanPath)) {
+      const canProceed = await useEditorStore
+        .getState()
+        .confirmDiscardOrSaveAll("切换工作区前保存更改？", "打开新项目将关闭当前打开的标签页。");
+      if (!canProceed) return;
+    }
+
     set((state) => ({
       currentServerId: serverId,
       rootPath: cleanPath,
@@ -176,6 +187,7 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
       selectedPath: null,
       selectedPaths: [],
       lastSelectedPath: null,
+      renamingPath: null,
       loadingPaths: [cleanPath],
       dirErrors: {},
     }));
@@ -184,7 +196,7 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
 
     // Reset layout & editor tabs for the new project:
     // Only open file explorer and terminal by default; close old file tabs and hide editor until a file is clicked.
-    useEditorStore.getState().closeAllTabs();
+    useEditorStore.getState().forceCloseAllTabs();
     const layout = useLayoutStore.getState();
     layout.setEditorOpen(false);
     layout.setTerminalOpen(true);
@@ -278,7 +290,13 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
     }
   },
 
-  closeWorkspace: () => {
+  closeWorkspace: async () => {
+    const canProceed = await useEditorStore
+      .getState()
+      .confirmDiscardOrSaveAll("关闭工作区前保存更改？", "关闭当前工作区将清空未保存的编辑器内容。");
+    if (!canProceed) return;
+
+    useEditorStore.getState().forceCloseAllTabs();
     const { currentServerId, serverRoots } = get();
     const updatedRoots = { ...serverRoots };
     if (currentServerId) {
@@ -298,6 +316,7 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
       selectedPath: null,
       selectedPaths: [],
       lastSelectedPath: null,
+      renamingPath: null,
       loadingPaths: [],
       dirErrors: {},
     });
@@ -521,6 +540,10 @@ export const useFileTreeStore = create<FileTreeState>((set, get) => ({
 
   setDragOverPath: (path: string | null) => {
     set({ dragOverPath: path });
+  },
+
+  setRenamingPath: (path: string | null) => {
+    set({ renamingPath: path });
   },
 
   checkFileExists: async (serverId: string, remotePath: string): Promise<boolean> => {

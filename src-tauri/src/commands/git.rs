@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 use tauri::State;
 use crate::core::{shell_quote, shell_quote_path, validate_git_ref, AppError, Result};
@@ -108,100 +109,38 @@ fn sanitize_git_file_arg(file_path: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
-#[tauri::command]
-pub async fn git_get_status(
-    server_id: String,
-    repo_path: String,
-    state: State<'_, Arc<AppState>>,
-) -> Result<GitStatusResult> {
-    let quoted_path = shell_quote_path(&repo_path);
-    // Single-pass git status --porcelain=v1 --ignored -uall outputs both changes and !! ignored entries
-    let cmd = format!(
-        r#"if git -C {path} rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    echo "===IS_REPO==="
-    CUR_B=$(git -C {path} branch --show-current 2>/dev/null || git -C {path} rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
-    echo "$CUR_B"
-    echo "===UPSTREAM==="
-    UPSTREAM=$(git -C {path} rev-parse --abbrev-ref @{{upstream}} 2>/dev/null || echo "")
-    echo "$UPSTREAM"
-    echo "===AHEAD_BEHIND==="
-    if [ -n "$UPSTREAM" ]; then
-        git -C {path} rev-list --left-right --count HEAD...@{{upstream}} 2>/dev/null || echo "0	0"
-    else
-        if [ -n "$CUR_B" ] && git -C {path} rev-parse --verify "origin/$CUR_B" >/dev/null 2>&1; then
-            git -C {path} rev-list --left-right --count HEAD..."origin/$CUR_B" 2>/dev/null || echo "0	0"
-        else
-            BASE=$(git -C {path} merge-base HEAD origin/main 2>/dev/null || git -C {path} merge-base HEAD origin/master 2>/dev/null || echo "")
-            if [ -n "$BASE" ]; then
-                CNT=$(git -C {path} rev-list --count "$BASE"..HEAD 2>/dev/null || echo 0)
-                echo "$CNT	0"
-            else
-                CNT=$(git -C {path} rev-list --count HEAD 2>/dev/null || echo 0)
-                echo "$CNT	0"
-            fi
-        fi
-    fi
-    echo "===OUTGOING==="
-    if [ -n "$UPSTREAM" ]; then
-        git -C {path} log @{{upstream}}..HEAD --format="%H%x09%h%x09%s%x09%an%x09%cr" -n 50 2>/dev/null || true
-    elif [ -n "$CUR_B" ] && git -C {path} rev-parse --verify "origin/$CUR_B" >/dev/null 2>&1; then
-        git -C {path} log origin/"$CUR_B"..HEAD --format="%H%x09%h%x09%s%x09%an%x09%cr" -n 50 2>/dev/null || true
-    elif [ -n "$BASE" ]; then
-        git -C {path} log "$BASE"..HEAD --format="%H%x09%h%x09%s%x09%an%x09%cr" -n 50 2>/dev/null || true
-    else
-        git -C {path} log -n 50 --format="%H%x09%h%x09%s%x09%an%x09%cr" 2>/dev/null || true
-    fi
-    echo "===INCOMING==="
-    if [ -n "$UPSTREAM" ]; then
-        git -C {path} log HEAD..@{{upstream}} --format="%H%x09%h%x09%s%x09%an%x09%cr" -n 20 2>/dev/null || true
-    fi
-    echo "===RECENT==="
-    git -C {path} log -n 5 --format="%H%x09%h%x09%s%x09%an%x09%cr" 2>/dev/null || true
-    echo "===BRANCHES==="
-    git -C {path} branch --list --no-color 2>/dev/null
-    echo "===STATUS==="
-    git -C {path} -c core.quotepath=false status --porcelain=v1 --ignored -uall 2>/dev/null || true
-else
-    echo "===NOT_REPO==="
-fi"#,
-        path = quoted_path
-    );
+fn empty_git_status_result(error: Option<String>) -> GitStatusResult {
+    GitStatusResult {
+        is_repo: false,
+        current_branch: None,
+        branches: Vec::new(),
+        changes: Vec::new(),
+        ignored: Vec::new(),
+        upstream: None,
+        ahead: 0,
+        behind: 0,
+        outgoing_commits: Vec::new(),
+        incoming_commits: Vec::new(),
+        recent_commits: Vec::new(),
+        error,
+    }
+}
 
-    let output = match state.connection.exec_command(&server_id, &cmd).await {
-        Ok(out) => out,
-        Err(e) => {
-            return Ok(GitStatusResult {
-                is_repo: false,
-                current_branch: None,
-                branches: Vec::new(),
-                changes: Vec::new(),
-                ignored: Vec::new(),
-                upstream: None,
-                ahead: 0,
-                behind: 0,
-                outgoing_commits: Vec::new(),
-                incoming_commits: Vec::new(),
-                recent_commits: Vec::new(),
-                error: Some(e.to_string()),
+pub fn parse_git_status_output(output: &str) -> GitStatusResult {
+    if !output.contains("===IS_REPO===") {
+        if let Some(pos) = output.find("===GIT_ERR===") {
+            let err_msg = output[pos + "===GIT_ERR===".len()..].trim();
+            return empty_git_status_result(if err_msg.is_empty() {
+                Some("Git 仓库状态检测失败".to_string())
+            } else {
+                Some(err_msg.to_string())
             });
         }
-    };
+        return empty_git_status_result(None);
+    }
 
-    if output.contains("===NOT_REPO===") || !output.contains("===IS_REPO===") {
-        return Ok(GitStatusResult {
-            is_repo: false,
-            current_branch: None,
-            branches: Vec::new(),
-            changes: Vec::new(),
-            ignored: Vec::new(),
-            upstream: None,
-            ahead: 0,
-            behind: 0,
-            outgoing_commits: Vec::new(),
-            incoming_commits: Vec::new(),
-            recent_commits: Vec::new(),
-            error: None,
-        });
+    if output.contains("===NOT_REPO===") {
+        return empty_git_status_result(None);
     }
 
     let mut current_branch = None;
@@ -212,8 +151,10 @@ fi"#,
     let mut incoming_commits = Vec::new();
     let mut recent_commits = Vec::new();
     let mut branches = Vec::new();
+    let mut branch_set = HashSet::new();
     let mut changes = Vec::new();
     let mut ignored = Vec::new();
+    let mut ignored_set = HashSet::new();
 
     let mut section = "";
     for line in output.lines() {
@@ -280,7 +221,7 @@ fi"#,
             "branches" => {
                 if !trimmed.is_empty() {
                     let clean_branch = trimmed.trim_start_matches('*').trim();
-                    if !clean_branch.is_empty() && !branches.contains(&clean_branch.to_string()) {
+                    if !clean_branch.is_empty() && branch_set.insert(clean_branch.to_string()) {
                         branches.push(clean_branch.to_string());
                     }
                 }
@@ -292,7 +233,7 @@ fi"#,
                         .trim_matches('"')
                         .trim_end_matches('/')
                         .to_string();
-                    if !ign_path.is_empty() && !ignored.contains(&ign_path) {
+                    if !ign_path.is_empty() && ignored_set.insert(ign_path.clone()) {
                         ignored.push(ign_path);
                     }
                 } else if let Some(change) = parse_porcelain_status_line(line) {
@@ -318,7 +259,7 @@ fi"#,
         behind = incoming_commits.len() as u32;
     }
 
-    Ok(GitStatusResult {
+    GitStatusResult {
         is_repo: true,
         current_branch,
         branches,
@@ -331,7 +272,95 @@ fi"#,
         incoming_commits,
         recent_commits,
         error: None,
-    })
+    }
+}
+
+#[tauri::command]
+pub async fn git_get_status(
+    server_id: String,
+    repo_path: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<GitStatusResult> {
+    let quoted_path = shell_quote_path(&repo_path);
+    // Prefer --ignored=matching so large ignored directories (node_modules, target, etc.)
+    // emit a single directory line instead of tens of thousands of child paths, while
+    // falling back to --ignored for older Git (< 2.16) releases.
+    let cmd = format!(
+        r#"PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"
+export PATH
+if git -C {path} rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    IS_WT=$(git -C {path} rev-parse --is-inside-work-tree 2>/dev/null || echo "")
+    if [ "$IS_WT" = "true" ]; then
+        echo "===IS_REPO==="
+        CUR_B=$(git -C {path} branch --show-current 2>/dev/null || git -C {path} rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
+        echo "$CUR_B"
+        echo "===UPSTREAM==="
+        UPSTREAM=$(git -C {path} rev-parse --abbrev-ref @{{upstream}} 2>/dev/null || echo "")
+        echo "$UPSTREAM"
+        echo "===AHEAD_BEHIND==="
+        if [ -n "$UPSTREAM" ]; then
+            git -C {path} rev-list --left-right --count HEAD...@{{upstream}} 2>/dev/null || echo "0	0"
+        else
+            if [ -n "$CUR_B" ] && git -C {path} rev-parse --verify "origin/$CUR_B" >/dev/null 2>&1; then
+                git -C {path} rev-list --left-right --count HEAD..."origin/$CUR_B" 2>/dev/null || echo "0	0"
+            else
+                BASE=$(git -C {path} merge-base HEAD origin/main 2>/dev/null || git -C {path} merge-base HEAD origin/master 2>/dev/null || echo "")
+                if [ -n "$BASE" ]; then
+                    CNT=$(git -C {path} rev-list --count "$BASE"..HEAD 2>/dev/null || echo 0)
+                    echo "$CNT	0"
+                else
+                    CNT=$(git -C {path} rev-list --count HEAD 2>/dev/null || echo 0)
+                    echo "$CNT	0"
+                fi
+            fi
+        fi
+        echo "===OUTGOING==="
+        if [ -n "$UPSTREAM" ]; then
+            git -C {path} log @{{upstream}}..HEAD --format="%H%x09%h%x09%s%x09%an%x09%cr" -n 50 2>/dev/null || true
+        elif [ -n "$CUR_B" ] && git -C {path} rev-parse --verify "origin/$CUR_B" >/dev/null 2>&1; then
+            git -C {path} log origin/"$CUR_B"..HEAD --format="%H%x09%h%x09%s%x09%an%x09%cr" -n 50 2>/dev/null || true
+        elif [ -n "$BASE" ]; then
+            git -C {path} log "$BASE"..HEAD --format="%H%x09%h%x09%s%x09%an%x09%cr" -n 50 2>/dev/null || true
+        else
+            git -C {path} log -n 50 --format="%H%x09%h%x09%s%x09%an%x09%cr" 2>/dev/null || true
+        fi
+        echo "===INCOMING==="
+        if [ -n "$UPSTREAM" ]; then
+            git -C {path} log HEAD..@{{upstream}} --format="%H%x09%h%x09%s%x09%an%x09%cr" -n 20 2>/dev/null || true
+        fi
+        echo "===RECENT==="
+        git -C {path} log -n 5 --format="%H%x09%h%x09%s%x09%an%x09%cr" 2>/dev/null || true
+        echo "===BRANCHES==="
+        git -C {path} branch --list --no-color 2>/dev/null
+        echo "===STATUS==="
+        (git -C {path} -c core.quotepath=false status --porcelain=v1 --ignored=matching -uall 2>/dev/null || git -C {path} -c core.quotepath=false status --porcelain=v1 --ignored -uall 2>/dev/null || true)
+    else
+        echo "===NOT_REPO==="
+    fi
+else
+    REV_ERR=$(git -C {path} rev-parse --is-inside-work-tree 2>&1 || true)
+    if printf "%s" "$REV_ERR" | grep -qi "dubious ownership"; then
+        echo "===GIT_ERR==="
+        printf "%s\n" "$REV_ERR"
+    else
+        echo "===NOT_REPO==="
+    fi
+fi"#,
+        path = quoted_path
+    );
+
+    let output = match state
+        .connection
+        .exec_command_with_timeout(&server_id, &cmd, std::time::Duration::from_secs(20))
+        .await
+    {
+        Ok(out) => out,
+        Err(e) => {
+            return Ok(empty_git_status_result(Some(e.to_string())));
+        }
+    };
+
+    Ok(parse_git_status_output(&output))
 }
 
 #[tauri::command]
@@ -896,5 +925,60 @@ github.com
         assert_eq!(untracked.status, "U");
 
         assert!(parse_porcelain_status_line("!! node_modules/").is_none());
+    }
+
+    #[test]
+    fn test_parse_git_status_output_repo_and_ignored_dedup() {
+        let sample = "\
+===IS_REPO===
+main
+===UPSTREAM===
+origin/main
+===AHEAD_BEHIND===
+1\t0
+===OUTGOING===
+===INCOMING===
+===RECENT===
+===BRANCHES===
+* main
+  dev
+===STATUS===
+ M src/App.tsx
+?? new.ts
+!! node_modules/
+!! node_modules/
+!! \"dist/\"
+";
+        let res = parse_git_status_output(sample);
+        assert!(res.is_repo);
+        assert!(res.error.is_none());
+        assert_eq!(res.current_branch.as_deref(), Some("main"));
+        assert_eq!(res.upstream.as_deref(), Some("origin/main"));
+        assert_eq!(res.ahead, 1);
+        assert_eq!(res.behind, 0);
+        assert_eq!(res.branches, vec!["main", "dev"]);
+        assert_eq!(res.changes.len(), 2);
+        assert_eq!(res.ignored, vec!["node_modules", "dist"]);
+    }
+
+    #[test]
+    fn test_parse_git_status_output_dubious_ownership_error() {
+        let sample = "\
+===GIT_ERR===
+fatal: detected dubious ownership in repository at '/ssd0/git/Remora'
+";
+        let res = parse_git_status_output(sample);
+        assert!(!res.is_repo);
+        assert!(res
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("dubious ownership")));
+    }
+
+    #[test]
+    fn test_parse_git_status_output_not_repo() {
+        let res = parse_git_status_output("===NOT_REPO===\n");
+        assert!(!res.is_repo);
+        assert!(res.error.is_none());
     }
 }

@@ -41,6 +41,16 @@ export interface ConflictInfo {
   message: string;
 }
 
+export interface PendingClosePrompt {
+  dirtyTabs: EditorTab[];
+  title: string;
+  description: string;
+  onProceed?: () => void;
+  resolve: (proceed: boolean) => void;
+}
+
+const savingTabKeys = new Set<string>();
+
 interface ReadFileResponse {
   content: string;
   mtime: number;
@@ -97,6 +107,7 @@ interface EditorState {
   activeTabKey: string | null;
   loading: boolean;
   conflictInfo: ConflictInfo | null;
+  pendingClosePrompt: PendingClosePrompt | null;
 
   openFile: (
     serverId: string,
@@ -107,6 +118,9 @@ interface EditorState {
   closeTab: (pathOrKey: string, serverId?: string) => void;
   closeOtherTabs: (pathOrKey: string, serverId?: string) => void;
   closeAllTabs: () => void;
+  forceCloseAllTabs: () => void;
+  confirmDiscardOrSaveAll: (title?: string, description?: string) => Promise<boolean>;
+  resolveClosePrompt: (action: "save" | "discard" | "cancel") => Promise<void>;
   setActiveTab: (pathOrKey: string, serverId?: string) => void;
   pinTab: (pathOrKey: string, serverId?: string) => void;
   updateContent: (pathOrKey: string, content: string, serverId?: string) => void;
@@ -131,6 +145,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   activeTabKey: null,
   loading: false,
   conflictInfo: null,
+  pendingClosePrompt: null,
 
   openFile: async (
     serverId: string,
@@ -415,26 +430,46 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
     const target = tabs[tabIndex];
     const targetKey = getTabKey(target.serverId, target.path);
-    clearEditorCache(targetKey);
 
-    const newTabs = tabs.filter((_, idx) => idx !== tabIndex);
-    let nextActiveTab: EditorTab | null = null;
+    const executeClose = () => {
+      const curr = get();
+      const idx = curr.tabs.findIndex((t) => getTabKey(t.serverId, t.path) === targetKey);
+      if (idx === -1) return;
+      clearEditorCache(targetKey);
+      const newTabs = curr.tabs.filter((_, i) => i !== idx);
+      let nextActiveTab: EditorTab | null = null;
 
-    if (activeTabKey === targetKey) {
-      if (newTabs.length > 0) {
-        nextActiveTab =
-          tabIndex >= newTabs.length ? newTabs[newTabs.length - 1] : newTabs[tabIndex];
+      if (curr.activeTabKey === targetKey) {
+        if (newTabs.length > 0) {
+          nextActiveTab = idx >= newTabs.length ? newTabs[newTabs.length - 1] : newTabs[idx];
+        }
+      } else {
+        nextActiveTab = newTabs.find((t) => getTabKey(t.serverId, t.path) === curr.activeTabKey) || null;
       }
-    } else {
-      nextActiveTab = newTabs.find((t) => getTabKey(t.serverId, t.path) === activeTabKey) || null;
+
+      set({
+        tabs: newTabs,
+        activeTabPath: nextActiveTab ? nextActiveTab.path : null,
+        activeTabServerId: nextActiveTab ? nextActiveTab.serverId : null,
+        activeTabKey: nextActiveTab ? getTabKey(nextActiveTab.serverId, nextActiveTab.path) : null,
+      });
+    };
+
+    if (target.isDirty) {
+      get().pendingClosePrompt?.resolve(false);
+      set({
+        pendingClosePrompt: {
+          dirtyTabs: [target],
+          title: "保存未保存的更改？",
+          description: `关闭「${target.name}」前，是否将当前修改保存到远程服务器？`,
+          onProceed: executeClose,
+          resolve: () => {},
+        },
+      });
+      return;
     }
 
-    set({
-      tabs: newTabs,
-      activeTabPath: nextActiveTab ? nextActiveTab.path : null,
-      activeTabServerId: nextActiveTab ? nextActiveTab.serverId : null,
-      activeTabKey: nextActiveTab ? getTabKey(nextActiveTab.serverId, nextActiveTab.path) : null,
-    });
+    executeClose();
   },
 
   closeOtherTabs: (pathOrKey: string, serverId?: string) => {
@@ -443,22 +478,44 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (keepIdx === -1) return;
     const keepTab = tabs[keepIdx];
     const keepKey = getTabKey(keepTab.serverId, keepTab.path);
+    const others = tabs.filter((_, idx) => idx !== keepIdx);
+    const dirtyOthers = others.filter((t) => t.isDirty);
 
-    tabs.forEach((t, idx) => {
-      if (idx !== keepIdx) {
-        clearEditorCache(getTabKey(t.serverId, t.path));
-      }
-    });
+    const executeCloseOthers = () => {
+      const curr = get();
+      const kept = curr.tabs.find((t) => getTabKey(t.serverId, t.path) === keepKey);
+      curr.tabs.forEach((t) => {
+        if (getTabKey(t.serverId, t.path) !== keepKey) {
+          clearEditorCache(getTabKey(t.serverId, t.path));
+        }
+      });
+      if (!kept) return;
+      set({
+        tabs: [kept],
+        activeTabPath: kept.path,
+        activeTabServerId: kept.serverId,
+        activeTabKey: keepKey,
+      });
+    };
 
-    set({
-      tabs: [keepTab],
-      activeTabPath: keepTab.path,
-      activeTabServerId: keepTab.serverId,
-      activeTabKey: keepKey,
-    });
+    if (dirtyOthers.length > 0) {
+      get().pendingClosePrompt?.resolve(false);
+      set({
+        pendingClosePrompt: {
+          dirtyTabs: dirtyOthers,
+          title: `保存 ${dirtyOthers.length} 个未保存的文件？`,
+          description: `关闭其他标签页前，是否先保存这些尚未保存的文件？`,
+          onProceed: executeCloseOthers,
+          resolve: () => {},
+        },
+      });
+      return;
+    }
+
+    executeCloseOthers();
   },
 
-  closeAllTabs: () => {
+  forceCloseAllTabs: () => {
     clearEditorCache();
     set({
       tabs: [],
@@ -466,6 +523,76 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       activeTabServerId: null,
       activeTabKey: null,
     });
+  },
+
+  closeAllTabs: () => {
+    const { tabs } = get();
+    const dirtyTabs = tabs.filter((t) => t.isDirty);
+    if (dirtyTabs.length > 0) {
+      get().pendingClosePrompt?.resolve(false);
+      set({
+        pendingClosePrompt: {
+          dirtyTabs,
+          title: `保存 ${dirtyTabs.length} 个未保存的文件？`,
+          description: "关闭全部标签页前，是否先保存这些尚未保存的更改？",
+          onProceed: () => get().forceCloseAllTabs(),
+          resolve: () => {},
+        },
+      });
+      return;
+    }
+    get().forceCloseAllTabs();
+  },
+
+  confirmDiscardOrSaveAll: (title?: string, description?: string) => {
+    const dirtyTabs = get().tabs.filter((t) => t.isDirty);
+    if (dirtyTabs.length === 0) {
+      return Promise.resolve(true);
+    }
+    get().pendingClosePrompt?.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      set({
+        pendingClosePrompt: {
+          dirtyTabs,
+          title: title || `有 ${dirtyTabs.length} 个未保存的文件`,
+          description:
+            description || "继续操作将关闭当前打开的编辑器标签，是否先保存更改？",
+          resolve,
+        },
+      });
+    });
+  },
+
+  resolveClosePrompt: async (action: "save" | "discard" | "cancel") => {
+    const prompt = get().pendingClosePrompt;
+    if (!prompt) return;
+
+    if (action === "cancel") {
+      set({ pendingClosePrompt: null });
+      prompt.resolve(false);
+      return;
+    }
+
+    if (action === "discard") {
+      set({ pendingClosePrompt: null });
+      prompt.onProceed?.();
+      prompt.resolve(true);
+      return;
+    }
+
+    // action === "save"
+    for (const tab of prompt.dirtyTabs) {
+      const ok = await get().saveFile(tab.path, false, tab.serverId);
+      if (!ok) {
+        set({ pendingClosePrompt: null });
+        prompt.resolve(false);
+        return;
+      }
+    }
+
+    set({ pendingClosePrompt: null });
+    prompt.onProceed?.();
+    prompt.resolve(true);
   },
 
   setActiveTab: (pathOrKey: string, serverId?: string) => {
@@ -518,9 +645,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const idx = findTabIndex(tabs, pathOrKey, serverId, activeTabKey);
     if (idx === -1) return false;
     const tab = tabs[idx];
+    const tabKey = getTabKey(tab.serverId, tab.path);
 
     if (!tab.isDirty && !forceOverwrite) return true;
+    if (savingTabKeys.has(tabKey)) return false;
 
+    savingTabKeys.add(tabKey);
     try {
       const res = await invoke<WriteFileResponse>("sftp_write_file", {
         serverId: tab.serverId,
@@ -555,8 +685,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           }),
           conflictInfo: null,
         }));
+        showClipboardToast(`已保存: ${tab.name}`, 1500, "success");
         return true;
       }
+      showClipboardToast(`保存失败: ${tab.name}`, 3500, "error");
       return false;
     } catch (err: unknown) {
       const errorMessage = formatErrorMessage(err);
@@ -569,10 +701,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             message: errorMessage,
           },
         });
+        showClipboardToast(`保存冲突 (${tab.name}): 远程文件已变更`, 3200, "warning");
       } else {
         console.error("Failed to save file via SFTP:", errorMessage);
+        showClipboardToast(`保存失败 (${tab.name}): ${errorMessage}`, 4000, "error");
       }
       return false;
+    } finally {
+      savingTabKeys.delete(tabKey);
     }
   },
 

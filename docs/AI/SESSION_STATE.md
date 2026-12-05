@@ -5,52 +5,61 @@
 ---
 
 ## 1. 当前目标与任务
-- **当前 Goal**: 完成全栈代码审计发现的全部安全加固、性能优化、代码质量治理（Clippy 零告警 + 模块拆分）、功能边界修复与高价值功能补齐
+- **当前 Goal**: 完成全面用户体验审计后的全量高性价比优化任务（P0/P1/P2）
 - **当前 Task**:
-  - 审计发现项全面升级优化 [DONE]
-- **当前状态**: DONE (`cargo clippy --all-targets -- -D warnings` 零警告/零错误通过，Rust 测试、TypeScript 检查、Vite 生产分包构建与 `dist/` 密钥泄露检查全部通过)
+  - 落地快捷键补全、保存与文件操作错误反馈、脏标签防误关保护、全局传输感知、文件树快捷键、服务器配置体验升级及原生弹窗消除 [DONE]
+- **当前状态**: DONE (`pnpm tsc --noEmit && pnpm build` 退出码 0 构建成功；`cargo test --manifest-path src-tauri/Cargo.toml` 62 项单元测试 + 1 项 E2E 测试全部通过)
 
 ---
 
 ## 2. 本次会话完成内容
 
-1. **Rust 后端模块化重构与 Clippy 零告警 (`src-tauri/src/`)**:
-   - 将原 3,000+ 行的 `lib.rs` 精简为 `AppState` 与装配入口，按领域拆分为 `src-tauri/src/commands/{mod,ai,clipboard,git,sftp,ssh,storage,system,terminal,transfer}.rs`。
-   - 为 `terminal_open` 提取 `TerminalOpenConfig`，重命名 `AuthType::parse`，派生 `ConnectionState::default`，清理全部 `module_inception` / `type_complexity` / `too_many_arguments` / `manual_strip` 等 Clippy 问题，达到 `cargo clippy --all-targets -- -D warnings` 零报错零警告。
+1. **快捷键补全与终端保护 (`App.tsx`, `ActivityBar.tsx`)**:
+   - 补齐此前界面已标注但未绑定的 `Ctrl+Shift+S`（服务器）、`Ctrl+Shift+T`（文件传输）、``Ctrl+` ``（终端开关），并新增 `Ctrl+B`（侧边栏开关）与 `Ctrl+W`（关闭当前标签页）；当焦点在终端内时自动放行 `Ctrl+B`（TMUX 前缀）与 `Ctrl+W`（Shell 删词）。
+   - 在 Settings 面板新增「快捷键速查 (Shortcuts)」卡片。
 
-2. **安全体系加固**:
-   - **`commands/ai.rs` + `AppState` + `aiCommitService.ts`**: 在 `AppState` 中复用开启 `redirect::Policy::none()` 的共享 `reqwest::Client`；在 `validate_ai_endpoint` 禁止内嵌凭据 (`@`)、封堵 `169.254.*` / `fe80:*` / `0.0.0.0` / metadata 主机等 SSRF 目标，并限制公网明文 `http://`（仅 localhost/LAN 自建放行 `http://`）；为响应流设置 2MB 上限；Tauri 桌面/移动端调用不再回传本地 Keyring 已保存的 `apiKey`。
-   - **`src-tauri/tauri.conf.json`**: 收紧 CSP `connect-src` 为 `'self' ipc: http://ipc.localhost https://ipc.localhost`。
-   - **`commands/clipboard.rs`**: 为 `read_clipboard_image_native` 与 PNG 编码新增 `4096x4096` / 64MB RGBA / 16MB PNG 上限保护。
-   - **`connectionStore.ts`**: `reconnect()` 遇到 `HOST_KEY_UNVERIFIED` / `HOST_KEY_MISMATCH` 时自动联动 `connectServerWithTofu` 弹窗确认。
-   - **`ServerManager.tsx` & `tauriBridge.ts`**: 清理个人示例 IP/账号占位符。
+2. **保存反馈、防重复提交与文件操作错误可见化 (`editorStore.ts`, `ProjectExplorer.tsx`, `FileTreeNode.tsx`)**:
+   - `editorStore.saveFile` 增加并发防重守卫 `savingTabKeys`，保存成功、冲突及 SFTP 写入失败均通过全局 Toast 明确反馈，不再静默吞错。
+   - 文件树新建、重命名、拖拽上传与内部移动异常均补齐 Toast 错误提示。
 
-3. **并发性能、传输可靠性与前端分包瘦身**:
-   - **`sftp/service.rs` & `transfer/manager.rs` & `commands/clipboard.rs`**: `SftpService` 与 `TransferManager` 改用无锁 `Arc<SftpSession>` 解除单服务器串行互斥锁阻塞，并在 `read_dir` 中通过 `JoinSet`（上限 16 并发）批量解析目录符号链接；目录上传前先预计算本地目录总字节数使进度条准确；传输中 SFTP 读写失败自动失效旧传输会话；默认目录单文件下载改用 `get_safe_local_download_path` 防静默覆盖；文件夹打包脚本增加 BSD/macOS/BusyBox `tar` 便携回退分支。
-   - **`commands/git.rs` & `GitPanel.tsx`**: 将原双次 `git status` 扫描合并为单趟 `status --porcelain=v1 --ignored -uall`；移除 `GitPanel.tsx` 重复 `fetchGhAuth` 调用。
-   - **`MarkdownViewer.tsx` & `vite.config.ts`**: 改用 `highlight.js/lib/core` 按需注册 24 种常用语言并消除渲染期 `Math.random()`；通过 `manualChunks` 将主包从 1.33MB 降至 414KB、`MarkdownViewer` 从 1.74MB 降至 757KB（产物总量 11MB -> 9.8MB）。
-   - **`SearchPanel.tsx` & `FileTreeNode.tsx` & `ProjectExplorer.tsx` & `editorStore.ts` & `ServerManager.tsx` & `TerminalTabBar.tsx`**: 预编译搜索高亮正则；移除树节点整数组 `selectedPaths` 订阅；限定 Explorer 全局粘贴快捷键仅在资源管理器激活且无弹窗时生效；为 `openFile` 失败增加 Toast 错误反馈；用非阻塞 Toast 与内联删除确认替换原生 `alert`/`confirm`。
+3. **未保存文件 (Dirty Tab) 防误关保护 (`UnsavedChangesModal.tsx`, `editorStore.ts`, `EditorArea.tsx`, `fileTreeStore.ts`, `App.tsx`)**:
+   - 新增暗色 `UnsavedChangesModal` 与 Promise 化确认机制，拦截单/多/全部标签关闭、工作区切换与关闭，以及 Tauri 桌面窗口关闭请求 (`onCloseRequested`)，支持「保存并继续 / 不保存 / 取消」。
 
-4. **功能补齐**:
-   - **VS Code 式 Git 分区暂存 (`git_stage` / `git_unstage` / `git_discard` + `GitPanel.tsx`)**: 新增 `STAGED CHANGES` 与 `CHANGES` 双分区，支持单文件/全量 Stage、Unstage 与带内联确认的 Discard。
-   - **工作区快速文件跳转 (`Ctrl+P` / `QuickOpenModal.tsx` + `list_workspace_files`)**: 支持模糊匹配、`rg`/`git ls-files`/`find` 远程索引与键盘上下键快速打开工作区任意文件。
+4. **全局传输感知 (`App.tsx`, `transferStore.ts`, `TransferPanel.tsx`, `ActivityBar.tsx`)**:
+   - 在 `App.tsx` 启动时即全局挂载单实例 `transfer-progress` 监听，传输完成/失败即刻弹出 Toast，并在 `ActivityBar` 的 Transfers 图标展示实时活跃传输数角标。
+
+5. **文件树键位、服务器配置与弹窗/细节一致性 (`fileTreeStore.ts`, `NewItemInput.tsx`, `ServerManager.tsx`, `OpenFolderModal.tsx`, `TmuxManagerModal.tsx`, `KeyManagerModal.tsx`, `QuickInputPanel.tsx`, `StatusBar.tsx`)**:
+   - 文件树新增 `F2` 重命名与 `Delete`（安全触发回收站弹窗）快捷键；`NewItemInput` 失焦时自动保留非空有效输入。
+   - `ServerManager` 弹窗新增「保存并连接」按钮，服务器卡片在 `failed` 状态展示错误详情与重试入口。
+   - 全面消除 `src/` 中全部原生 `alert()`/`confirm()` 弹窗，替换为 Toast / 内联错误与原地内联二次确认；`StatusBar` 仅对文本类文件展示 `UTF-8` / `LF`；精简 `OpenFolderModal` 冗长双语文案。
 
 ---
 
 ## 3. 修改与创建的文件
-- **新建文件**:
-  - Rust 命令模块: `src-tauri/src/commands/{mod,ai,clipboard,git,sftp,ssh,storage,system,terminal,transfer}.rs`
-  - 前端组件: `src/components/Common/QuickOpenModal.tsx`
+- **创建文件**:
+  - `src/components/Editor/UnsavedChangesModal.tsx`
 - **修改文件**:
-  - Rust: `src-tauri/src/{lib.rs,core/types.rs,connection/manager.rs,connection/state.rs,connection/tests.rs,overview/service.rs,security/keyring.rs,sftp/service.rs,sftp/tests.rs,storage/db.rs,storage/tests.rs,terminal/manager.rs,terminal/mod.rs,terminal/session.rs,terminal/tests.rs,transfer/manager.rs,transfer/tests.rs}`, `src-tauri/tauri.conf.json`
-  - Frontend & Build: `vite.config.ts`, `src/App.tsx`, `src/services/aiCommitService.ts`, `src/utils/tauriBridge.ts`, `src/stores/{connectionStore,editorStore,gitStore}.ts`, `src/components/Editor/MarkdownViewer.tsx`, `src/components/Sidebar/Git/GitPanel.tsx`, `src/components/Sidebar/ProjectExplorer/{FileTreeNode,ProjectExplorer}.tsx`, `src/components/Sidebar/Search/SearchPanel.tsx`, `src/components/Sidebar/ServerManager/ServerManager.tsx`, `src/components/Terminal/TerminalTabBar.tsx`
-  - Docs: `README.md`, `docs/AI/ARCHITECTURE.md`, `docs/AI/SESSION_STATE.md`
+  - `src/App.tsx`
+  - `src/components/ActivityBar/ActivityBar.tsx`
+  - `src/stores/editorStore.ts`
+  - `src/components/Editor/EditorArea.tsx`
+  - `src/stores/fileTreeStore.ts`
+  - `src/components/Sidebar/ProjectExplorer/ProjectExplorer.tsx`
+  - `src/components/Sidebar/ProjectExplorer/FileTreeNode.tsx`
+  - `src/components/Sidebar/ProjectExplorer/NewItemInput.tsx`
+  - `src/components/Sidebar/ProjectExplorer/OpenFolderModal.tsx`
+  - `src/stores/transferStore.ts`
+  - `src/components/Sidebar/TransferManager/TransferPanel.tsx`
+  - `src/components/Sidebar/ServerManager/ServerManager.tsx`
+  - `src/components/Sidebar/ServerManager/KeyManagerModal.tsx`
+  - `src/components/Terminal/TmuxManagerModal.tsx`
+  - `src/components/Sidebar/QuickInput/QuickInputPanel.tsx`
+  - `src/components/StatusBar/StatusBar.tsx`
+  - `docs/AI/SESSION_STATE.md`
 
 ---
 
 ## 4. 已运行的验证命令及结果
-- `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`: 通过（退出码 0，0 错误，0 警告）。
-- `cargo test --manifest-path src-tauri/Cargo.toml`: 通过（59 项单元测试 + 1 项 E2E 集成测试全通过，0 失败，0 跳过）。
-- `pnpm tsc --noEmit`: 通过（退出码 0，0 错误）。
-- `pnpm build`: 通过（退出码 0，32.80s 构建成功；`dist/assets` 9.8MB，主包 414.53 kB / gzip 101.69 kB）。
-- `dist/` 密钥泄露扫描: 通过（0 匹配）。
+- `rg -n "window\.alert|window\.confirm|\balert\(|\bconfirm\(" src/`: 退出码 1（零匹配，原生弹窗已全部清理）。
+- `pnpm tsc --noEmit && pnpm build`: 通过（退出码 0，`tsc` 0 错误，`vite build` 构建成功，耗时 46s）。
+- `cargo test --manifest-path src-tauri/Cargo.toml`: 通过（62 项单元测试 + 1 项 E2E 集成测试全通过，0 失败，0 跳过）。

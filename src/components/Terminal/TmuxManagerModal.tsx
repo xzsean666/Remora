@@ -72,6 +72,7 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
   const [customDir, setCustomDir] = useState(detectedCwd);
   const [isCreating, setIsCreating] = useState(false);
   const [deletingName, setDeletingName] = useState<string | null>(null);
+  const [confirmKillName, setConfirmKillName] = useState<string | null>(null);
   const wasOpenRef = React.useRef(false);
 
   const fetchSessions = useCallback(async () => {
@@ -156,11 +157,7 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
 
   const handleKillSession = async (sessionName: string) => {
     if (!effectiveServerId) return;
-    const confirmed = window.confirm(
-      `确定要终止 TMUX 会话 "${sessionName}" 吗？\n会话中运行的程序将会退出。`
-    );
-    if (!confirmed) return;
-
+    setConfirmKillName(null);
     setDeletingName(sessionName);
     setError(null);
     try {
@@ -397,15 +394,36 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
                         <span>进入</span>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => handleKillSession(s.name)}
-                        disabled={deletingName === s.name}
-                        title="销毁该会话"
-                        className="p-1.5 rounded hover:bg-red-950/50 text-gray-500 hover:text-red-400 transition-colors disabled:opacity-50"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {confirmKillName === s.name ? (
+                        <div className="flex items-center gap-1 bg-rose-950/60 border border-rose-500/50 rounded px-2 py-1 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => handleKillSession(s.name)}
+                            disabled={deletingName === s.name}
+                            className="text-rose-300 hover:text-white font-semibold cursor-pointer"
+                          >
+                            确认终止?
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmKillName(null)}
+                            className="text-gray-400 hover:text-white cursor-pointer"
+                            title="取消"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmKillName(s.name)}
+                          disabled={deletingName === s.name}
+                          title="销毁该会话"
+                          className="p-1.5 rounded hover:bg-red-950/50 text-gray-500 hover:text-red-400 transition-colors disabled:opacity-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { X, Circle, Save, Check, PanelTopClose } from "lucide-react";
+import { X, Circle, Save, Check, PanelTopClose, Search } from "lucide-react";
 import { useEditorStore } from "../../stores/editorStore";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useConnectionStore } from "../../stores/connectionStore";
@@ -95,6 +95,22 @@ export const EditorTabBar: React.FC = () => {
       </div>
 
       <div className="flex items-center px-2 flex-shrink-0 gap-1 border-l border-vscode-border/40">
+        {activeTab &&
+          (activeTab.fileType === "text" ||
+            activeTab.fileType === "markdown" ||
+            (activeTab.fileType === "csv" && activeTab.viewMode === "source") ||
+            (activeTab.fileType === "image" && activeTab.viewMode === "source") ||
+            !activeTab.fileType) && (
+            <button
+              onClick={() => window.dispatchEvent(new CustomEvent("remora:open-editor-search"))}
+              title="在当前文件中搜索 (Ctrl+F)"
+              className="px-2 py-1 rounded text-xs flex items-center gap-1 text-vscode-textBright bg-vscode-bg/70 hover:bg-vscode-activityBarActive hover:text-white border border-vscode-border/70 transition-colors cursor-pointer"
+            >
+              <Search className="w-3.5 h-3.5 text-sky-400 group-hover:text-white" />
+              {!isMobile && <span className="text-[11px]">查找</span>}
+            </button>
+          )}
+
         {activeTab && (activeTab.fileType !== "image" || activeTab.viewMode === "source") && (
           <button
             onClick={handleSave}

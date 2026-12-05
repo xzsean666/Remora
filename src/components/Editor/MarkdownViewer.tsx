@@ -72,6 +72,9 @@ import {
   FileText,
   X,
   PenLine,
+  Search,
+  ChevronUp,
+  ChevronDown,
 } from "lucide-react";
 import { EditorTab, useEditorStore } from "../../stores/editorStore";
 import { getTabKey } from "../../utils/editorCache";
@@ -291,26 +294,122 @@ function setMarkdownScrollCache(key: string, val: number) {
   markdownScrollCache.set(key, val);
 }
 
+function clearSearchMarks(root: HTMLElement | null) {
+  if (!root) return;
+  const marks = root.querySelectorAll("mark.md-search-highlight");
+  if (marks.length === 0) return;
+  const parents = new Set<Node>();
+  marks.forEach((mark) => {
+    const parent = mark.parentNode;
+    if (!parent) return;
+    parents.add(parent);
+    parent.replaceChild(document.createTextNode(mark.textContent || ""), mark);
+  });
+  parents.forEach((parent) => parent.normalize());
+}
+
 export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ tab }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const renderedRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const matchMarksRef = useRef<HTMLElement[]>([]);
   const [showToc, setShowToc] = useState(false);
   const [activeHeadingId, setActiveHeadingId] = useState<string>("");
   const [mermaidVersion, setMermaidVersion] = useState(0);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [isCaseSensitive, setIsCaseSensitive] = useState(false);
+  const [matchCount, setMatchCount] = useState(0);
+  const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
+  const currentMatchIndexRef = useRef(0);
+  currentMatchIndexRef.current = currentMatchIndex;
+  const shouldScrollOnHighlightRef = useRef(false);
   const { setMarkdownViewMode, saveActiveFile } = useEditorStore();
 
-  // Support Ctrl+S / Cmd+S save in MarkdownViewer
+  const openSearch = React.useCallback(() => {
+    shouldScrollOnHighlightRef.current = true;
+    setIsSearchOpen(true);
+    setTimeout(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    }, 10);
+  }, []);
+
+  const closeSearch = React.useCallback(() => {
+    setIsSearchOpen(false);
+    clearSearchMarks(renderedRef.current);
+    matchMarksRef.current = [];
+    setMatchCount(0);
+    setCurrentMatchIndex(0);
+  }, []);
+
+  const goToMatch = React.useCallback((delta: number) => {
+    const marks = matchMarksRef.current;
+    if (marks.length === 0) return;
+    setCurrentMatchIndex((prev) => {
+      const next = (prev + delta + marks.length) % marks.length;
+      marks.forEach((m, idx) => {
+        if (idx === next) {
+          m.classList.add("md-search-highlight-active");
+        } else {
+          m.classList.remove("md-search-highlight-active");
+        }
+      });
+      marks[next]?.scrollIntoView({ behavior: "smooth", block: "center" });
+      return next;
+    });
+  }, []);
+
+  // Support Ctrl+S / Cmd+S save and Ctrl+F / Cmd+F document search in MarkdownViewer
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const isMac = navigator.platform.toUpperCase().indexOf("MAC") >= 0;
       const modKey = isMac ? e.metaKey : e.ctrlKey;
       if (modKey && (e.key === "s" || e.key === "S")) {
+        // Avoid duplicate save when CodeMirror in split mode already handled Mod-s
+        const target = e.target as HTMLElement | null;
+        if (target?.closest(".cm-editor")) return;
         e.preventDefault();
         saveActiveFile();
+        return;
+      }
+      if (modKey && !e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F")) {
+        const target = e.target as HTMLElement | null;
+        if (
+          target?.closest(".cm-editor") ||
+          target?.closest(".xterm") ||
+          target?.closest("[data-terminal-container]") ||
+          target?.closest("aside") ||
+          document.querySelector(".fixed.inset-0")
+        ) {
+          return;
+        }
+        e.preventDefault();
+        openSearch();
+        return;
+      }
+      if (e.key === "Escape" && isSearchOpen) {
+        const target = e.target as HTMLElement | null;
+        if (target === searchInputRef.current || renderedRef.current?.contains(target)) {
+          e.preventDefault();
+          closeSearch();
+        }
       }
     };
+
+    const handleCustomOpenSearch = () => {
+      if (tab.viewMode !== "split") {
+        openSearch();
+      }
+    };
+
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [saveActiveFile]);
+    window.addEventListener("remora:open-editor-search", handleCustomOpenSearch);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("remora:open-editor-search", handleCustomOpenSearch);
+    };
+  }, [saveActiveFile, openSearch, closeSearch, isSearchOpen, tab.viewMode]);
 
   // Debounce content updates slightly so typing in Split mode stays smooth at 60fps
   const [debouncedContent, setDebouncedContent] = useState(tab.content);
@@ -653,6 +752,105 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ tab }) => {
     };
   }, [debouncedContent]);
 
+  // Highlight search matches safely in rendered Markdown DOM
+  useEffect(() => {
+    const root = renderedRef.current;
+    if (!root) return;
+
+    clearSearchMarks(root);
+    matchMarksRef.current = [];
+
+    const trimmed = searchQuery.trim();
+    if (!isSearchOpen || !trimmed) {
+      setMatchCount(0);
+      setCurrentMatchIndex(0);
+      return;
+    }
+
+    const needle = isCaseSensitive ? searchQuery : searchQuery.toLowerCase();
+    if (!needle) {
+      setMatchCount(0);
+      setCurrentMatchIndex(0);
+      return;
+    }
+
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => {
+        if (!node.nodeValue || !node.nodeValue.trim()) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        const parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        if (
+          parent.closest(
+            "svg, style, script, .mermaid-chart-area, .mermaid-block-header, .code-block-header, .hidden, .copy-code-btn, .toggle-mermaid-btn"
+          )
+        ) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+
+    const textNodes: Text[] = [];
+    let current = walker.nextNode();
+    while (current) {
+      textNodes.push(current as Text);
+      current = walker.nextNode();
+    }
+
+    const marks: HTMLElement[] = [];
+    const MAX_MARKS = 2000;
+
+    for (const textNode of textNodes) {
+      if (marks.length >= MAX_MARKS) break;
+      const rawText = textNode.nodeValue || "";
+      const haystack = isCaseSensitive ? rawText : rawText.toLowerCase();
+      let pos = haystack.indexOf(needle);
+      if (pos === -1) continue;
+
+      const fragment = document.createDocumentFragment();
+      let lastIdx = 0;
+
+      while (pos !== -1 && marks.length < MAX_MARKS) {
+        if (pos > lastIdx) {
+          fragment.appendChild(document.createTextNode(rawText.slice(lastIdx, pos)));
+        }
+        const mark = document.createElement("mark");
+        mark.className = "md-search-highlight";
+        mark.textContent = rawText.slice(pos, pos + needle.length);
+        fragment.appendChild(mark);
+        marks.push(mark);
+
+        lastIdx = pos + needle.length;
+        pos = haystack.indexOf(needle, lastIdx);
+      }
+
+      if (lastIdx < rawText.length) {
+        fragment.appendChild(document.createTextNode(rawText.slice(lastIdx)));
+      }
+      textNode.parentNode?.replaceChild(fragment, textNode);
+    }
+
+    matchMarksRef.current = marks;
+    setMatchCount(marks.length);
+
+    if (marks.length > 0) {
+      const targetIdx = shouldScrollOnHighlightRef.current
+        ? 0
+        : Math.min(currentMatchIndexRef.current, marks.length - 1);
+      setCurrentMatchIndex(targetIdx);
+      marks[targetIdx]?.classList.add("md-search-highlight-active");
+      if (shouldScrollOnHighlightRef.current) {
+        marks[targetIdx]?.scrollIntoView({ behavior: "smooth", block: "center" });
+        shouldScrollOnHighlightRef.current = false;
+      }
+    } else {
+      setCurrentMatchIndex(0);
+      shouldScrollOnHighlightRef.current = false;
+    }
+  }, [htmlContent, isSearchOpen, searchQuery, isCaseSensitive]);
+
   // Handle click delegation (Copy Code, Toggle Mermaid, Anchor scroll, External links)
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
@@ -891,33 +1089,149 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ tab }) => {
         .mermaid-chart-area svg text {
           font-family: inherit;
         }
+        mark.md-search-highlight {
+          background-color: rgba(250, 204, 21, 0.28);
+          color: #fef08a;
+          border-radius: 3px;
+          padding: 0 1px;
+          box-shadow: 0 0 0 1px rgba(250, 204, 21, 0.4);
+        }
+        mark.md-search-highlight.md-search-highlight-active {
+          background-color: #ea580c;
+          color: #ffffff;
+          font-weight: 600;
+          box-shadow: 0 0 0 2px rgba(251, 146, 60, 0.85);
+        }
       `}</style>
 
-      {/* Viewer Floating Tools (TOC Outline toggle & Edit Source) */}
-      <div className="absolute top-3 right-5 z-20 flex items-center gap-1.5 select-none animate-in fade-in duration-150">
-        {headings.length > 0 && (
+      {/* Viewer Floating Tools (Search, TOC Outline toggle & Edit Source) */}
+      <div
+        className={`absolute top-3 z-20 flex flex-col items-end gap-2 select-none animate-in fade-in duration-150 transition-all ${
+          showToc ? "right-[276px]" : "right-5"
+        }`}
+      >
+        <div className="flex items-center gap-1.5">
           <button
-            onClick={() => setShowToc(!showToc)}
-            className={`px-2.5 py-1 rounded-md text-xs flex items-center gap-1.5 border backdrop-blur-md transition-all shadow-sm ${
-              showToc
+            onClick={() => (isSearchOpen ? closeSearch() : openSearch())}
+            className={`px-2.5 py-1 rounded-md text-xs flex items-center gap-1.5 border backdrop-blur-md transition-all shadow-sm cursor-pointer ${
+              isSearchOpen
                 ? "bg-vscode-activityBarActive text-white border-vscode-activityBarActive/80 font-medium"
-                : "bg-vscode-sidebar/85 text-vscode-text border-vscode-border/80 hover:bg-vscode-hover hover:text-white"
+                : "bg-vscode-sidebar/90 text-vscode-textBright border-vscode-border/90 hover:bg-vscode-hover hover:text-white"
             }`}
-            title="查看文档大纲 (Table of Contents)"
+            title="在 Markdown 文档中搜索 (Ctrl+F)"
           >
-            <ListTree className="w-3.5 h-3.5" />
-            <span className="text-[11px]">大纲 ({headings.length})</span>
+            <Search className="w-3.5 h-3.5 text-sky-400" />
+            <span className="text-[11px]">搜索</span>
           </button>
-        )}
 
-        <button
-          onClick={() => setMarkdownViewMode(tab.path, "source", tab.serverId)}
-          className="px-2.5 py-1 rounded-md text-xs flex items-center gap-1.5 bg-vscode-sidebar/85 border border-vscode-border/80 text-vscode-text hover:bg-vscode-hover hover:text-white backdrop-blur-md transition-all shadow-sm"
-          title="切换至编辑模式 (Ctrl+E)"
-        >
-          <PenLine className="w-3.5 h-3.5 text-sky-400" />
-          <span className="text-[11px]">编辑源码</span>
-        </button>
+          {headings.length > 0 && (
+            <button
+              onClick={() => setShowToc(!showToc)}
+              className={`px-2.5 py-1 rounded-md text-xs flex items-center gap-1.5 border backdrop-blur-md transition-all shadow-sm cursor-pointer ${
+                showToc
+                  ? "bg-vscode-activityBarActive text-white border-vscode-activityBarActive/80 font-medium"
+                  : "bg-vscode-sidebar/85 text-vscode-text border-vscode-border/80 hover:bg-vscode-hover hover:text-white"
+              }`}
+              title="查看文档大纲 (Table of Contents)"
+            >
+              <ListTree className="w-3.5 h-3.5" />
+              <span className="text-[11px]">大纲 ({headings.length})</span>
+            </button>
+          )}
+
+          <button
+            onClick={() => setMarkdownViewMode(tab.path, "source", tab.serverId)}
+            className="px-2.5 py-1 rounded-md text-xs flex items-center gap-1.5 bg-vscode-sidebar/85 border border-vscode-border/80 text-vscode-text hover:bg-vscode-hover hover:text-white backdrop-blur-md transition-all shadow-sm cursor-pointer"
+            title="切换至编辑模式 (Ctrl+E)"
+          >
+            <PenLine className="w-3.5 h-3.5 text-sky-400" />
+            <span className="text-[11px]">编辑源码</span>
+          </button>
+        </div>
+
+        {/* Prominent In-Document Search Bar */}
+        {isSearchOpen && (
+          <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#252526]/95 border border-vscode-activityBarActive/70 shadow-2xl backdrop-blur-md w-[min(380px,calc(100vw-2.5rem))] animate-in fade-in slide-in-from-top-2 duration-150">
+            <Search className="w-4 h-4 text-vscode-activityBarActive flex-shrink-0" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => {
+                shouldScrollOnHighlightRef.current = true;
+                setSearchQuery(e.target.value);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  goToMatch(e.shiftKey ? -1 : 1);
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  closeSearch();
+                }
+              }}
+              placeholder="搜索文档内容 (Enter 下一个)..."
+              className="flex-1 min-w-0 h-7 bg-[#141414] border border-vscode-border focus:border-vscode-activityBarActive rounded-md px-2.5 text-[13px] text-vscode-textBright placeholder-vscode-textMuted/70 outline-hidden transition-colors"
+            />
+
+            <button
+              type="button"
+              onClick={() => {
+                shouldScrollOnHighlightRef.current = true;
+                setIsCaseSensitive((v) => !v);
+              }}
+              title="区分大小写"
+              className={`px-1.5 h-7 rounded text-xs font-mono transition-colors cursor-pointer flex-shrink-0 ${
+                isCaseSensitive
+                  ? "bg-vscode-activityBarActive text-white font-bold"
+                  : "text-vscode-textMuted hover:text-white hover:bg-white/10"
+              }`}
+            >
+              Aa
+            </button>
+
+            <span
+              className={`text-xs font-mono px-1.5 min-w-[46px] text-center flex-shrink-0 ${
+                searchQuery.trim() && matchCount === 0
+                  ? "text-rose-400 font-medium"
+                  : "text-vscode-textMuted"
+              }`}
+            >
+              {searchQuery.trim()
+                ? matchCount > 0
+                  ? `${currentMatchIndex + 1}/${matchCount}`
+                  : "0/0"
+                : ""}
+            </span>
+
+            <button
+              type="button"
+              onClick={() => goToMatch(-1)}
+              disabled={matchCount === 0}
+              title="上一个匹配 (Shift+Enter)"
+              className="p-1 rounded hover:bg-white/10 text-vscode-textBright disabled:opacity-30 cursor-pointer transition-colors"
+            >
+              <ChevronUp className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => goToMatch(1)}
+              disabled={matchCount === 0}
+              title="下一个匹配 (Enter)"
+              className="p-1 rounded hover:bg-white/10 text-vscode-textBright disabled:opacity-30 cursor-pointer transition-colors"
+            >
+              <ChevronDown className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={closeSearch}
+              title="关闭搜索 (Esc)"
+              className="p-1 rounded hover:bg-white/10 text-vscode-textMuted hover:text-white cursor-pointer transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Main Content Layout with optional TOC outline sidebar */}
@@ -930,6 +1244,7 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ tab }) => {
         >
           <div className="max-w-4xl mx-auto pb-16">
             <div
+              ref={renderedRef}
               className="markdown-rendered"
               dangerouslySetInnerHTML={{ __html: htmlContent as string }}
             />
@@ -998,7 +1313,8 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ tab }) => {
 
         <div className="flex items-center gap-2">
           <span className="text-[10px] text-vscode-textMuted/70">
-            按 <kbd className="px-1 py-0.2 bg-vscode-border/60 rounded font-mono text-[9px] text-vscode-textBright">Ctrl+E</kbd> 切换编辑
+            按 <kbd className="px-1 py-0.2 bg-vscode-border/60 rounded font-mono text-[9px] text-vscode-textBright">Ctrl+F</kbd> 搜索 ·{" "}
+            <kbd className="px-1 py-0.2 bg-vscode-border/60 rounded font-mono text-[9px] text-vscode-textBright">Ctrl+E</kbd> 切换编辑
           </span>
         </div>
       </div>

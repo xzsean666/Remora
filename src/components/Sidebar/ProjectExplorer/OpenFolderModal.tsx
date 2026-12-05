@@ -21,6 +21,7 @@ import {
   formatErrorMessage,
   sftpCanonicalize,
 } from "../../../utils/tauriBridge";
+import { showClipboardToast } from "../../../utils/clipboard";
 import { connectServerWithTofu } from "../../../utils/sshConnect";
 import { useFileTreeStore, RecentProject, FileEntry } from "../../../stores/fileTreeStore";
 import { useConnectionStore } from "../../../stores/connectionStore";
@@ -221,8 +222,10 @@ export const OpenFolderModal: React.FC<OpenFolderModalProps> = ({
       setServerState(selectedServerId, "connected");
       await loadDirectory(selectedServerId, pathInput || currentBrowsePath);
     } catch (err) {
-      setServerState(selectedServerId, "failed", { error: formatErrorMessage(err) });
-      alert(`Failed to connect to ${currentMeta?.name || selectedServerId}: ${formatErrorMessage(err)}`);
+      const msg = formatErrorMessage(err);
+      setServerState(selectedServerId, "failed", { error: msg });
+      setBrowserError(`连接 ${currentMeta?.name || selectedServerId} 失败: ${msg}`);
+      showClipboardToast(`连接失败: ${msg}`, 4000, "error");
     } finally {
       setIsConnecting(false);
     }
@@ -234,13 +237,13 @@ export const OpenFolderModal: React.FC<OpenFolderModalProps> = ({
     const srvId = overrideServerId || selectedServerId;
 
     if (!srvId) {
-      alert("No active SSH server selected.");
+      showClipboardToast("请先选择或激活 SSH 服务器", 2600, "warning");
       return;
     }
 
     const trimmedRaw = rawPath.trim();
     if (!trimmedRaw) {
-      alert("Please enter or select a valid remote directory path.");
+      showClipboardToast("请输入或选择有效的远程目录路径", 2600, "warning");
       return;
     }
 
@@ -256,8 +259,10 @@ export const OpenFolderModal: React.FC<OpenFolderModalProps> = ({
           await connectServerWithTofu(srvId);
           setServerState(srvId, "connected");
         } catch (err) {
-          setServerState(srvId, "failed", { error: formatErrorMessage(err) });
-          alert(`Failed to connect to ${targetServerMeta?.name || srvId}: ${formatErrorMessage(err)}`);
+          const msg = formatErrorMessage(err);
+          setServerState(srvId, "failed", { error: msg });
+          setBrowserError(`连接 ${targetServerMeta?.name || srvId} 失败: ${msg}`);
+          showClipboardToast(`连接失败: ${msg}`, 4000, "error");
           setIsConnecting(false);
           return;
         }
@@ -277,7 +282,9 @@ export const OpenFolderModal: React.FC<OpenFolderModalProps> = ({
       await setRoot(srvId, cleanPath, targetServerMeta?.name);
       onClose();
     } catch (err) {
-      alert(`Failed to open directory ${trimmedRaw}: ${formatErrorMessage(err)}`);
+      const msg = formatErrorMessage(err);
+      setBrowserError(`打开目录 ${trimmedRaw} 失败: ${msg}`);
+      showClipboardToast(`打开目录失败: ${msg}`, 4000, "error");
     } finally {
       setIsConnecting(false);
     }
@@ -346,7 +353,7 @@ export const OpenFolderModal: React.FC<OpenFolderModalProps> = ({
             }`}
           >
             <Compass className="w-3.5 h-3.5" />
-            <span>Browse Folders (远程文件夹浏览器)</span>
+            <span>浏览远程目录</span>
           </button>
           <button
             type="button"
@@ -358,7 +365,7 @@ export const OpenFolderModal: React.FC<OpenFolderModalProps> = ({
             }`}
           >
             <Clock className="w-3.5 h-3.5" />
-            <span>Recent Projects (最近项目看板)</span>
+            <span>最近项目</span>
             {activeRecentProjects.length > 0 && (
               <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-vscode-border text-vscode-textMuted">
                 {activeRecentProjects.length}
@@ -786,7 +793,7 @@ export const OpenFolderModal: React.FC<OpenFolderModalProps> = ({
         {/* Action Footer */}
         <div className="px-5 py-3 border-t border-vscode-border/60 bg-vscode-bg/80 flex items-center justify-between gap-3 flex-shrink-0">
           <div className="min-w-0 flex-1 flex items-center gap-1.5 text-xs text-vscode-textMuted truncate">
-            <span className="font-medium text-vscode-textBright flex-shrink-0">Selected / 已选路径:</span>
+            <span className="font-medium text-vscode-textBright flex-shrink-0">已选路径:</span>
             <span className="font-mono text-white text-xs truncate bg-vscode-selected/20 px-2 py-0.5 rounded border border-vscode-border">
               {selectedFolderPath || pathInput || currentBrowsePath}
             </span>

@@ -112,6 +112,7 @@ export const ServerManager: React.FC = () => {
   } = useFileTreeStore();
   const {
     serverStates,
+    serverDetails,
     activeServerId,
     setServersList,
     setActiveServerId,
@@ -212,11 +213,10 @@ export const ServerManager: React.FC = () => {
     setShowAddModal(true);
   };
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveServerConfig = async (): Promise<ServerConfig | null> => {
     if (!name || !host || !username) {
       showClipboardToast("Please fill in Server Name, Host and Username", 3000, "warning");
-      return;
+      return null;
     }
 
     const existingServer = editingServerId ? servers.find((s) => s.id === editingServerId) : null;
@@ -244,8 +244,22 @@ export const ServerManager: React.FC = () => {
       setShowAddModal(false);
       resetForm();
       showClipboardToast("Server configuration saved", 2000, "success");
+      return newServer;
     } catch (err) {
       showClipboardToast(`Failed to save server: ${formatErrorMessage(err)}`, 3500, "error");
+      return null;
+    }
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveServerConfig();
+  };
+
+  const handleSaveAndConnect = async () => {
+    const saved = await saveServerConfig();
+    if (saved) {
+      await handleConnect(saved);
     }
   };
 
@@ -328,6 +342,7 @@ export const ServerManager: React.FC = () => {
       <div className="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-2">
         {servers.map((srv) => {
           const status = serverStates[srv.id] || "disconnected";
+          const srvError = serverDetails[srv.id]?.error;
           const isConnected = status === "connected";
           const isConnecting = status === "connecting" || connectingId === srv.id;
           const isActive = activeServerId === srv.id && isConnected;
@@ -459,6 +474,23 @@ export const ServerManager: React.FC = () => {
                   </span>
                 )}
               </div>
+
+              {/* Connection Error Details Banner */}
+              {status === "failed" && srvError && (
+                <div className="px-2 py-1.5 rounded-lg bg-rose-950/40 border border-rose-500/35 text-rose-200 text-[10.5px] flex items-start justify-between gap-2">
+                  <span className="font-mono break-all line-clamp-2 flex-1" title={srvError}>
+                    {srvError}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleConnect(srv)}
+                    disabled={isConnecting}
+                    className="px-1.5 py-0.5 rounded bg-rose-500/25 hover:bg-rose-500/40 text-white font-medium flex-shrink-0 cursor-pointer"
+                  >
+                    重试
+                  </button>
+                </div>
+              )}
 
               {/* Active Server Switch Row */}
               {isConnected && (
@@ -1000,8 +1032,16 @@ export const ServerManager: React.FC = () => {
                   Cancel
                 </button>
                 <button
+                  type="button"
+                  onClick={handleSaveAndConnect}
+                  className="px-3.5 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Wifi className="w-3.5 h-3.5" />
+                  <span>保存并连接</span>
+                </button>
+                <button
                   type="submit"
-                  className="px-4 py-1.5 rounded bg-vscode-activityBarActive text-white text-xs hover:brightness-110 font-medium transition-all shadow-xs"
+                  className="px-4 py-1.5 rounded bg-vscode-activityBarActive text-white text-xs hover:brightness-110 font-medium transition-all shadow-xs cursor-pointer"
                 >
                   {editingServerId ? "Update Server" : "Save Server"}
                 </button>

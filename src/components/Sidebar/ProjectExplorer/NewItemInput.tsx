@@ -14,22 +14,37 @@ export const NewItemInput: React.FC<NewItemInputProps> = ({
 }) => {
   const [value, setValue] = useState(initialValue);
   const inputRef = useRef<HTMLInputElement>(null);
+  const doneRef = useRef(false);
 
   useEffect(() => {
     inputRef.current?.focus();
     inputRef.current?.select();
   }, []);
 
+  const finishConfirm = () => {
+    if (doneRef.current) return;
+    doneRef.current = true;
+    const trimmed = value.trim();
+    if (trimmed && trimmed !== initialValue) {
+      onConfirm(trimmed);
+    } else {
+      onCancel();
+    }
+  };
+
+  const finishCancel = () => {
+    if (doneRef.current) return;
+    doneRef.current = true;
+    onCancel();
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter") {
-      const trimmed = value.trim();
-      if (trimmed) {
-        onConfirm(trimmed);
-      } else {
-        onCancel();
-      }
+      e.preventDefault();
+      finishConfirm();
     } else if (e.key === "Escape") {
-      onCancel();
+      e.preventDefault();
+      finishCancel();
     }
   };
 
@@ -40,7 +55,7 @@ export const NewItemInput: React.FC<NewItemInputProps> = ({
       value={value}
       onChange={(e) => setValue(e.target.value)}
       onKeyDown={handleKeyDown}
-      onBlur={onCancel}
+      onBlur={finishConfirm}
       className="w-full min-w-0 bg-vscode-bg border border-vscode-activityBarActive text-vscode-textBright text-xs px-1 py-0.5 rounded outline-none shadow-inner"
     />
   );

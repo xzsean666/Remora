@@ -3,7 +3,7 @@ import { Compartment, EditorState, Extension } from "@codemirror/state";
 import { EditorView, lineNumbers, highlightActiveLineGutter, highlightActiveLine, drawSelection, dropCursor, keymap } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { foldGutter, foldKeymap, bracketMatching, syntaxHighlighting, defaultHighlightStyle, LanguageDescription } from "@codemirror/language";
-import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
+import { highlightSelectionMatches, search, searchKeymap, openSearchPanel } from "@codemirror/search";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { languages } from "@codemirror/language-data";
 import { useEditorStore, EditorTab } from "../../stores/editorStore";
@@ -44,6 +44,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({ tab }) => {
       bracketMatching(),
       highlightActiveLine(),
       highlightSelectionMatches(),
+      search({ top: true }),
       langCompartment.current.of(langDesc?.support ? [langDesc.support] : []),
       syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
       oneDark,
@@ -70,6 +71,94 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({ tab }) => {
         ".cm-activeLineGutter": {
           backgroundColor: "rgba(255, 255, 255, 0.08)",
           color: "#c6c6c6",
+        },
+        ".cm-panels": {
+          backgroundColor: "#252526",
+          color: "#cccccc",
+          borderColor: "rgba(255, 255, 255, 0.12)",
+          zIndex: "20",
+        },
+        ".cm-panels.cm-panels-top": {
+          borderBottom: "1px solid rgba(0, 122, 204, 0.45)",
+          boxShadow: "0 4px 14px rgba(0, 0, 0, 0.35)",
+        },
+        ".cm-panel.cm-search": {
+          padding: "8px 12px",
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          gap: "6px",
+          fontSize: "12.5px",
+          fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+        },
+        ".cm-panel.cm-search input.cm-textfield": {
+          backgroundColor: "#141414",
+          color: "#f3f4f6",
+          border: "1px solid #3c3c3c",
+          borderRadius: "6px",
+          padding: "5px 10px",
+          fontSize: "13px",
+          minWidth: "210px",
+          outline: "none",
+          margin: "0",
+        },
+        ".cm-panel.cm-search input.cm-textfield:focus": {
+          borderColor: "#007acc",
+          boxShadow: "0 0 0 2px rgba(0, 122, 204, 0.3)",
+        },
+        ".cm-panel.cm-search button.cm-button": {
+          backgroundImage: "none",
+          backgroundColor: "#2d2d30",
+          color: "#e5e7eb",
+          border: "1px solid #454545",
+          borderRadius: "6px",
+          padding: "4px 10px",
+          fontSize: "12px",
+          cursor: "pointer",
+          margin: "0",
+          textTransform: "none",
+        },
+        ".cm-panel.cm-search button.cm-button:hover": {
+          backgroundColor: "#007acc",
+          borderColor: "#007acc",
+          color: "#ffffff",
+        },
+        ".cm-panel.cm-search label": {
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "4px",
+          fontSize: "12px",
+          color: "#cbd5e1",
+          padding: "2px 6px",
+          borderRadius: "4px",
+          cursor: "pointer",
+        },
+        ".cm-panel.cm-search label:hover": {
+          backgroundColor: "rgba(255, 255, 255, 0.06)",
+        },
+        ".cm-panel.cm-search button[name='close']": {
+          fontSize: "16px",
+          lineHeight: "1",
+          padding: "2px 8px",
+          color: "#9ca3af",
+          borderRadius: "4px",
+          cursor: "pointer",
+          top: "8px",
+          right: "8px",
+        },
+        ".cm-panel.cm-search button[name='close']:hover": {
+          backgroundColor: "rgba(255, 255, 255, 0.12)",
+          color: "#ffffff",
+        },
+        ".cm-searchMatch": {
+          backgroundColor: "rgba(250, 204, 21, 0.28)",
+          outline: "1px solid rgba(250, 204, 21, 0.45)",
+          borderRadius: "2px",
+        },
+        ".cm-searchMatch.cm-searchMatch-selected": {
+          backgroundColor: "rgba(234, 88, 12, 0.85)",
+          outline: "1px solid rgba(251, 146, 60, 0.95)",
+          color: "#ffffff",
         },
       }),
       keymap.of([
@@ -152,8 +241,17 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({ tab }) => {
       });
     }
 
+    const handleCustomOpenSearch = () => {
+      if (viewRef.current) {
+        openSearchPanel(viewRef.current);
+        viewRef.current.focus();
+      }
+    };
+    window.addEventListener("remora:open-editor-search", handleCustomOpenSearch);
+
     return () => {
       isMounted = false;
+      window.removeEventListener("remora:open-editor-search", handleCustomOpenSearch);
       if (viewRef.current) {
         setEditorCache(tabKey, {
           state: viewRef.current.state,

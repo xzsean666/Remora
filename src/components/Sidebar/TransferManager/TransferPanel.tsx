@@ -35,14 +35,7 @@ export const TransferPanel: React.FC = () => {
 
   useEffect(() => {
     fetchTransfers();
-    let unlistenFn: (() => void) | null = null;
-    listenProgress().then((unlisten) => {
-      unlistenFn = unlisten;
-    });
-
-    return () => {
-      if (unlistenFn) unlistenFn();
-    };
+    listenProgress();
   }, [fetchTransfers, listenProgress]);
 
   const activeCount = transfers.filter(

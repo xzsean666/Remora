@@ -5,6 +5,7 @@ import { useLayoutStore } from "../../stores/layoutStore";
 import { getTabKey } from "../../utils/editorCache";
 import { EditorTabBar } from "./EditorTabBar";
 import { ConflictModal } from "./ConflictModal";
+import { UnsavedChangesModal } from "./UnsavedChangesModal";
 import { ErrorBoundary } from "../Common/ErrorBoundary";
 
 const CodeEditor = lazy(() =>
@@ -367,6 +368,18 @@ export const EditorArea: React.FC = () => {
                   </kbd>
                 </div>
                 <div className="flex justify-between items-center px-2 py-1 bg-vscode-bg/60 rounded">
+                  <span>Quick Open File</span>
+                  <kbd className="px-1.5 py-0.5 bg-vscode-border/60 rounded font-mono text-[10px] text-vscode-textBright">
+                    Ctrl+P
+                  </kbd>
+                </div>
+                <div className="flex justify-between items-center px-2 py-1 bg-vscode-bg/60 rounded">
+                  <span>Global Search</span>
+                  <kbd className="px-1.5 py-0.5 bg-vscode-border/60 rounded font-mono text-[10px] text-vscode-textBright">
+                    Ctrl+Shift+F
+                  </kbd>
+                </div>
+                <div className="flex justify-between items-center px-2 py-1 bg-vscode-bg/60 rounded">
                   <span>Close Tab</span>
                   <kbd className="px-1.5 py-0.5 bg-vscode-border/60 rounded font-mono text-[10px] text-vscode-textBright">
                     Middle Click
@@ -388,6 +401,9 @@ export const EditorArea: React.FC = () => {
 
       {/* Conflict Dialog */}
       <ConflictModal />
+
+      {/* Unsaved Changes Confirmation Dialog */}
+      <UnsavedChangesModal />
     </div>
   );
 };

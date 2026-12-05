@@ -9,6 +9,7 @@ import { getFileIcon } from "../../../utils/fileIcons";
 import { NewItemInput } from "./NewItemInput";
 import { ContextMenu } from "../ContextMenu";
 import { copyTextToClipboard, showClipboardToast } from "../../../utils/clipboard";
+import { formatErrorMessage } from "../../../utils/tauriBridge";
 import { shellQuotePath } from "../../../utils/shell";
 
 interface FileTreeNodeProps {
@@ -146,7 +147,9 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
   }
 
   // Local interaction states
-  const [isRenaming, setIsRenaming] = useState(false);
+  const renamingPath = useFileTreeStore((s) => s.renamingPath);
+  const setRenamingPath = useFileTreeStore((s) => s.setRenamingPath);
+  const isRenaming = renamingPath === entry.path;
   const [creatingType, setCreatingType] = useState<"file" | "dir" | null>(null);
   const [contextMenuPos, setContextMenuPos] = useState<{ x: number; y: number } | null>(null);
 
@@ -289,12 +292,16 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
             <NewItemInput
               initialValue={entry.name}
               onConfirm={async (newName) => {
-                setIsRenaming(false);
+                setRenamingPath(null);
                 if (newName && newName !== entry.name) {
-                  await renameItem(entry.path, newName);
+                  try {
+                    await renameItem(entry.path, newName);
+                  } catch (err) {
+                    showClipboardToast(`重命名失败: ${formatErrorMessage(err)}`, 3500, "error");
+                  }
                 }
               }}
-              onCancel={() => setIsRenaming(false)}
+              onCancel={() => setRenamingPath(null)}
             />
           </div>
         ) : (
@@ -342,10 +349,18 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
                   onConfirm={async (name) => {
                     const type = creatingType;
                     setCreatingType(null);
-                    if (type === "file") {
-                      await createFile(entry.path, name);
-                    } else {
-                      await createDir(entry.path, name);
+                    try {
+                      if (type === "file") {
+                        await createFile(entry.path, name);
+                      } else {
+                        await createDir(entry.path, name);
+                      }
+                    } catch (err) {
+                      showClipboardToast(
+                        `${type === "file" ? "新建文件" : "新建文件夹"}失败: ${formatErrorMessage(err)}`,
+                        3500,
+                        "error"
+                      );
                     }
                   }}
                   onCancel={() => setCreatingType(null)}
@@ -433,7 +448,7 @@ export const FileTreeNode: React.FC<FileTreeNodeProps> = React.memo(({
               : undefined
           }
           onPaste={onPaste ? () => onPaste(entry.is_dir ? entry.path : parentPath) : undefined}
-          onRename={() => setIsRenaming(true)}
+          onRename={() => setRenamingPath(entry.path)}
           onDelete={() => requestDelete(entry.path, entry.name, entry.is_dir, true)}
           onRefresh={entry.is_dir ? () => refreshPath(entry.path) : undefined}
           onCopyPath={() => {

@@ -59,6 +59,7 @@ export type GitOperationType = "commit" | "push" | "pull" | "sync" | "fetch" | "
 
 interface GitState {
   isRepo: boolean;
+  activeRepoKey: string | null;
   currentBranch: string | null;
   branches: string[];
   changes: GitFileChange[];
@@ -97,6 +98,7 @@ interface GitState {
 
   setCommitMessage: (msg: string) => void;
   setCommitLang: (lang: "en" | "zh") => void;
+  resetStatus: () => void;
 
   fetchStatus: (serverId?: string, repoPath?: string) => Promise<void>;
   fetchRemote: (serverId?: string, repoPath?: string) => Promise<void>;
@@ -118,6 +120,34 @@ interface GitState {
   syncChanges: (serverId: string, repoPath: string) => Promise<void>;
   generateAiCommit: (serverId: string, repoPath: string) => Promise<void>;
 }
+
+function areGitChangesEqual(a: GitFileChange[], b: GitFileChange[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (
+      a[i].path !== b[i].path ||
+      a[i].status !== b[i].status ||
+      a[i].staged !== b[i].staged ||
+      a[i].unstaged !== b[i].unstaged ||
+      a[i].raw_status !== b[i].raw_status
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function areStringArraysEqual(a: string[], b: string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+let fetchStatusSeq = 0;
 
 function buildGitLookupMaps(changes: GitFileChange[], ignored: string[]) {
   const changeMap: Record<string, GitFileChange> = {};
@@ -148,6 +178,7 @@ function buildGitLookupMaps(changes: GitFileChange[], ignored: string[]) {
 
 export const useGitStore = create<GitState>((set, get) => ({
   isRepo: false,
+  activeRepoKey: null,
   currentBranch: null,
   branches: [],
   changes: [],
@@ -188,16 +219,49 @@ export const useGitStore = create<GitState>((set, get) => ({
     set({ commitLang: lang });
   },
 
+  resetStatus: () => {
+    fetchStatusSeq += 1;
+    set({
+      isRepo: false,
+      activeRepoKey: null,
+      currentBranch: null,
+      branches: [],
+      changes: [],
+      ignored: [],
+      changeMap: {},
+      dirtyDirMap: {},
+      ignoredMap: {},
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      outgoingCommits: [],
+      incomingCommits: [],
+      recentCommits: [],
+      loading: false,
+      error: null,
+    });
+  },
+
   fetchStatus: async (overrideServerId?: string, overridePath?: string) => {
     const serverId =
       overrideServerId ||
-      useConnectionStore.getState().activeServerId ||
-      useFileTreeStore.getState().currentServerId;
+      useFileTreeStore.getState().currentServerId ||
+      useConnectionStore.getState().activeServerId;
     const repoPath = overridePath || useFileTreeStore.getState().rootPath;
 
     if (!serverId || !repoPath) {
+      get().resetStatus();
+      return;
+    }
+
+    const seq = ++fetchStatusSeq;
+    const repoKey = `${serverId}::${repoPath}`;
+    const isSameRepo = get().activeRepoKey === repoKey;
+
+    if (!isSameRepo) {
       set({
         isRepo: false,
+        activeRepoKey: repoKey,
         currentBranch: null,
         branches: [],
         changes: [],
@@ -211,28 +275,90 @@ export const useGitStore = create<GitState>((set, get) => ({
         outgoingCommits: [],
         incomingCommits: [],
         recentCommits: [],
+        loading: true,
         error: null,
       });
-      return;
+    } else {
+      set({ loading: true, error: null });
     }
 
-    set({ loading: true, error: null });
-    try {
-      const res = await safeInvoke<GitStatusResult>("git_get_status", {
+    const invokeStatus = async () =>
+      await safeInvoke<GitStatusResult>("git_get_status", {
         serverId,
         repoPath,
       });
 
+    try {
+      let res = await invokeStatus();
+      if (seq !== fetchStatusSeq) return;
+
+      // Retry once on transient transport/channel errors when the server is connected
+      if (
+        res.error &&
+        !res.error.toLowerCase().includes("dubious ownership") &&
+        useConnectionStore.getState().isServerConnected(serverId)
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        if (seq !== fetchStatusSeq) return;
+        res = await invokeStatus();
+        if (seq !== fetchStatusSeq) return;
+      }
+
+      if (res.error) {
+        const prev = get();
+        if (isSameRepo && prev.isRepo) {
+          set({
+            error: res.error,
+            loading: false,
+          });
+        } else {
+          set({
+            isRepo: false,
+            activeRepoKey: repoKey,
+            currentBranch: null,
+            branches: [],
+            changes: [],
+            ignored: [],
+            changeMap: {},
+            dirtyDirMap: {},
+            ignoredMap: {},
+            upstream: null,
+            ahead: 0,
+            behind: 0,
+            outgoingCommits: [],
+            incomingCommits: [],
+            recentCommits: [],
+            error: res.error,
+            loading: false,
+          });
+        }
+        return;
+      }
+
+      const prev = get();
       const ignoredList = res.ignored || [];
       const changesList = res.changes || [];
-      const maps = buildGitLookupMaps(changesList, ignoredList);
+      const sameChangesAndIgnored =
+        isSameRepo &&
+        prev.isRepo === res.is_repo &&
+        areGitChangesEqual(prev.changes, changesList) &&
+        areStringArraysEqual(prev.ignored, ignoredList);
+
+      const maps = sameChangesAndIgnored
+        ? {
+            changeMap: prev.changeMap,
+            dirtyDirMap: prev.dirtyDirMap,
+            ignoredMap: prev.ignoredMap,
+          }
+        : buildGitLookupMaps(changesList, ignoredList);
 
       set({
         isRepo: res.is_repo,
+        activeRepoKey: repoKey,
         currentBranch: res.current_branch,
         branches: res.branches,
-        changes: changesList,
-        ignored: ignoredList,
+        changes: sameChangesAndIgnored ? prev.changes : changesList,
+        ignored: sameChangesAndIgnored ? prev.ignored : ignoredList,
         ...maps,
         upstream: res.upstream || null,
         ahead: res.ahead || 0,
@@ -240,22 +366,33 @@ export const useGitStore = create<GitState>((set, get) => ({
         outgoingCommits: res.outgoing_commits || [],
         incomingCommits: res.incoming_commits || [],
         recentCommits: res.recent_commits || [],
-        error: res.error || null,
+        error: null,
         loading: false,
       });
 
       // Also trigger background fetch for gh auth status
       get().fetchGhAuth(serverId);
     } catch (err: any) {
-      set({
-        isRepo: false,
-        ignored: [],
-        changeMap: {},
-        dirtyDirMap: {},
-        ignoredMap: {},
-        error: formatErrorMessage(err),
-        loading: false,
-      });
+      if (seq !== fetchStatusSeq) return;
+      const errMsg = formatErrorMessage(err);
+      const prev = get();
+      if (isSameRepo && prev.isRepo) {
+        set({
+          error: errMsg,
+          loading: false,
+        });
+      } else {
+        set({
+          isRepo: false,
+          activeRepoKey: repoKey,
+          ignored: [],
+          changeMap: {},
+          dirtyDirMap: {},
+          ignoredMap: {},
+          error: errMsg,
+          loading: false,
+        });
+      }
     }
   },
 

@@ -18,6 +18,7 @@ import {
   Layers,
   Upload,
   Download,
+  X,
 } from "lucide-react";
 import { useQuickSnippetStore } from "../../../stores/quickSnippetStore";
 import { QuickSnippet } from "../../../utils/tauriBridge";
@@ -61,6 +62,8 @@ export const QuickInputPanel: React.FC = () => {
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [activeGroupMenu, setActiveGroupMenu] = useState<string | null>(null);
+  const [confirmDeleteSnippetId, setConfirmDeleteSnippetId] = useState<string | null>(null);
+  const [confirmDeleteGroup, setConfirmDeleteGroup] = useState<string | null>(null);
 
   useEffect(() => {
     loadSnippets();
@@ -129,9 +132,7 @@ export const QuickInputPanel: React.FC = () => {
 
   const handleDeleteSnippet = (snippet: QuickSnippet, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (confirm(`确认删除快捷输入「${snippet.title}」吗？`)) {
-      deleteSnippet(snippet.id);
-    }
+    setConfirmDeleteSnippetId(snippet.id);
   };
 
   const handleOpenRenameGroup = (grp: string, e: React.MouseEvent) => {
@@ -145,9 +146,7 @@ export const QuickInputPanel: React.FC = () => {
   const handleDeleteGroup = (grp: string, e: React.MouseEvent) => {
     e.stopPropagation();
     setActiveGroupMenu(null);
-    if (confirm(`确认删除分组「${grp}」及其所属所有快捷输入吗？`)) {
-      deleteGroup(grp);
-    }
+    setConfirmDeleteGroup(grp);
   };
 
   const handleConfirmGroupModal = async (name: string) => {
@@ -405,24 +404,52 @@ export const QuickInputPanel: React.FC = () => {
 
                   {/* Group Action Tools */}
                   <div className="flex items-center gap-1 relative">
-                    <button
-                      title={`在「${grp}」分组中添加快捷输入`}
-                      onClick={() => handleCreateSnippetInGroup(grp)}
-                      className="p-1 rounded opacity-0 group-hover:opacity-100 hover:bg-vscode-hover text-vscode-textMuted hover:text-white transition-all cursor-pointer"
-                    >
-                      <Plus className="w-3 h-3" />
-                    </button>
+                    {confirmDeleteGroup === grp ? (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded px-1.5 py-0.5 text-[10px]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmDeleteGroup(null);
+                            deleteGroup(grp);
+                          }}
+                          className="text-rose-200 hover:text-white font-semibold cursor-pointer"
+                        >
+                          删分组?
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteGroup(null)}
+                          className="text-vscode-textMuted hover:text-white cursor-pointer"
+                          title="取消"
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          title={`在「${grp}」分组中添加快捷输入`}
+                          onClick={() => handleCreateSnippetInGroup(grp)}
+                          className="p-1 rounded opacity-0 group-hover:opacity-100 hover:bg-vscode-hover text-vscode-textMuted hover:text-white transition-all cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
 
-                    <button
-                      title="分组操作"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setActiveGroupMenu(isMenuOpen ? null : grp);
-                      }}
-                      className="p-1 rounded opacity-0 group-hover:opacity-100 hover:bg-vscode-hover text-vscode-textMuted hover:text-white transition-all cursor-pointer"
-                    >
-                      <MoreVertical className="w-3 h-3" />
-                    </button>
+                        <button
+                          title="分组操作"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveGroupMenu(isMenuOpen ? null : grp);
+                          }}
+                          className="p-1 rounded opacity-0 group-hover:opacity-100 hover:bg-vscode-hover text-vscode-textMuted hover:text-white transition-all cursor-pointer"
+                        >
+                          <MoreVertical className="w-3 h-3" />
+                        </button>
+                      </>
+                    )}
 
                     {/* Popover Dropdown Menu */}
                     {isMenuOpen && (
@@ -541,13 +568,39 @@ export const QuickInputPanel: React.FC = () => {
                               </button>
 
                               {/* Delete Button */}
-                              <button
-                                title="删除"
-                                onClick={(e) => handleDeleteSnippet(snippet, e)}
-                                className="p-1 rounded text-vscode-textMuted hover:text-red-400 hover:bg-red-950/40 transition-colors flex items-center justify-center cursor-pointer"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
+                              {confirmDeleteSnippetId === snippet.id ? (
+                                <div
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded px-1.5 py-0.5 text-[10px]"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConfirmDeleteSnippetId(null);
+                                      deleteSnippet(snippet.id);
+                                    }}
+                                    className="text-rose-200 hover:text-white font-semibold cursor-pointer"
+                                  >
+                                    删除?
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteSnippetId(null)}
+                                    className="text-vscode-textMuted hover:text-white cursor-pointer"
+                                    title="取消"
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  title="删除"
+                                  onClick={(e) => handleDeleteSnippet(snippet, e)}
+                                  className="p-1 rounded text-vscode-textMuted hover:text-red-400 hover:bg-red-950/40 transition-colors flex items-center justify-center cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )}
                             </div>
                           </div>
 

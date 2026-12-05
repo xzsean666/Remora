@@ -2,6 +2,7 @@ import React from "react";
 import { FolderTree, Search, Server, GitBranch, Zap, ArrowLeftRight, Settings, TerminalSquare, CopyPlus, FileCode } from "lucide-react";
 import { useLayoutStore, SidebarTab } from "../../stores/layoutStore";
 import { useGitStore } from "../../stores/gitStore";
+import { useTransferStore } from "../../stores/transferStore";
 import { createNewWindow } from "../../utils/tauriBridge";
 
 export const ActivityBar: React.FC = () => {
@@ -15,6 +16,10 @@ export const ActivityBar: React.FC = () => {
     toggleEditor,
   } = useLayoutStore();
   const { changes } = useGitStore();
+  const transfers = useTransferStore((s) => s.transfers);
+  const activeTransferCount = transfers.filter(
+    (t) => t.status === "transferring" || t.status === "pending"
+  ).length;
 
   const navItems: { id: SidebarTab; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: "explorer", label: "Project Explorer (Ctrl+Shift+E)", icon: <FolderTree className="w-5 h-5" /> },
@@ -27,7 +32,12 @@ export const ActivityBar: React.FC = () => {
     },
     { id: "servers", label: "SSH Servers (Ctrl+Shift+S)", icon: <Server className="w-5 h-5" /> },
     { id: "snippets", label: "Quick Inputs / 快捷命令 (Ctrl+Shift+K)", icon: <Zap className="w-5 h-5" /> },
-    { id: "transfers", label: "File Transfers (Ctrl+Shift+T)", icon: <ArrowLeftRight className="w-5 h-5" /> },
+    {
+      id: "transfers",
+      label: "File Transfers (Ctrl+Shift+T)",
+      icon: <ArrowLeftRight className="w-5 h-5" />,
+      badge: activeTransferCount > 0 ? activeTransferCount : undefined,
+    },
   ];
 
   return (
@@ -82,7 +92,7 @@ export const ActivityBar: React.FC = () => {
           <FileCode className="w-5 h-5" />
         </button>
         <button
-          title="Toggle Terminal Panel (`)"
+          title="Toggle Terminal Panel (Ctrl+`)"
           onClick={toggleTerminal}
           className={`p-2.5 rounded transition-colors w-10 h-10 flex items-center justify-center cursor-pointer ${
             isTerminalOpen

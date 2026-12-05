@@ -1,5 +1,5 @@
 import React from "react";
-import { Terminal, Wifi, WifiOff, Folder, RefreshCw, AlertCircle, Code2, GitBranch, Cpu, HardDrive, Database, Activity } from "lucide-react";
+import { Terminal, Wifi, WifiOff, Folder, RefreshCw, AlertCircle, Code2, GitBranch, Cpu, HardDrive, Database, Activity, Search } from "lucide-react";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useEditorStore } from "../../stores/editorStore";
@@ -139,6 +139,19 @@ export const StatusBar: React.FC<StatusBarProps> = ({ activePath }) => {
           </button>
         )}
 
+        {/* Quick Open Files Trigger */}
+        {activePath && (
+          <button
+            onClick={() => window.dispatchEvent(new CustomEvent("remora:open-quick-open"))}
+            className="flex items-center gap-1 bg-black/20 hover:bg-white/15 px-2 py-0.5 rounded cursor-pointer transition-colors text-slate-100 hover:text-white flex-shrink-0"
+            title="快速搜索工作区文件 (Ctrl+P)"
+          >
+            <Search className="w-3 h-3 text-sky-200 flex-shrink-0" />
+            <span className="text-[11px]">快搜</span>
+            <kbd className="text-[9px] px-1 rounded bg-white/15 font-mono">Ctrl+P</kbd>
+          </button>
+        )}
+
         {/* Git Branch Indicator */}
         {isRepo && currentBranch && (
           <button
@@ -209,7 +222,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({ activePath }) => {
           <span>{isTerminalOpen ? "Hide Terminal" : "Terminal"}</span>
         </button>
 
-        {/* Active File Language Indicator */}
+        {/* Active File Language & Encoding Indicator */}
         {languageName && (
           <div
             className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/10 transition-colors text-vscode-textBright font-mono text-[11px] cursor-default"
@@ -220,8 +233,16 @@ export const StatusBar: React.FC<StatusBarProps> = ({ activePath }) => {
           </div>
         )}
 
-        <span className="hidden sm:inline">UTF-8</span>
-        <span className="hidden sm:inline">LF</span>
+        {activeTab &&
+          (!activeTab.fileType ||
+            activeTab.fileType === "text" ||
+            activeTab.fileType === "markdown" ||
+            activeTab.fileType === "csv") && (
+            <>
+              <span className="hidden sm:inline">UTF-8</span>
+              <span className="hidden sm:inline">LF</span>
+            </>
+          )}
       </div>
     </footer>
   );

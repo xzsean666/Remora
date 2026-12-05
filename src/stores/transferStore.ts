@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { safeInvoke as invoke } from "../utils/tauriBridge";
+import { safeInvoke as invoke, isRunningInTauri } from "../utils/tauriBridge";
+import { showClipboardToast } from "../utils/clipboard";
 import { listen } from "@tauri-apps/api/event";
 
 export type TransferDirection = "upload" | "download";
@@ -35,6 +36,9 @@ interface TransferState {
   getDefaultDownloadDir: () => Promise<string>;
 }
 
+let globalProgressUnlisten: (() => void) | null = null;
+let globalProgressPromise: Promise<() => void> | null = null;
+
 export const useTransferStore = create<TransferState>((set, get) => ({
   transfers: [],
 
@@ -48,8 +52,21 @@ export const useTransferStore = create<TransferState>((set, get) => ({
   },
 
   listenProgress: async () => {
-    const unlisten = await listen<TransferItem>("transfer-progress", (event) => {
+    if (!isRunningInTauri()) {
+      return () => {};
+    }
+    if (globalProgressUnlisten) {
+      return globalProgressUnlisten;
+    }
+    if (globalProgressPromise) {
+      return await globalProgressPromise;
+    }
+
+    globalProgressPromise = listen<TransferItem>("transfer-progress", (event) => {
       const updatedItem = event.payload;
+      const prevItem = get().transfers.find((t) => t.id === updatedItem.id);
+      const prevStatus = prevItem?.status;
+
       set((state) => {
         const index = state.transfers.findIndex((t) => t.id === updatedItem.id);
         if (index >= 0) {
@@ -60,9 +77,26 @@ export const useTransferStore = create<TransferState>((set, get) => ({
           return { transfers: [updatedItem, ...state.transfers] };
         }
       });
+
+      if (prevStatus !== updatedItem.status) {
+        const verb = updatedItem.direction === "upload" ? "上传" : "下载";
+        if (updatedItem.status === "completed") {
+          showClipboardToast(`${verb}完成: ${updatedItem.filename}`, 2500, "success");
+        } else if (updatedItem.status === "failed") {
+          const detail = updatedItem.error_message ? ` (${updatedItem.error_message})` : "";
+          showClipboardToast(`${verb}失败: ${updatedItem.filename}${detail}`, 4200, "error");
+        }
+      }
+    }).then((unlisten) => {
+      globalProgressUnlisten = () => {
+        unlisten();
+        globalProgressUnlisten = null;
+        globalProgressPromise = null;
+      };
+      return globalProgressUnlisten;
     });
 
-    return unlisten;
+    return await globalProgressPromise;
   },
 
   uploadFile: async (serverId: string, localPath: string, remotePath: string) => {

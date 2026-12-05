@@ -164,6 +164,14 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
 
   const { setActiveSidebarTab } = useLayoutStore();
 
+  const targetServerId = currentServerId || activeServerId;
+  const isTargetServerConn = Boolean(
+    targetServerId && serverStates[targetServerId] === "connected"
+  );
+  const targetServerStatus = targetServerId
+    ? serverStates[targetServerId] || "disconnected"
+    : "disconnected";
+
   const [creatingType, setCreatingType] = useState<"file" | "dir" | null>(null);
   const [contextMenuPos, setContextMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [showOpenModal, setShowOpenModal] = useState(false);
@@ -265,24 +273,25 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
 
   const isVirtualized = flatTreeRows.length > VIRTUALIZE_THRESHOLD;
 
-  // Sync Git and .gitignore status whenever workspace or active server changes
+  // Sync Git and .gitignore status whenever workspace, target server, or SSH connection readiness changes
   useEffect(() => {
-    if (rootPath) {
-      const targetServer = currentServerId || activeServerId;
-      if (targetServer) {
-        useGitStore.getState().fetchStatus(targetServer, rootPath);
-      }
+    if (!rootPath || !targetServerId) {
+      useGitStore.getState().resetStatus();
+      return;
     }
-  }, [rootPath, currentServerId, activeServerId]);
+    if (!isTargetServerConn) {
+      return;
+    }
+    useGitStore.getState().fetchStatus(targetServerId, rootPath);
+  }, [rootPath, targetServerId, isTargetServerConn]);
 
   const handleRefresh = async () => {
     if (isRefreshing || !rootPath) return;
     setIsRefreshing(true);
     try {
       await refreshPath(rootPath, true);
-      const targetServer = currentServerId || activeServerId;
-      if (targetServer) {
-        await useGitStore.getState().fetchStatus(targetServer, rootPath);
+      if (targetServerId && isTargetServerConn) {
+        await useGitStore.getState().fetchStatus(targetServerId, rootPath);
       }
     } finally {
       setIsRefreshing(false);
@@ -330,6 +339,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
           await uploadFile(targetServer, localPath, destPath);
         } catch (err) {
           console.error(`Failed to upload ${localPath}:`, err);
+          showClipboardToast(`上传失败 (${filename}): ${formatErrorMessage(err)}`, 3500, "error");
         }
       }
     }
@@ -586,7 +596,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
       entry.is_dir &&
       (cleanTargetDir === entry.path || cleanTargetDir.startsWith(`${entry.path}/`))
     ) {
-      alert("Cannot move a folder into itself or its subfolder / 不能将文件夹移动到其自身或子文件夹中");
+      showClipboardToast("不能将文件夹移动到其自身或子文件夹中", 2800, "warning");
       return;
     }
 
@@ -605,7 +615,11 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
         },
       ]);
     } else {
-      await moveItem(entry.path, cleanTargetDir);
+      try {
+        await moveItem(entry.path, cleanTargetDir);
+      } catch (err) {
+        showClipboardToast(`移动失败: ${formatErrorMessage(err)}`, 3500, "error");
+      }
     }
   };
 
@@ -794,6 +808,31 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "F2" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        if (!isExplorerShortcutsEligible()) return;
+        const { selectedPaths, setRenamingPath } = useFileTreeStore.getState();
+        if (selectedPaths.length === 1) {
+          e.preventDefault();
+          setRenamingPath(selectedPaths[0]);
+        }
+        return;
+      }
+
+      if (e.key === "Delete" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (!isExplorerShortcutsEligible()) return;
+        const { selectedPaths, tree, rootPath: rPath, requestDelete } = useFileTreeStore.getState();
+        if (selectedPaths.length > 0) {
+          e.preventDefault();
+          const firstPath = selectedPaths[0];
+          const parts = firstPath.split("/");
+          const name = parts.pop() || firstPath;
+          const parent = parts.join("/") || rPath || "/";
+          const entry = tree[parent]?.find((item) => item.path === firstPath);
+          requestDelete(firstPath, name, entry ? entry.is_dir : false, true);
+        }
+        return;
+      }
+
       // Handle Ctrl+C / Cmd+C for file copying
       if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C")) {
         if (!isExplorerShortcutsEligible()) {
@@ -884,7 +923,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
       setActiveServerId(srvId);
     } catch (err) {
       setServerState(srvId, "failed", { error: formatErrorMessage(err) });
-      alert(`Connection failed: ${formatErrorMessage(err)}`);
+      showClipboardToast(`连接失败: ${formatErrorMessage(err)}`, 4000, "error");
     } finally {
       setConnectingServerId(null);
     }
@@ -904,7 +943,11 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
         setServerState(serverId, "connected");
       } catch (err) {
         setServerState(serverId, "failed", { error: formatErrorMessage(err) });
-        alert(`Failed to connect to ${serverName || serverId}: ${formatErrorMessage(err)}`);
+        showClipboardToast(
+          `连接 ${serverName || serverId} 失败: ${formatErrorMessage(err)}`,
+          4000,
+          "error"
+        );
         setConnectingServerId(null);
         return;
       }
@@ -1294,10 +1337,6 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
     }
   };
 
-  const targetServerId = currentServerId || activeServerId;
-  const isTargetServerConn = targetServerId ? isServerConnected(targetServerId) : false;
-  const targetServerStatus = targetServerId ? serverStates[targetServerId] || "disconnected" : "disconnected";
-
   return (
     <div className="flex flex-col h-full overflow-hidden select-none">
       {/* Explorer Section Title & Actions Header */}
@@ -1360,6 +1399,13 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
             <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin text-vscode-activityBarActive" : ""}`} />
           </button>
           <button
+            title="快速搜索并打开文件 (Ctrl+P)"
+            onClick={() => window.dispatchEvent(new CustomEvent("remora:open-quick-open"))}
+            className="p-1 hover:text-white hover:bg-vscode-hover rounded transition-colors text-sky-400 cursor-pointer"
+          >
+            <Search className="w-3.5 h-3.5" />
+          </button>
+          <button
             title={isFilterOpen ? "Close Filter / 关闭筛选" : "Filter Files / 快速筛选过滤文件"}
             onClick={() => {
               setIsFilterOpen((prev) => !prev);
@@ -1392,25 +1438,27 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
 
       {/* Explorer Quick Filter Bar */}
       {isFilterOpen && (
-        <div className="px-2 py-1 bg-vscode-sidebar/95 border-b border-vscode-border/50 flex items-center gap-1.5 flex-shrink-0">
-          <Search className="w-3.5 h-3.5 text-vscode-textMuted flex-shrink-0" />
-          <input
-            type="text"
-            value={filterQuery}
-            onChange={(e) => setFilterQuery(e.target.value)}
-            placeholder="Filter files (过滤文件名)..."
-            className="flex-1 bg-vscode-bg border border-vscode-border rounded px-1.5 py-0.5 text-[11px] text-vscode-textBright placeholder:text-vscode-textMuted/60 focus:outline-none focus:border-vscode-activityBarActive"
-            autoFocus
-          />
-          {filterQuery && (
-            <button
-              onClick={() => setFilterQuery("")}
-              className="text-vscode-textMuted hover:text-white p-0.5 rounded transition-colors"
-              title="Clear filter"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          )}
+        <div className="px-2 py-1.5 bg-[#202021] border-b border-vscode-border/60 flex items-center gap-1.5 flex-shrink-0">
+          <div className="flex-1 min-w-0 flex items-center gap-1.5 bg-[#141414] border border-vscode-border focus-within:border-vscode-activityBarActive focus-within:ring-1 focus-within:ring-vscode-activityBarActive/40 rounded-md px-2 py-1 transition-all">
+            <Search className="w-3.5 h-3.5 text-vscode-activityBarActive flex-shrink-0" />
+            <input
+              type="text"
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              placeholder="过滤文件树名称..."
+              className="flex-1 min-w-0 bg-transparent text-xs text-vscode-textBright placeholder:text-vscode-textMuted/60 focus:outline-none"
+              autoFocus
+            />
+            {filterQuery && (
+              <button
+                onClick={() => setFilterQuery("")}
+                className="text-vscode-textMuted hover:text-white p-0.5 rounded transition-colors cursor-pointer"
+                title="清空筛选"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -1474,10 +1522,18 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
                 onConfirm={async (name) => {
                   const type = creatingType;
                   setCreatingType(null);
-                  if (type === "file") {
-                    await createFile(rootPath, name);
-                  } else {
-                    await createDir(rootPath, name);
+                  try {
+                    if (type === "file") {
+                      await createFile(rootPath, name);
+                    } else {
+                      await createDir(rootPath, name);
+                    }
+                  } catch (err) {
+                    showClipboardToast(
+                      `${type === "file" ? "新建文件" : "新建文件夹"}失败: ${formatErrorMessage(err)}`,
+                      3500,
+                      "error"
+                    );
                   }
                 }}
                 onCancel={() => setCreatingType(null)}
@@ -1598,10 +1654,18 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
                                     const targetType = row.createType;
                                     const dirPath = row.dirPath;
                                     setCreatingInDir(null);
-                                    if (targetType === "file") {
-                                      await createFile(dirPath, name);
-                                    } else {
-                                      await createDir(dirPath, name);
+                                    try {
+                                      if (targetType === "file") {
+                                        await createFile(dirPath, name);
+                                      } else {
+                                        await createDir(dirPath, name);
+                                      }
+                                    } catch (err) {
+                                      showClipboardToast(
+                                        `${targetType === "file" ? "新建文件" : "新建文件夹"}失败: ${formatErrorMessage(err)}`,
+                                        3500,
+                                        "error"
+                                      );
                                     }
                                   }}
                                   onCancel={() => setCreatingInDir(null)}

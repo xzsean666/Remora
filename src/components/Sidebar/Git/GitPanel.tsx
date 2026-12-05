@@ -28,6 +28,7 @@ import {
   Plus,
   Minus,
   Undo2,
+  Loader2,
 } from "lucide-react";
 import { useGitStore, GitFileChange, GitCommitInfo } from "../../../stores/gitStore";
 import { useFileTreeStore } from "../../../stores/fileTreeStore";
@@ -106,7 +107,10 @@ export const GitPanel: React.FC = () => {
   const [confirmDiscardPath, setConfirmDiscardPath] = useState<string | null>(null);
 
   const ghMenuRef = useRef<HTMLDivElement>(null);
-  const effectiveServerId = activeServerId || currentServerId;
+  const effectiveServerId = currentServerId || activeServerId;
+  const isEffectiveServerConn = useConnectionStore((s) =>
+    Boolean(effectiveServerId && s.serverStates[effectiveServerId] === "connected")
+  );
 
   const stagedChanges = changes.filter((c) => c.staged);
   const unstagedChanges = changes.filter(
@@ -122,12 +126,13 @@ export const GitPanel: React.FC = () => {
     if (behind > 0) setIsIncomingOpen(true);
   }, [behind]);
 
-  // Auto-fetch status on server or rootPath change (fetchStatus already updates ghAuth)
+  // Auto-fetch status on server, rootPath, or connection readiness change (fetchStatus already updates ghAuth)
   useEffect(() => {
-    if (effectiveServerId && rootPath) {
-      fetchStatus(effectiveServerId, rootPath);
+    if (!effectiveServerId || !rootPath || !isEffectiveServerConn) {
+      return;
     }
-  }, [effectiveServerId, rootPath, fetchStatus]);
+    fetchStatus(effectiveServerId, rootPath);
+  }, [effectiveServerId, rootPath, isEffectiveServerConn, fetchStatus]);
 
   // Click outside to close gh dropdown menu
   useEffect(() => {
@@ -331,26 +336,52 @@ export const GitPanel: React.FC = () => {
             <p>请先在工作区打开一个远程目录</p>
           </div>
         ) : !isRepo ? (
-          <div className="p-6 text-center space-y-3">
-            <FolderGit2 className="w-8 h-8 text-vscode-textMuted/40 mx-auto" />
-            <p className="text-xs text-vscode-textMuted">
-              当前目录不是 Git 仓库
-            </p>
-            <p className="text-[11px] text-vscode-textMuted/70">
-              在终端中运行 <code className="bg-[#1e1e1e] px-1 py-0.5 rounded text-gray-300">git init</code> 即可初始化。
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setTerminalOpen(true);
-                if (isMobile) setMobileTab("terminal");
-              }}
-              className="px-3 py-1.5 rounded bg-[#333333] hover:bg-[#3e3e3e] text-vscode-textBright text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <Terminal className="w-3.5 h-3.5 text-amber-400" />
-              <span>打开终端</span>
-            </button>
-          </div>
+          loading ? (
+            <div className="p-6 text-center space-y-2.5 text-vscode-textMuted">
+              <Loader2 className="w-6 h-6 animate-spin text-vscode-activityBarActive mx-auto" />
+              <p className="text-xs">正在检测 Git 仓库状态...</p>
+            </div>
+          ) : error ? (
+            <div className="p-5 text-center space-y-3">
+              <AlertCircle className="w-7 h-7 text-amber-400/80 mx-auto" />
+              <p className="text-xs font-medium text-vscode-textBright">
+                Git 状态检测失败
+              </p>
+              <p className="text-[11px] text-rose-300/90 font-mono break-all bg-rose-500/10 border border-rose-500/20 rounded p-2 text-left">
+                {error}
+              </p>
+              <button
+                type="button"
+                onClick={handleRefresh}
+                disabled={!isEffectiveServerConn}
+                className="px-3 py-1.5 rounded bg-vscode-activityBarActive hover:brightness-110 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>重新检测</span>
+              </button>
+            </div>
+          ) : (
+            <div className="p-6 text-center space-y-3">
+              <FolderGit2 className="w-8 h-8 text-vscode-textMuted/40 mx-auto" />
+              <p className="text-xs text-vscode-textMuted">
+                当前目录不是 Git 仓库
+              </p>
+              <p className="text-[11px] text-vscode-textMuted/70">
+                在终端中运行 <code className="bg-[#1e1e1e] px-1 py-0.5 rounded text-gray-300">git init</code> 即可初始化。
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setTerminalOpen(true);
+                  if (isMobile) setMobileTab("terminal");
+                }}
+                className="px-3 py-1.5 rounded bg-[#333333] hover:bg-[#3e3e3e] text-vscode-textBright text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Terminal className="w-3.5 h-3.5 text-amber-400" />
+                <span>打开终端</span>
+              </button>
+            </div>
+          )
         ) : (
           <div className="flex flex-col h-full">
             {/* Branch & GitHub Account Toolbar */}

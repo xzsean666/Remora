@@ -69,6 +69,23 @@ export const SearchPanel: React.FC = () => {
     if (e.key === "Enter") {
       e.preventDefault();
       handleSearch();
+      return;
+    }
+    if (e.altKey && !e.ctrlKey && !e.metaKey) {
+      const k = e.key.toLowerCase();
+      if (k === "c") {
+        e.preventDefault();
+        toggleCaseSensitive();
+        if (query.trim()) setTimeout(handleSearch, 0);
+      } else if (k === "w") {
+        e.preventDefault();
+        toggleWholeWord();
+        if (query.trim()) setTimeout(handleSearch, 0);
+      } else if (k === "r") {
+        e.preventDefault();
+        toggleRegex();
+        if (query.trim()) setTimeout(handleSearch, 0);
+      }
     }
   };
 
@@ -114,7 +131,7 @@ export const SearchPanel: React.FC = () => {
           parts.push(
             <span
               key={match.index}
-              className="bg-[#613214] text-yellow-300 font-medium px-0.5 rounded-xs border border-yellow-600/50"
+              className="bg-amber-500/30 text-amber-200 font-semibold px-1 rounded-xs border border-amber-400/60"
             >
               {match[0]}
             </span>
@@ -145,7 +162,7 @@ export const SearchPanel: React.FC = () => {
       return (
         <>
           {content.slice(0, matchStart)}
-          <span className="bg-[#613214] text-yellow-300 font-medium px-0.5 rounded-xs border border-yellow-600/50">
+          <span className="bg-amber-500/30 text-amber-200 font-semibold px-1 rounded-xs border border-amber-400/60">
             {content.slice(matchStart, matchEnd)}
           </span>
           {content.slice(matchEnd)}
@@ -175,124 +192,146 @@ export const SearchPanel: React.FC = () => {
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-vscode-sidebar text-vscode-text select-none text-xs">
       {/* Top Controls Header */}
-      <div className="p-2 border-b border-vscode-border/40 flex flex-col gap-2">
-        {/* Search Input Box with Toggle Flags */}
-        <div className="relative flex items-center bg-[#3c3c3c]/60 border border-vscode-border rounded focus-within:border-vscode-activityBarActive transition-colors">
-          <Search className="w-3.5 h-3.5 text-vscode-textMuted/60 ml-2 flex-shrink-0" />
-          <input
-            ref={inputRef}
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder="Search (Press Enter to find)"
-            className="w-full bg-transparent px-2 py-1 text-xs text-vscode-textBright placeholder-vscode-textMuted/60 outline-hidden pr-24"
-          />
+      <div className="p-2.5 border-b border-vscode-border/60 flex flex-col gap-2 bg-[#202021]">
+        {/* Prominent Search Input Box + Primary Search Button */}
+        <div className="flex items-center gap-1.5">
+          <div className="flex-1 min-w-0 flex items-center bg-[#141414] border border-vscode-border/90 rounded-lg px-2.5 py-1.5 focus-within:border-vscode-activityBarActive focus-within:ring-2 focus-within:ring-vscode-activityBarActive/30 transition-all shadow-inner">
+            <Search className="w-4 h-4 text-vscode-activityBarActive mr-2 flex-shrink-0" />
+            <input
+              ref={inputRef}
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder="输入关键词全项目搜索 (Enter)..."
+              className="flex-1 min-w-0 bg-transparent text-[13px] text-vscode-textBright placeholder-vscode-textMuted/70 outline-hidden"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={clearSearch}
+                title="清空搜索"
+                className="p-1 text-vscode-textMuted hover:text-white rounded hover:bg-white/10 flex-shrink-0 cursor-pointer transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
 
-          {/* Quick Clear Button */}
-          {query && (
-            <button
-              onClick={clearSearch}
-              title="Clear Search"
-              className="p-1 text-vscode-textMuted hover:text-white rounded hover:bg-white/10"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={handleSearch}
+            disabled={searching || !query.trim()}
+            title="执行跨文件搜索 (Enter)"
+            className="px-3 py-1.5 rounded-lg bg-vscode-activityBarActive hover:brightness-110 text-white text-xs font-medium flex items-center gap-1 flex-shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-xs"
+          >
+            {searching ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Search className="w-3.5 h-3.5" />
+            )}
+            <span>搜索</span>
+          </button>
+        </div>
 
-          {/* VS Code Search Flag Buttons */}
-          <div className="flex items-center gap-0.5 mr-1 text-[11px] font-mono">
-            {/* Case Sensitive */}
+        {/* Dedicated Search Option Flags & Path Filters Row */}
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1 text-xs font-mono">
             <button
+              type="button"
               onClick={() => {
                 toggleCaseSensitive();
                 if (query.trim()) setTimeout(handleSearch, 0);
               }}
-              title="Match Case (Alt+C)"
-              className={`px-1 py-0.5 rounded cursor-pointer transition-colors ${
+              title="区分大小写 (Alt+C)"
+              className={`px-2 py-0.5 rounded border cursor-pointer transition-colors ${
                 isCaseSensitive
-                  ? "bg-vscode-activityBarActive text-white font-bold"
-                  : "text-vscode-textMuted hover:text-vscode-textBright hover:bg-white/10"
+                  ? "bg-vscode-activityBarActive border-vscode-activityBarActive text-white font-bold shadow-2xs"
+                  : "bg-vscode-bg/70 border-vscode-border/70 text-vscode-textMuted hover:text-vscode-textBright hover:bg-white/10"
               }`}
             >
               Aa
             </button>
 
-            {/* Whole Word */}
             <button
+              type="button"
               onClick={() => {
                 toggleWholeWord();
                 if (query.trim()) setTimeout(handleSearch, 0);
               }}
-              title="Match Whole Word (Alt+W)"
-              className={`px-1 py-0.5 rounded cursor-pointer transition-colors ${
+              title="全字匹配 (Alt+W)"
+              className={`px-2 py-0.5 rounded border cursor-pointer transition-colors ${
                 isWholeWord
-                  ? "bg-vscode-activityBarActive text-white font-bold"
-                  : "text-vscode-textMuted hover:text-vscode-textBright hover:bg-white/10"
+                  ? "bg-vscode-activityBarActive border-vscode-activityBarActive text-white font-bold shadow-2xs"
+                  : "bg-vscode-bg/70 border-vscode-border/70 text-vscode-textMuted hover:text-vscode-textBright hover:bg-white/10"
               }`}
             >
               \b
             </button>
 
-            {/* Regex */}
             <button
+              type="button"
               onClick={() => {
                 toggleRegex();
                 if (query.trim()) setTimeout(handleSearch, 0);
               }}
-              title="Use Regular Expression (Alt+R)"
-              className={`px-1 py-0.5 rounded cursor-pointer transition-colors ${
+              title="使用正则表达式 (Alt+R)"
+              className={`px-2 py-0.5 rounded border cursor-pointer transition-colors ${
                 isRegex
-                  ? "bg-vscode-activityBarActive text-white font-bold"
-                  : "text-vscode-textMuted hover:text-vscode-textBright hover:bg-white/10"
+                  ? "bg-vscode-activityBarActive border-vscode-activityBarActive text-white font-bold shadow-2xs"
+                  : "bg-vscode-bg/70 border-vscode-border/70 text-vscode-textMuted hover:text-vscode-textBright hover:bg-white/10"
               }`}
             >
               .*
             </button>
-
-            {/* Toggle Details (Include/Exclude) */}
-            <button
-              onClick={toggleShowDetails}
-              title="Toggle Search Details"
-              className={`p-1 rounded cursor-pointer transition-colors ${
-                showDetails
-                  ? "text-vscode-activityBarActive bg-white/10"
-                  : "text-vscode-textMuted hover:text-vscode-textBright hover:bg-white/10"
-              }`}
-            >
-              <MoreHorizontal className="w-3.5 h-3.5" />
-            </button>
           </div>
+
+          <button
+            type="button"
+            onClick={toggleShowDetails}
+            title="展开/收起包含与排除路径筛选"
+            className={`px-2 py-0.5 rounded border text-[11px] flex items-center gap-1 cursor-pointer transition-colors ${
+              showDetails || includePattern.trim() || excludePattern.trim()
+                ? "border-vscode-activityBarActive/70 text-sky-300 bg-vscode-activityBarActive/15"
+                : "border-vscode-border/70 bg-vscode-bg/70 text-vscode-textMuted hover:text-vscode-textBright hover:bg-white/10"
+            }`}
+          >
+            <MoreHorizontal className="w-3.5 h-3.5" />
+            <span>路径筛选</span>
+            {(includePattern.trim() || excludePattern.trim()) && (
+              <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
+            )}
+          </button>
         </div>
 
         {/* Collapsible Details: files to include & exclude */}
         {showDetails && (
-          <div className="flex flex-col gap-1.5 pt-1 text-[11px] animate-fadeIn">
+          <div className="flex flex-col gap-2 pt-1 text-xs animate-fadeIn">
             <div className="flex flex-col gap-1">
               <span className="text-[10px] text-vscode-textMuted uppercase tracking-wider font-semibold">
-                files to include
+                包含文件 (files to include)
               </span>
               <input
                 type="text"
                 value={includePattern}
                 onChange={(e) => setIncludePattern(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="e.g. *.ts, src/**"
-                className="w-full bg-[#3c3c3c]/50 border border-vscode-border rounded px-2 py-0.5 text-xs text-vscode-textBright placeholder-vscode-textMuted/50 outline-hidden focus:border-vscode-activityBarActive"
+                placeholder="例如: *.md, *.ts, src/**"
+                className="w-full bg-[#141414] border border-vscode-border rounded-md px-2.5 py-1.5 text-xs text-vscode-textBright placeholder-vscode-textMuted/50 outline-hidden focus:border-vscode-activityBarActive"
               />
             </div>
 
             <div className="flex flex-col gap-1">
               <span className="text-[10px] text-vscode-textMuted uppercase tracking-wider font-semibold">
-                files to exclude
+                排除文件 (files to exclude)
               </span>
               <input
                 type="text"
                 value={excludePattern}
                 onChange={(e) => setExcludePattern(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="e.g. dist, build, *.min.js"
-                className="w-full bg-[#3c3c3c]/50 border border-vscode-border rounded px-2 py-0.5 text-xs text-vscode-textBright placeholder-vscode-textMuted/50 outline-hidden focus:border-vscode-activityBarActive"
+                placeholder="例如: dist, build, *.min.js"
+                className="w-full bg-[#141414] border border-vscode-border rounded-md px-2.5 py-1.5 text-xs text-vscode-textBright placeholder-vscode-textMuted/50 outline-hidden focus:border-vscode-activityBarActive"
               />
             </div>
           </div>
@@ -302,20 +341,20 @@ export const SearchPanel: React.FC = () => {
         <div className="flex items-center justify-between text-[11px] text-vscode-textMuted pt-0.5">
           <div className="truncate min-w-0 pr-1">
             {searching ? (
-              <span className="flex items-center gap-1 text-vscode-activityBarActive">
-                <Loader2 className="w-3 h-3 animate-spin" />
-                Searching remote host...
+              <span className="flex items-center gap-1.5 text-sky-300 font-medium">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                正在远程搜索...
               </span>
             ) : results ? (
-              <span className="truncate">
-                {results.total_matches} {results.total_matches === 1 ? "result" : "results"} in{" "}
-                {results.total_files} {results.total_files === 1 ? "file" : "files"}
+              <span className="truncate text-vscode-textBright/90">
+                共 <strong className="text-sky-300">{results.total_matches}</strong> 处匹配 ·{" "}
+                <strong>{results.total_files}</strong> 个文件
                 <span className="text-vscode-textMuted/70 ml-1">
                   ({results.duration_ms}ms · {results.engine_used})
                 </span>
               </span>
             ) : (
-              <span>Workspace: {rootPath.split("/").pop() || rootPath}</span>
+              <span className="truncate">工作区: {rootPath.split("/").pop() || rootPath}</span>
             )}
           </div>
 
@@ -323,8 +362,8 @@ export const SearchPanel: React.FC = () => {
             {results && results.files.length > 0 && (
               <button
                 onClick={allCollapsed ? expandAll : collapseAll}
-                title={allCollapsed ? "Expand All" : "Collapse All"}
-                className="p-1 rounded hover:bg-white/10 hover:text-white transition-colors"
+                title={allCollapsed ? "全部展开" : "全部折叠"}
+                className="p-1 rounded hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
               >
                 {allCollapsed ? (
                   <ChevronsUpDown className="w-3.5 h-3.5" />
@@ -337,8 +376,8 @@ export const SearchPanel: React.FC = () => {
             <button
               onClick={handleSearch}
               disabled={searching}
-              title="Refresh / Run Search (Enter)"
-              className="p-1 rounded hover:bg-white/10 hover:text-white transition-colors disabled:opacity-40"
+              title="重新执行搜索 (Enter)"
+              className="p-1 rounded hover:bg-white/10 hover:text-white transition-colors disabled:opacity-40 cursor-pointer"
             >
               <RotateCw className={`w-3.5 h-3.5 ${searching ? "animate-spin" : ""}`} />
             </button>
@@ -426,7 +465,7 @@ export const SearchPanel: React.FC = () => {
                           {match.line_number}
                         </span>
 
-                        <div className="truncate text-[11px] font-mono whitespace-pre min-w-0 text-vscode-textMuted group-hover:text-vscode-textBright">
+                        <div className="truncate text-xs font-mono whitespace-pre min-w-0 text-vscode-text/90 group-hover:text-vscode-textBright">
                           {renderHighlightedLine(
                             match.line_content,
                             match.match_start,

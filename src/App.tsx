@@ -24,6 +24,8 @@ import { useConnectionStore } from "./stores/connectionStore";
 import { useTerminalStore } from "./stores/terminalStore";
 import { useServerOverviewStore } from "./stores/serverOverviewStore";
 import { useHostKeyStore } from "./stores/hostKeyStore";
+import { useGitStore } from "./stores/gitStore";
+import { useTransferStore } from "./stores/transferStore";
 import {
   createNewWindow,
   checkUpdate,
@@ -37,7 +39,7 @@ import {
 } from "./utils/tauriBridge";
 import { getVersion } from "@tauri-apps/api/app";
 import { initMobileKeyboardAutoScroll } from "./utils/mobileKeyboard";
-import { subscribeClipboardToast, type ClipboardToastVariant } from "./utils/clipboard";
+import { showClipboardToast, subscribeClipboardToast, type ClipboardToastVariant } from "./utils/clipboard";
 
 export default function App() {
   const {
@@ -132,6 +134,8 @@ export default function App() {
 
     let unlistenConn: (() => void) | null = null;
     let unlistenTerm: (() => void) | null = null;
+    let unlistenTransfer: (() => void) | null = null;
+    let unlistenClose: (() => void) | null = null;
 
     initListener().then((u) => {
       unlistenConn = u;
@@ -139,41 +143,99 @@ export default function App() {
     initTerminalListener().then((u) => {
       unlistenTerm = u;
     });
+    useTransferStore.getState().fetchTransfers();
+    useTransferStore.getState().listenProgress().then((u) => {
+      unlistenTransfer = u;
+    });
 
-    // Global keyboard shortcuts:
-    // Ctrl+Shift+N (or Cmd+Shift+N) -> New Window
-    // Ctrl+Shift+K (or Cmd+Shift+K) -> Quick Inputs Panel
+    if (isRunningInTauri()) {
+      import("@tauri-apps/api/webviewWindow")
+        .then(({ getCurrentWebviewWindow }) => {
+          const win = getCurrentWebviewWindow();
+          let allowDestroy = false;
+          win.onCloseRequested(async (event) => {
+            if (allowDestroy) return;
+            const dirtyCount = useEditorStore.getState().tabs.filter((t) => t.isDirty).length;
+            if (dirtyCount === 0) return;
+            event.preventDefault();
+            const ok = await useEditorStore
+              .getState()
+              .confirmDiscardOrSaveAll(
+                "退出前保存未保存的文件？",
+                `当前有 ${dirtyCount} 个文件尚未保存到远程服务器，退出将会丢失更改。`
+              );
+            if (ok) {
+              allowDestroy = true;
+              win.destroy().catch(() => {});
+            }
+          }).then((unlisten) => {
+            unlistenClose = unlisten;
+          }).catch(() => {});
+        })
+        .catch(() => {});
+    }
+
+    // Global keyboard shortcuts
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey) {
-        if (e.key === "n" || e.key === "N") {
+      const target = e.target as HTMLElement | null;
+      const inTerminal = Boolean(
+        target?.closest(".xterm") || target?.closest("[data-terminal-container]")
+      );
+      const isMod = e.ctrlKey || e.metaKey;
+
+      if (isMod && e.shiftKey && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === "n") {
           e.preventDefault();
           createNewWindow();
-        } else if (e.key === "k" || e.key === "K") {
+        } else if (k === "k") {
           e.preventDefault();
           toggleSidebarTab("snippets");
-        } else if (e.key === "f" || e.key === "F") {
+        } else if (k === "f") {
           e.preventDefault();
           toggleSidebarTab("search");
-        } else if (e.key === "e" || e.key === "E") {
+        } else if (k === "e") {
           e.preventDefault();
           toggleSidebarTab("explorer");
-        } else if (e.key === "g" || e.key === "G") {
+        } else if (k === "g") {
           e.preventDefault();
           toggleSidebarTab("git");
+        } else if (k === "s") {
+          e.preventDefault();
+          toggleSidebarTab("servers");
+        } else if (k === "t") {
+          e.preventDefault();
+          toggleSidebarTab("transfers");
         }
-      } else if ((e.ctrlKey || e.metaKey) && e.altKey) {
-        if (e.key === "e" || e.key === "E") {
+      } else if (isMod && e.altKey && !e.shiftKey) {
+        if (e.key.toLowerCase() === "e") {
           e.preventDefault();
           toggleEditor();
         }
-      } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
-        if (e.key === "p" || e.key === "P") {
+      } else if (isMod && !e.altKey && !e.shiftKey) {
+        const k = e.key.toLowerCase();
+        if (k === "p") {
           e.preventDefault();
           setIsQuickOpenOpen((prev) => !prev);
+        } else if (e.key === "`" || e.code === "Backquote") {
+          e.preventDefault();
+          useLayoutStore.getState().toggleTerminal();
+        } else if (k === "b" && !inTerminal) {
+          e.preventDefault();
+          useLayoutStore.getState().toggleSidebar();
+        } else if (k === "w" && !inTerminal) {
+          const { activeTabKey, closeTab } = useEditorStore.getState();
+          const { isEditorOpen: editorVisible } = useLayoutStore.getState();
+          if (editorVisible && activeTabKey) {
+            e.preventDefault();
+            closeTab(activeTabKey);
+          }
         }
       }
     };
     window.addEventListener("keydown", handleKeyDown);
+    const handleOpenQuickOpen = () => setIsQuickOpenOpen(true);
+    window.addEventListener("remora:open-quick-open", handleOpenQuickOpen);
 
     // Auto-sync connection and auto-heal disconnected active terminal and workspace upon app focus / foreground resume
     let lastResumeTime = 0;
@@ -213,6 +275,7 @@ export default function App() {
         ) {
           lastFileTreeResumeTime = now;
           refreshPath(rootPath, true).catch(() => {});
+          useGitStore.getState().fetchStatus(currentServerId, rootPath).catch(() => {});
         }
       }
 
@@ -267,8 +330,11 @@ export default function App() {
       cleanupKeyboard();
       if (unlistenConn) unlistenConn();
       if (unlistenTerm) unlistenTerm();
+      if (unlistenTransfer) unlistenTransfer();
+      if (unlistenClose) unlistenClose();
       window.removeEventListener("resize", handleResize);
       window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("remora:open-quick-open", handleOpenQuickOpen);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("focus", handleResume);
       clearTimeout(timer);
@@ -353,6 +419,31 @@ export default function App() {
           </div>
 
           <div className="p-3 bg-vscode-bg/60 border border-vscode-border rounded-lg flex flex-col gap-1.5 text-[11px] text-vscode-textMuted">
+            <span className="font-semibold text-vscode-textBright text-xs mb-0.5">快捷键速查 (Shortcuts)</span>
+            {[
+              ["Ctrl+P", "快速搜索并打开文件"],
+              ["Ctrl+F", "当前文件/Markdown 内搜索"],
+              ["Ctrl+S", "保存当前远程文件"],
+              ["Ctrl+W", "关闭当前编辑器标签"],
+              ["Ctrl+B", "折叠 / 展开侧边栏"],
+              ["Ctrl+`", "显示 / 隐藏底部终端"],
+              ["Ctrl+Alt+E", "显示 / 隐藏编辑器区域"],
+              ["Ctrl+E", "切换 Markdown / CSV 视图"],
+              ["Ctrl+Shift+E / F / G", "资源管理器 / 全局搜索 / Git"],
+              ["Ctrl+Shift+S / K / T", "服务器 / 快捷命令 / 传输列表"],
+              ["Ctrl+Shift+N", "新建 Remora 窗口"],
+              ["F2 / Delete", "文件树重命名 / 移至回收站"],
+            ].map(([key, desc]) => (
+              <div key={key} className="flex items-center justify-between gap-2 py-0.5">
+                <span className="truncate">{desc}</span>
+                <kbd className="px-1.5 py-0.5 rounded bg-vscode-sidebar border border-vscode-border font-mono text-[10px] text-vscode-textBright flex-shrink-0">
+                  {key}
+                </kbd>
+              </div>
+            ))}
+          </div>
+
+          <div className="p-3 bg-vscode-bg/60 border border-vscode-border rounded-lg flex flex-col gap-1.5 text-[11px] text-vscode-textMuted">
             <span className="font-semibold text-vscode-textBright text-xs">About Remora</span>
             <p>Version: {appVersion}</p>
             <p>Stack: Tauri 2 + Rust + React + CM6 + xterm.js</p>
@@ -393,7 +484,7 @@ export default function App() {
                 try {
                   await installUpdate();
                 } catch (e: any) {
-                  alert("Update failed: " + formatErrorMessage(e));
+                  showClipboardToast("更新失败: " + formatErrorMessage(e), 4000, "error");
                   setIsUpdating(false);
                 }
               }}

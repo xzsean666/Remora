@@ -39,6 +39,22 @@ function fuzzyScore(candidate: string, query: string): number {
   return qi === lowerQuery.length ? score - candidate.length * 0.01 : -1;
 }
 
+function highlightQueryMatch(text: string, query: string): React.ReactNode {
+  const q = query.trim();
+  if (!q) return text;
+  const idx = text.toLowerCase().indexOf(q.toLowerCase());
+  if (idx === -1) return text;
+  return (
+    <>
+      {text.slice(0, idx)}
+      <span className="text-amber-300 font-bold underline decoration-amber-400/70">
+        {text.slice(idx, idx + q.length)}
+      </span>
+      {text.slice(idx + q.length)}
+    </>
+  );
+}
+
 export const QuickOpenModal: React.FC<QuickOpenModalProps> = ({ isOpen, onClose }) => {
   const { rootPath, currentServerId, tree } = useFileTreeStore();
   const { activeServerId } = useConnectionStore();
@@ -180,15 +196,15 @@ export const QuickOpenModal: React.FC<QuickOpenModalProps> = ({ isOpen, onClose 
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-12 px-3 bg-black/50 backdrop-blur-xs select-none"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-14 px-3 bg-black/60 backdrop-blur-xs select-none"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl bg-[#252526] border border-vscode-border rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[min(70vh,calc(100dvh-4rem))]"
+        className="w-full max-w-2xl bg-[#252526] border border-vscode-activityBarActive/60 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[min(75vh,calc(100dvh-5rem))] animate-in fade-in zoom-in-95 duration-150"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-3 py-2.5 border-b border-vscode-border flex items-center gap-2 bg-[#1f1f1f]">
-          <Search className="w-4 h-4 text-vscode-activityBarActive flex-shrink-0" />
+        <div className="px-4 py-3 border-b border-vscode-border flex items-center gap-2.5 bg-[#1b1b1c]">
+          <Search className="w-5 h-5 text-vscode-activityBarActive flex-shrink-0" />
           <input
             ref={inputRef}
             type="text"
@@ -197,29 +213,29 @@ export const QuickOpenModal: React.FC<QuickOpenModalProps> = ({ isOpen, onClose 
             onKeyDown={handleKeyDown}
             placeholder={
               rootPath
-                ? "搜索并打开远程工作区文件 (Quick Open · Ctrl+P)..."
+                ? "输入文件名或路径快速跳转 (Quick Open · Ctrl+P)..."
                 : "请先打开远程工作区文件夹..."
             }
-            className="flex-1 bg-transparent text-xs font-mono text-vscode-textBright placeholder-vscode-textMuted outline-hidden"
+            className="flex-1 bg-transparent text-sm font-mono text-vscode-textBright placeholder-vscode-textMuted outline-hidden"
           />
-          {loading && <Loader2 className="w-3.5 h-3.5 animate-spin text-vscode-textMuted flex-shrink-0" />}
+          {loading && <Loader2 className="w-4 h-4 animate-spin text-vscode-activityBarActive flex-shrink-0" />}
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded hover:bg-vscode-hover text-vscode-textMuted hover:text-white transition-colors"
+            className="p-1.5 rounded-md hover:bg-vscode-hover text-vscode-textMuted hover:text-white transition-colors cursor-pointer"
             title="关闭 (Esc)"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div ref={listRef} className="overflow-y-auto flex-1 p-1.5 space-y-0.5 font-mono text-xs">
+        <div ref={listRef} className="overflow-y-auto flex-1 p-2 space-y-0.5 font-mono text-[13px]">
           {!rootPath ? (
-            <div className="py-8 text-center text-vscode-textMuted font-sans">
+            <div className="py-10 text-center text-vscode-textMuted font-sans text-sm">
               当前未打开工作区项目
             </div>
           ) : filteredFiles.length === 0 ? (
-            <div className="py-8 text-center text-vscode-textMuted font-sans">
+            <div className="py-10 text-center text-vscode-textMuted font-sans text-sm">
               {loading ? "正在索引工作区文件..." : "未找到匹配的文件"}
             </div>
           ) : (
@@ -235,24 +251,24 @@ export const QuickOpenModal: React.FC<QuickOpenModalProps> = ({ isOpen, onClose 
                   type="button"
                   onMouseEnter={() => setSelectedIndex(idx)}
                   onClick={() => handleOpenSelected(relPath)}
-                  className={`w-full px-2.5 py-1.5 rounded flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                  className={`w-full px-3 py-2 rounded-lg flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
                     isActive
-                      ? "bg-vscode-selected text-white"
+                      ? "bg-vscode-selected text-white shadow-xs"
                       : "text-vscode-text hover:bg-vscode-hover"
                   }`}
                 >
-                  <div className="flex items-center gap-2 min-w-0 flex-1">
-                    {getFileIcon(fileName, false, false) || <FileCode className="w-3.5 h-3.5" />}
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    {getFileIcon(fileName, false, false) || <FileCode className="w-4 h-4" />}
                     <span className="font-medium text-vscode-textBright truncate flex-shrink-0">
-                      {fileName}
+                      {highlightQueryMatch(fileName, query)}
                     </span>
                     {dir && (
                       <span
-                        className={`text-[10px] truncate ${
-                          isActive ? "text-white/75" : "text-vscode-textMuted"
+                        className={`text-xs truncate ${
+                          isActive ? "text-white/80" : "text-vscode-textMuted"
                         }`}
                       >
-                        {dir}
+                        {highlightQueryMatch(dir, query)}
                       </span>
                     )}
                   </div>
@@ -260,6 +276,11 @@ export const QuickOpenModal: React.FC<QuickOpenModalProps> = ({ isOpen, onClose 
               );
             })
           )}
+        </div>
+
+        <div className="px-4 py-1.5 bg-[#1b1b1c] border-t border-vscode-border/70 flex items-center justify-between text-[11px] text-vscode-textMuted">
+          <span>{allFiles.length > 0 ? `已索引 ${allFiles.length} 个文件` : "工作区快搜"}</span>
+          <span>↑↓ 选择 · Enter 打开 · Esc 关闭</span>
         </div>
       </div>
     </div>
