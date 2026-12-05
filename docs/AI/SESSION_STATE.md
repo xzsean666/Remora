@@ -33,6 +33,9 @@
    - `ServerManager` 弹窗新增「保存并连接」按钮，服务器卡片在 `failed` 状态展示错误详情与重试入口。
    - 全面消除 `src/` 中全部原生 `alert()`/`confirm()` 弹窗，替换为 Toast / 内联错误与原地内联二次确认；`StatusBar` 仅对文本类文件展示 `UTF-8` / `LF`；精简 `OpenFolderModal` 冗长双语文案。
 
+6. **CI Android Gradle 镜像 502 修复 (`src-tauri/gen/android/build.gradle.kts`)**:
+   - 排查 GitHub Actions `47514586787` 失败日志，定位 `maven.aliyun.com` 在美区 Runner 返回 `502 Bad Gateway`；改为仅在非 CI 环境下启用阿里云镜像，CI 环境直连 `google()` 与 `mavenCentral()`。
+
 ---
 
 ## 3. 修改与创建的文件
