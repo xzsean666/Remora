@@ -32,6 +32,7 @@ mod cases {
             remote_proxy: None,
             remote_no_proxy: None,
             host_key_fingerprint: None,
+            jump_host: None,
             created_at: 0,
             updated_at: 0,
         };
@@ -214,5 +215,25 @@ mod cases {
 
         assert_eq!(*state.read().await, ConnectionState::Disconnected);
         assert_eq!(active_generation.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn test_parse_jump_host_spec_variants() {
+        use super::super::manager::parse_jump_host_spec;
+
+        assert_eq!(
+            parse_jump_host_spec("bastion.example.com", "ubuntu").unwrap(),
+            ("ubuntu".to_string(), "bastion.example.com".to_string(), 22)
+        );
+        assert_eq!(
+            parse_jump_host_spec("ops@10.0.0.1:2222", "root").unwrap(),
+            ("ops".to_string(), "10.0.0.1".to_string(), 2222)
+        );
+        assert_eq!(
+            parse_jump_host_spec("admin@[::1]:2200", "root").unwrap(),
+            ("admin".to_string(), "::1".to_string(), 2200)
+        );
+        assert!(parse_jump_host_spec("", "root").is_err());
+        assert!(parse_jump_host_spec("host:0", "root").is_err());
     }
 }

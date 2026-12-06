@@ -676,8 +676,35 @@ export async function safeInvoke<T = any>(cmd: string, args?: Record<string, any
     case "git_show_commit": {
       return `commit ${args?.commitHash || "abc1234"}\nAuthor: Developer <dev@example.com>\nDate:   Sat Sep 19 12:00:00 2026\n\n    sample commit message\n\n--- a/file.txt\n+++ b/file.txt\n@@ -1,3 +1,4 @@\n+ // updated code` as unknown as T;
     }
+    case "git_get_file_head": {
+      return "" as unknown as T;
+    }
     case "git_get_summary_diff": {
       return "===STATUS===\n M src/components/Sidebar/Git/GitPanel.tsx\n===DIFF===\n+ // git panel updated" as unknown as T;
+    }
+    case "ssh_ping": {
+      return 18 as unknown as T;
+    }
+    case "list_local_ssh_config_hosts": {
+      return [] as unknown as T;
+    }
+    case "forward_list": {
+      return [] as unknown as T;
+    }
+    case "forward_save":
+    case "forward_start":
+    case "forward_stop":
+    case "forward_delete": {
+      return undefined as unknown as T;
+    }
+    case "probe_remote_listening_ports": {
+      return [
+        { protocol: "tcp", bind_address: "127.0.0.1", port: 3000, process: "node" },
+        { protocol: "tcp", bind_address: "127.0.0.1", port: 8888, process: "jupyter" },
+      ] as unknown as T;
+    }
+    case "transfer_retry": {
+      return `mock-retry-${Date.now()}` as unknown as T;
     }
     default: {
       throw new Error(
@@ -941,6 +968,14 @@ export async function getGitDiff(
   return await safeInvoke<string>("git_get_diff", { serverId, repoPath, filePath });
 }
 
+export async function getGitFileHead(
+  serverId: string,
+  repoPath: string,
+  filePath: string
+): Promise<string> {
+  return await safeInvoke<string>("git_get_file_head", { serverId, repoPath, filePath });
+}
+
 export interface GhAuthStatus {
   is_installed: boolean;
   active_account: string | null;
@@ -1148,6 +1183,23 @@ export async function searchInFiles(params: SearchParams): Promise<SearchResult>
       max_results: params.maxResults || 1000,
     },
   });
+}
+
+export interface SshConfigHost {
+  alias: string;
+  host_name: string;
+  user: string;
+  port: number;
+  identity_file?: string | null;
+  proxy_jump?: string | null;
+}
+
+export async function listLocalSshConfigHosts(): Promise<SshConfigHost[]> {
+  return await safeInvoke<SshConfigHost[]>("list_local_ssh_config_hosts");
+}
+
+export async function pingSshServer(serverId: string): Promise<number> {
+  return await safeInvoke<number>("ssh_ping", { serverId });
 }
 
 export async function sftpCanonicalize(serverId: string, path: string): Promise<string> {

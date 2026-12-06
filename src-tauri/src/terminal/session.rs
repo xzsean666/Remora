@@ -79,7 +79,8 @@ impl TerminalSession {
             if let Some(disp) = proxy_display {
                 parts.push(format!("printf '\\033[36m[Remora] Remote proxy active: %s\\033[0m\\n' {}", disp));
             }
-            Some(format!("{}\n", parts.join(" && ")))
+            // Leading space keeps startup command out of bash/zsh history when HISTCONTROL=ignorespace
+            Some(format!(" {}\n", parts.join(" && ")))
         }
     }
 

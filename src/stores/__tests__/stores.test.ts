@@ -1,0 +1,183 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { buildSearchRegex, applyTextReplacement } from "../searchStore";
+import { useEditorStore } from "../editorStore";
+import { DEFAULT_USER_SETTINGS, useSettingsStore } from "../settingsStore";
+import { getVisibleTreePaths } from "../../components/Sidebar/ProjectExplorer/ProjectExplorer";
+
+vi.mock("../../utils/clipboard", () => ({
+  showClipboardToast: vi.fn(),
+}));
+
+describe("searchStore helpers", () => {
+  it("builds literal, case-sensitive, whole-word, and regex matchers", () => {
+    const r1 = buildSearchRegex("foo.bar", {
+      isCaseSensitive: false,
+      isWholeWord: false,
+      isRegex: false,
+    });
+    expect("fooXbar foo.bar FOO.BAR".match(r1)).toEqual(["foo.bar", "FOO.BAR"]);
+
+    const r2 = buildSearchRegex("cat", {
+      isCaseSensitive: true,
+      isWholeWord: true,
+      isRegex: false,
+    });
+    expect("cat scatter Cat cat".match(r2)).toEqual(["cat", "cat"]);
+  });
+
+  it("treats literal replacement $ literally while allowing regex capture groups", () => {
+    const litRegex = buildSearchRegex("PRICE", {
+      isCaseSensitive: true,
+      isWholeWord: false,
+      isRegex: false,
+    });
+    const litRes = applyTextReplacement("cost=PRICE; max=PRICE", litRegex, "$100", false);
+    expect(litRes).toEqual({ next: "cost=$100; max=$100", count: 2 });
+
+    const rxRegex = buildSearchRegex("user_(\\w+)", {
+      isCaseSensitive: true,
+      isWholeWord: false,
+      isRegex: true,
+    });
+    const rxRes = applyTextReplacement("hello user_alice and user_bob", rxRegex, "member:$1", true);
+    expect(rxRes).toEqual({ next: "hello member:alice and member:bob", count: 2 });
+  });
+});
+
+describe("settingsStore", () => {
+  beforeEach(async () => {
+    localStorage.clear();
+    await useSettingsStore.getState().resetSettings();
+  });
+
+  it("clamps invalid bounds and persists updates to localStorage", async () => {
+    await useSettingsStore.getState().updateSettings({
+      editorFontSize: 99,
+      terminalFontSize: 2,
+      editorTabSize: 4,
+      terminalScrollback: 100000,
+      editorWordWrap: true,
+      terminalCursorStyle: "underline",
+    });
+
+    const st = useSettingsStore.getState();
+    expect(st.editorFontSize).toBe(22);
+    expect(st.terminalFontSize).toBe(10);
+    expect(st.editorTabSize).toBe(4);
+    expect(st.terminalScrollback).toBe(50000);
+    expect(st.editorWordWrap).toBe(true);
+    expect(st.terminalCursorStyle).toBe("underline");
+
+    const stored = JSON.parse(localStorage.getItem("remora_user_settings_v1") || "{}");
+    expect(stored.editorFontSize).toBe(22);
+
+    await st.resetSettings();
+    expect(useSettingsStore.getState().editorFontSize).toBe(DEFAULT_USER_SETTINGS.editorFontSize);
+  });
+});
+
+describe("editorStore multi-server isolation & diff/lineEnding", () => {
+  beforeEach(() => {
+    useEditorStore.getState().forceCloseAllTabs();
+  });
+
+  it("opens diff tabs, tracks cursor, converts line endings, and manages splitTabKey", async () => {
+    const store = useEditorStore.getState();
+    store.openDiffTab({
+      serverId: "srv-1",
+      path: "src/app.ts",
+      name: "app.ts",
+      original: "const a = 1;\n",
+      modified: "const a = 2;\n",
+      originalLabel: "HEAD",
+      modifiedLabel: "Working Tree",
+    });
+
+    const afterDiff = useEditorStore.getState();
+    expect(afterDiff.tabs).toHaveLength(1);
+    expect(afterDiff.tabs[0].fileType).toBe("diff");
+    expect(afterDiff.activeTabKey).toBe("srv-1::diff://src/app.ts");
+
+    // Seed two regular tabs with identical path on different servers
+    useEditorStore.setState((s) => ({
+      tabs: [
+        ...s.tabs,
+        {
+          serverId: "srv-1",
+          path: "/etc/hosts",
+          name: "hosts",
+          content: "127.0.0.1 localhost\n",
+          savedContent: "127.0.0.1 localhost\n",
+          mtime: 100,
+          isDirty: false,
+          isPreview: false,
+          fileType: "text",
+          lineEnding: "LF",
+        },
+        {
+          serverId: "srv-2",
+          path: "/etc/hosts",
+          name: "hosts",
+          content: "127.0.0.1 remote2\n",
+          savedContent: "127.0.0.1 remote2\n",
+          mtime: 200,
+          isDirty: false,
+          isPreview: false,
+          fileType: "text",
+          lineEnding: "LF",
+        },
+      ],
+      activeTabKey: "srv-1::/etc/hosts",
+      activeTabPath: "/etc/hosts",
+      activeTabServerId: "srv-1",
+    }));
+
+    useEditorStore.getState().toggleLineEnding("srv-2::/etc/hosts");
+    const tabsAfterToggle = useEditorStore.getState().tabs;
+    const srv1Hosts = tabsAfterToggle.find((t) => t.serverId === "srv-1" && t.path === "/etc/hosts");
+    const srv2Hosts = tabsAfterToggle.find((t) => t.serverId === "srv-2" && t.path === "/etc/hosts");
+    expect(srv1Hosts?.lineEnding).toBe("LF");
+    expect(srv2Hosts?.lineEnding).toBe("CRLF");
+    expect(srv2Hosts?.isDirty).toBe(true);
+
+    useEditorStore.getState().setSplitTabKey("srv-2::/etc/hosts");
+    expect(useEditorStore.getState().splitTabKey).toBe("srv-2::/etc/hosts");
+
+    useEditorStore.getState().closeTab("srv-2::/etc/hosts");
+    expect(useEditorStore.getState().pendingClosePrompt).not.toBeNull();
+    await useEditorStore.getState().resolveClosePrompt("discard");
+    expect(useEditorStore.getState().splitTabKey).toBeNull();
+    expect(useEditorStore.getState().tabs.some((t) => t.serverId === "srv-1" && t.path === "/etc/hosts")).toBe(true);
+    expect(useEditorStore.getState().tabs.some((t) => t.serverId === "srv-2" && t.path === "/etc/hosts")).toBe(false);
+  });
+});
+
+describe("ProjectExplorer getVisibleTreePaths", () => {
+  const tree = {
+    "/app": [
+      { name: "src", path: "/app/src", is_dir: true },
+      { name: "README.md", path: "/app/README.md", is_dir: false },
+    ],
+    "/app/src": [
+      { name: "index.ts", path: "/app/src/index.ts", is_dir: false },
+      { name: "utils.ts", path: "/app/src/utils.ts", is_dir: false },
+    ],
+  };
+
+  it("shows collapsed root entries and reveals children when expanded", () => {
+    expect(getVisibleTreePaths("/app", tree, [])).toEqual(["/app/src", "/app/README.md"]);
+    expect(getVisibleTreePaths("/app", tree, ["/app/src"])).toEqual([
+      "/app/src",
+      "/app/src/index.ts",
+      "/app/src/utils.ts",
+      "/app/README.md",
+    ]);
+  });
+
+  it("auto-expands matching directories when filterQuery matches nested file", () => {
+    expect(getVisibleTreePaths("/app", tree, [], "utils")).toEqual([
+      "/app/src",
+      "/app/src/utils.ts",
+    ]);
+  });
+});

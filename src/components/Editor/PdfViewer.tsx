@@ -51,15 +51,18 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({ tab }) => {
         setLoading(true);
         setError(null);
 
-        if (!tab.binaryBase64) {
+        let bytes: Uint8Array;
+        if (tab.binaryBytes && tab.binaryBytes.byteLength > 0) {
+          bytes = tab.binaryBytes;
+        } else if (tab.binaryBase64) {
+          const binString = atob(tab.binaryBase64);
+          const len = binString.length;
+          bytes = new Uint8Array(len);
+          for (let i = 0; i < len; i++) {
+            bytes[i] = binString.charCodeAt(i);
+          }
+        } else {
           throw new Error("No binary PDF data received from server.");
-        }
-
-        const binString = atob(tab.binaryBase64);
-        const len = binString.length;
-        const bytes = new Uint8Array(len);
-        for (let i = 0; i < len; i++) {
-          bytes[i] = binString.charCodeAt(i);
         }
 
         const loadingTask = pdfjsLib.getDocument({

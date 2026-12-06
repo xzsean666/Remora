@@ -30,6 +30,7 @@ interface TransferState {
   downloadFile: (serverId: string, remotePath: string, localPath?: string) => Promise<string>;
   downloadFolder: (serverId: string, remotePath: string, localPath?: string) => Promise<string>;
   cancelTransfer: (taskId: string) => Promise<void>;
+  retryTransfer: (taskId: string) => Promise<string>;
   clearCompleted: () => void;
   openDownloadDir: () => Promise<string>;
   showItemInFolder: (path: string) => Promise<void>;
@@ -168,6 +169,12 @@ export const useTransferStore = create<TransferState>((set, get) => ({
     } catch (err) {
       console.error("Failed to cancel transfer:", err);
     }
+  },
+
+  retryTransfer: async (taskId: string) => {
+    const newId = await invoke<string>("transfer_retry", { taskId });
+    get().fetchTransfers();
+    return newId;
   },
 
   clearCompleted: () => {

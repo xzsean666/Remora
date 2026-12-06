@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinSet;
 use tracing::{info, warn};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -15,6 +15,7 @@ use crate::sftp::file_entry::{from_dir_entry, sort_file_entries};
 pub struct SftpService {
     connection: Arc<ConnectionManager>,
     sessions: Arc<RwLock<HashMap<String, Arc<SftpSession>>>>,
+    session_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
 }
 
 impl SftpService {
@@ -22,10 +23,36 @@ impl SftpService {
         Self {
             connection,
             sessions: Arc::new(RwLock::new(HashMap::new())),
+            session_locks: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
+    async fn get_session_lock(&self, server_id: &str) -> Arc<Mutex<()>> {
+        {
+            let locks = self.session_locks.read().await;
+            if let Some(lock) = locks.get(server_id) {
+                return lock.clone();
+            }
+        }
+        let mut locks = self.session_locks.write().await;
+        locks
+            .entry(server_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
     pub async fn get_or_create_session(&self, server_id: &str) -> Result<Arc<SftpSession>> {
+        {
+            let sessions = self.sessions.read().await;
+            if let Some(sftp_session) = sessions.get(server_id) {
+                return Ok(sftp_session.clone());
+            }
+        }
+
+        // Single-flight lock per server_id prevents opening duplicate SFTP channels on concurrent startups
+        let lock = self.get_session_lock(server_id).await;
+        let _guard = lock.lock().await;
+
         {
             let sessions = self.sessions.read().await;
             if let Some(sftp_session) = sessions.get(server_id) {
@@ -216,6 +243,50 @@ impl SftpService {
         })
     }
 
+    pub async fn read_binary_raw(&self, server_id: &str, path: &str) -> Result<Vec<u8>> {
+        match self.do_read_binary_raw(server_id, path).await {
+            Ok(res) => Ok(res),
+            Err(e) => {
+                warn!(
+                    "SFTP read_binary_raw failed on server {} for path {}: {:?}. Invalidating cached session and retrying...",
+                    server_id, path, e
+                );
+                self.close_session(server_id).await;
+                self.do_read_binary_raw(server_id, path).await
+            }
+        }
+    }
+
+    async fn do_read_binary_raw(&self, server_id: &str, path: &str) -> Result<Vec<u8>> {
+        let sftp = self.get_or_create_session(server_id).await?;
+
+        let meta = sftp
+            .metadata(path)
+            .await
+            .map_err(|e| AppError::Sftp(format!("Failed to stat file {}: {}", path, e)))?;
+
+        let size = meta.len();
+        const MAX_BINARY_PREVIEW_SIZE: u64 = 50 * 1024 * 1024;
+        if size > MAX_BINARY_PREVIEW_SIZE {
+            return Err(AppError::Sftp(format!(
+                "File size ({:.1} MB) exceeds maximum preview limit of 50 MB",
+                (size as f64) / (1024.0 * 1024.0)
+            )));
+        }
+
+        let mut file = sftp
+            .open_with_flags(path, OpenFlags::READ)
+            .await
+            .map_err(|e| AppError::Sftp(format!("Failed to open file {}: {}", path, e)))?;
+
+        let mut buffer = Vec::with_capacity(size.min(10 * 1024 * 1024) as usize);
+        file.read_to_end(&mut buffer)
+            .await
+            .map_err(|e| AppError::Sftp(format!("Failed to read binary file {}: {}", path, e)))?;
+
+        Ok(buffer)
+    }
+
     pub async fn read_binary_file(&self, server_id: &str, path: &str) -> Result<ReadBinaryFileResult> {
         match self.do_read_binary_file(server_id, path).await {
             Ok(res) => Ok(res),
@@ -338,9 +409,12 @@ impl SftpService {
     ) -> Result<WriteFileResult> {
         let sftp = self.get_or_create_session(server_id).await?;
 
-        // Conflict Detection: check if remote file was modified after expected_mtime
-        if let Some(expected) = expected_mtime {
-            if let Ok(current_meta) = sftp.metadata(path).await {
+        // Conflict Detection & safety check: verify target is not a directory and mtime matches
+        if let Ok(current_meta) = sftp.metadata(path).await {
+            if current_meta.is_dir() {
+                return Err(AppError::Sftp(format!("Cannot overwrite directory '{}'", path)));
+            }
+            if let Some(expected) = expected_mtime {
                 let current_mtime = current_meta.mtime.unwrap_or(0) as u64;
                 if current_mtime > expected {
                     warn!(

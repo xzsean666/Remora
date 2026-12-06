@@ -16,6 +16,7 @@ export const SidebarContainer: React.FC<SidebarContainerProps> = ({ children }) 
     search: "SEARCH",
     git: "SOURCE CONTROL (GIT)",
     servers: "SSH SERVERS",
+    ports: "PORT FORWARDING",
     snippets: "QUICK INPUTS (快捷输入)",
     transfers: "FILE TRANSFERS",
     settings: "PREFERENCES & SETTINGS",

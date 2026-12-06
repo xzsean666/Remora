@@ -1,8 +1,9 @@
 import React from "react";
-import { FolderTree, Search, Server, GitBranch, Zap, ArrowLeftRight, Settings, TerminalSquare, CopyPlus, FileCode } from "lucide-react";
+import { FolderTree, Search, Server, GitBranch, Zap, ArrowLeftRight, Settings, TerminalSquare, CopyPlus, FileCode, Network } from "lucide-react";
 import { useLayoutStore, SidebarTab } from "../../stores/layoutStore";
 import { useGitStore } from "../../stores/gitStore";
 import { useTransferStore } from "../../stores/transferStore";
+import { useForwardStore } from "../../stores/forwardStore";
 import { createNewWindow } from "../../utils/tauriBridge";
 
 export const ActivityBar: React.FC = () => {
@@ -17,9 +18,11 @@ export const ActivityBar: React.FC = () => {
   } = useLayoutStore();
   const { changes } = useGitStore();
   const transfers = useTransferStore((s) => s.transfers);
+  const forwards = useForwardStore((s) => s.forwards);
   const activeTransferCount = transfers.filter(
     (t) => t.status === "transferring" || t.status === "pending"
   ).length;
+  const activeForwardCount = forwards.filter((f) => f.active).length;
 
   const navItems: { id: SidebarTab; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: "explorer", label: "Project Explorer (Ctrl+Shift+E)", icon: <FolderTree className="w-5 h-5" /> },
@@ -31,6 +34,12 @@ export const ActivityBar: React.FC = () => {
       badge: changes.length > 0 ? changes.length : undefined,
     },
     { id: "servers", label: "SSH Servers (Ctrl+Shift+S)", icon: <Server className="w-5 h-5" /> },
+    {
+      id: "ports",
+      label: "Port Forwarding / SSH 端口转发",
+      icon: <Network className="w-5 h-5" />,
+      badge: activeForwardCount > 0 ? activeForwardCount : undefined,
+    },
     { id: "snippets", label: "Quick Inputs / 快捷命令 (Ctrl+Shift+K)", icon: <Zap className="w-5 h-5" /> },
     {
       id: "transfers",

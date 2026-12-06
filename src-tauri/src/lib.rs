@@ -1,10 +1,12 @@
 pub mod commands;
 pub mod connection;
 pub mod core;
+pub mod forward;
 pub mod overview;
 pub mod search;
 pub mod security;
 pub mod sftp;
+pub mod ssh_config;
 pub mod storage;
 pub mod terminal;
 pub mod transfer;
@@ -14,6 +16,7 @@ use tauri::Manager;
 use crate::commands::storage::migrate_plaintext_ssh_keys_to_keyring;
 use crate::commands::system::open_new_window;
 use crate::connection::ConnectionManager;
+use crate::forward::PortForwardManager;
 use crate::overview::OverviewService;
 use crate::security::KeyringService;
 use crate::sftp::SftpService;
@@ -29,6 +32,7 @@ pub struct AppState {
     pub sftp: Arc<SftpService>,
     pub terminal: TerminalManager,
     pub transfer: TransferManager,
+    pub forward: PortForwardManager,
     pub overview: Arc<OverviewService>,
     pub ai_http_client: reqwest::Client,
 }
@@ -106,6 +110,7 @@ pub fn run() {
             let sftp = Arc::new(SftpService::new(connection.clone()));
             let terminal = TerminalManager::new(connection.clone());
             let transfer = TransferManager::with_connection(sftp.clone(), connection.clone());
+            let forward = PortForwardManager::new(connection.clone());
             let overview = Arc::new(OverviewService::new(connection.clone()));
             let ai_http_client = reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
@@ -121,6 +126,7 @@ pub fn run() {
                 sftp,
                 terminal,
                 transfer,
+                forward,
                 overview,
                 ai_http_client,
             });
@@ -156,9 +162,18 @@ pub fn run() {
             commands::ssh::reconnect_server,
             commands::ssh::get_connection_state,
             commands::ssh::get_all_connection_states,
+            commands::ssh::ssh_ping,
+            commands::ssh::list_local_ssh_config_hosts,
+            commands::forward::forward_list,
+            commands::forward::forward_save,
+            commands::forward::forward_start,
+            commands::forward::forward_stop,
+            commands::forward::forward_delete,
+            commands::forward::probe_remote_listening_ports,
             commands::sftp::sftp_read_dir,
             commands::sftp::sftp_read_file,
             commands::sftp::sftp_read_binary_file,
+            commands::sftp::sftp_read_binary_raw,
             commands::sftp::sftp_write_file,
             commands::sftp::sftp_write_binary_file,
             commands::clipboard::read_clipboard_image_native,
@@ -178,6 +193,7 @@ pub fn run() {
             commands::transfer::transfer_download,
             commands::transfer::transfer_download_folder,
             commands::transfer::transfer_cancel,
+            commands::transfer::transfer_retry,
             commands::transfer::transfer_list,
             commands::transfer::transfer_clear_completed,
             commands::transfer::get_default_download_dir,
@@ -195,6 +211,7 @@ pub fn run() {
             commands::git::git_get_status,
             commands::git::git_checkout,
             commands::git::git_get_diff,
+            commands::git::git_get_file_head,
             commands::git::git_stage,
             commands::git::git_unstage,
             commands::git::git_discard,

@@ -17,6 +17,7 @@ export interface ParsedSshConfig {
   port: number;
   username: string;
   keyPath?: string;
+  jumpHost?: string;
   authType: "password" | "private_key" | "agent";
   name: string;
 }
@@ -99,6 +100,7 @@ export function parseSshCommand(input: string): ParseResult {
 
   let port: number | undefined;
   let keyPath: string | undefined;
+  let jumpHost: string | undefined;
   let username: string | undefined;
   let host: string | undefined;
 
@@ -145,7 +147,16 @@ export function parseSshCommand(input: string): ParseResult {
     } else if (token.startsWith("-l") && token.length > 2) {
       username = token.slice(2);
     }
-    // OpenSSH -o config options: -o Port=2222, -o IdentityFile=~/.ssh/id_rsa, -o User=root
+    // Jump host: -J user@bastion[:port]
+    else if (token === "-J") {
+      i++;
+      if (i < tokens.length) {
+        jumpHost = tokens[i];
+      }
+    } else if (token.startsWith("-J") && token.length > 2) {
+      jumpHost = token.slice(2);
+    }
+    // OpenSSH -o config options: -o Port=2222, -o IdentityFile=~/.ssh/id_rsa, -o User=root, -o ProxyJump=bastion
     else if (token === "-o" || token === "-O") {
       i++;
       if (i < tokens.length) {
@@ -163,6 +174,8 @@ export function parseSshCommand(input: string): ParseResult {
             keyPath = optVal;
           } else if (optKey === "user") {
             username = optVal;
+          } else if (optKey === "proxyjump" && optVal.toLowerCase() !== "none") {
+            jumpHost = optVal;
           }
         }
       }
@@ -226,6 +239,7 @@ export function parseSshCommand(input: string): ParseResult {
       port: finalPort,
       username: finalUsername,
       keyPath: keyPath || "",
+      jumpHost: jumpHost || "",
       authType,
       name,
     },

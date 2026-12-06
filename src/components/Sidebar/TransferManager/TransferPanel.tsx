@@ -11,8 +11,11 @@ import {
   Ban,
   UploadCloud,
   FolderOpen,
+  RotateCcw,
 } from "lucide-react";
 import { useTransferStore, TransferItem } from "../../../stores/transferStore";
+import { showClipboardToast } from "../../../utils/clipboard";
+import { formatErrorMessage } from "../../../utils/tauriBridge";
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
@@ -28,6 +31,7 @@ export const TransferPanel: React.FC = () => {
     fetchTransfers,
     listenProgress,
     cancelTransfer,
+    retryTransfer,
     clearCompleted,
     openDownloadDir,
     showItemInFolder,
@@ -104,6 +108,14 @@ export const TransferPanel: React.FC = () => {
               key={item.id}
               item={item}
               onCancel={() => cancelTransfer(item.id)}
+              onRetry={async () => {
+                try {
+                  await retryTransfer(item.id);
+                  showClipboardToast(`已重新加入传输队列: ${item.filename}`, 1800, "info");
+                } catch (err) {
+                  showClipboardToast(`重试失败: ${formatErrorMessage(err)}`, 3500, "error");
+                }
+              }}
               onShowInFolder={() => showItemInFolder(item.local_path)}
             />
           ))
@@ -116,10 +128,11 @@ export const TransferPanel: React.FC = () => {
 interface TransferCardProps {
   item: TransferItem;
   onCancel: () => void;
+  onRetry: () => void;
   onShowInFolder: () => void;
 }
 
-const TransferCard: React.FC<TransferCardProps> = ({ item, onCancel, onShowInFolder }) => {
+const TransferCard: React.FC<TransferCardProps> = ({ item, onCancel, onRetry, onShowInFolder }) => {
   const percentage = Math.min(
     100,
     Math.round((item.transferred_bytes / (item.total_bytes || 1)) * 100)
@@ -154,6 +167,15 @@ const TransferCard: React.FC<TransferCardProps> = ({ item, onCancel, onShowInFol
             className="p-1 rounded text-vscode-textMuted hover:text-red-400 hover:bg-vscode-hover transition-colors flex-shrink-0"
           >
             <X className="w-3 h-3" />
+          </button>
+        )}
+        {(item.status === "failed" || item.status === "cancelled") && (
+          <button
+            onClick={onRetry}
+            title="Retry Transfer (重试传输)"
+            className="p-1 rounded text-vscode-textMuted hover:text-amber-300 hover:bg-vscode-hover transition-colors flex-shrink-0 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
           </button>
         )}
         {item.status === "completed" && (
@@ -199,7 +221,16 @@ const TransferCard: React.FC<TransferCardProps> = ({ item, onCancel, onShowInFol
             </span>
           )}
 
-          {item.status === "completed" && (
+          {(item.status === "failed" || item.status === "cancelled") && (
+          <button
+            onClick={onRetry}
+            title="Retry Transfer (重试传输)"
+            className="p-1 rounded text-vscode-textMuted hover:text-amber-300 hover:bg-vscode-hover transition-colors flex-shrink-0 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+        )}
+        {item.status === "completed" && (
             <button
               onClick={(e) => {
                 e.stopPropagation();
@@ -245,7 +276,16 @@ const TransferCard: React.FC<TransferCardProps> = ({ item, onCancel, onShowInFol
           <span className="truncate flex-1 opacity-75" title={item.local_path}>
             {item.local_path}
           </span>
-          {item.status === "completed" && (
+          {(item.status === "failed" || item.status === "cancelled") && (
+          <button
+            onClick={onRetry}
+            title="Retry Transfer (重试传输)"
+            className="p-1 rounded text-vscode-textMuted hover:text-amber-300 hover:bg-vscode-hover transition-colors flex-shrink-0 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+        )}
+        {item.status === "completed" && (
             <button
               onClick={(e) => {
                 e.stopPropagation();

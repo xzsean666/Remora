@@ -86,6 +86,30 @@ pub async fn sftp_read_binary_file(
 }
 
 #[tauri::command]
+pub async fn sftp_read_binary_raw(
+    server_id: String,
+    path: String,
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> Result<tauri::ipc::Response> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
+
+    let bytes = match state.sftp.read_binary_raw(&server_id, &path).await {
+        Ok(res) => res,
+        Err(e) => {
+            tracing::warn!(
+                "sftp_read_binary_raw initial attempt failed for {} at {}: {}. Attempting auto-reconnect...",
+                server_id, path, e
+            );
+            ensure_or_reconnect(&server_id, &state, &app).await?;
+            state.sftp.read_binary_raw(&server_id, &path).await?
+        }
+    };
+
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
 pub async fn sftp_write_file(
     server_id: String,
     path: String,

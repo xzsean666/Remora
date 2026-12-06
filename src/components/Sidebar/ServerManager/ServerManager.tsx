@@ -23,6 +23,8 @@ import {
   FolderTree,
   ChevronRight,
   ChevronDown,
+  FileCode2,
+  GitFork,
 } from "lucide-react";
 import { useFileTreeStore } from "../../../stores/fileTreeStore";
 import { useConnectionStore } from "../../../stores/connectionStore";
@@ -30,6 +32,7 @@ import { useLayoutStore } from "../../../stores/layoutStore";
 import { parseSshCommand } from "../../../utils/sshParser";
 import { OpenFolderModal } from "../ProjectExplorer/OpenFolderModal";
 import { KeyManagerModal } from "./KeyManagerModal";
+import { SshConfigImportModal } from "./SshConfigImportModal";
 import { useSshKeyStore } from "../../../stores/sshKeyStore";
 import { copyTextToClipboard, showClipboardToast } from "../../../utils/clipboard";
 
@@ -47,6 +50,7 @@ export interface ServerConfig {
   default_workspace?: string;
   remote_proxy?: string;
   remote_no_proxy?: string;
+  jump_host?: string;
   created_at: number;
   updated_at: number;
 }
@@ -56,6 +60,7 @@ export const ServerManager: React.FC = () => {
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showKeyManagerModal, setShowKeyManagerModal] = useState(false);
+  const [showSshConfigModal, setShowSshConfigModal] = useState(false);
   const [editingServerId, setEditingServerId] = useState<string | null>(null);
   const [openFolderServerId, setOpenFolderServerId] = useState<string | null>(null);
   const [collapsedServers, setCollapsedServers] = useState<Record<string, boolean>>(() => {
@@ -90,6 +95,7 @@ export const ServerManager: React.FC = () => {
   const [keyPath, setKeyPath] = useState("");
   const [secret, setSecret] = useState("");
   const [workspace, setWorkspace] = useState("/root");
+  const [jumpHost, setJumpHost] = useState("");
   const [remoteProxy, setRemoteProxy] = useState("");
   const [remoteNoProxy, setRemoteNoProxy] = useState(DEFAULT_NO_PROXY);
 
@@ -157,6 +163,9 @@ export const ServerManager: React.FC = () => {
       if (res.data.keyPath) {
         setKeyPath(res.data.keyPath);
       }
+      if (res.data.jumpHost) {
+        setJumpHost(res.data.jumpHost);
+      }
       if (!name || name === "root" || name.includes("@") || editingServerId === null) {
         setName(res.data.name);
       }
@@ -187,6 +196,7 @@ export const ServerManager: React.FC = () => {
     setKeyPath("");
     setSecret("");
     setWorkspace("/root");
+    setJumpHost("");
     setRemoteProxy("");
     setRemoteNoProxy(DEFAULT_NO_PROXY);
   };
@@ -204,6 +214,7 @@ export const ServerManager: React.FC = () => {
     setKeyPath(srv.key_path || "");
     setSecret(""); // Keep existing password in keyring unless re-entered
     setWorkspace(srv.default_workspace || "");
+    setJumpHost(srv.jump_host || "");
     setRemoteProxy(srv.remote_proxy || "");
     setRemoteNoProxy(
       srv.remote_no_proxy !== undefined && srv.remote_no_proxy !== null
@@ -229,6 +240,7 @@ export const ServerManager: React.FC = () => {
       auth_type: authType,
       key_path: authType === "private_key" && keyPath ? keyPath : undefined,
       default_workspace: workspace || undefined,
+      jump_host: jumpHost.trim() ? jumpHost.trim() : undefined,
       remote_proxy: remoteProxy.trim() ? remoteProxy.trim() : undefined,
       remote_no_proxy: remoteNoProxy.trim() ? remoteNoProxy.trim() : undefined,
       created_at: existingServer ? existingServer.created_at : Date.now(),
@@ -314,6 +326,13 @@ export const ServerManager: React.FC = () => {
       <div className="h-7 px-3 bg-vscode-sidebar/90 border-b border-vscode-border/40 flex items-center justify-between font-bold text-[11px] text-vscode-textBright uppercase flex-shrink-0">
         <span className="truncate min-w-0 mr-1">Configured Servers ({servers.length})</span>
         <div className="flex items-center gap-1 flex-shrink-0">
+          <button
+            onClick={() => setShowSshConfigModal(true)}
+            title="Import from ~/.ssh/config / 从本地 SSH 配置导入"
+            className="p-1 text-vscode-textMuted hover:text-sky-400 hover:bg-vscode-hover rounded flex items-center gap-1 text-xs transition-colors cursor-pointer"
+          >
+            <FileCode2 className="w-3.5 h-3.5" />
+          </button>
           <button
             onClick={() => setShowKeyManagerModal(true)}
             title="Manage SSH Private Keys / 私钥管理"
@@ -931,6 +950,39 @@ export const ServerManager: React.FC = () => {
                   />
                 </div>
 
+                {/* ProxyJump / Bastion Host */}
+                <div className="p-2.5 bg-vscode-bg/40 border border-vscode-border/70 rounded-lg flex flex-col gap-1.5">
+                  <label className="text-[11px] text-vscode-textMuted flex items-center gap-1">
+                    <GitFork className="w-3 h-3 text-purple-400" />
+                    <span>ProxyJump / 跳板机 (Optional)</span>
+                  </label>
+                  {servers.filter((s) => s.id !== editingServerId).length > 0 && (
+                    <select
+                      value={jumpHost.startsWith("srv:") ? jumpHost : ""}
+                      onChange={(e) => setJumpHost(e.target.value)}
+                      className="w-full bg-vscode-bg border border-vscode-border rounded px-2 py-1 text-xs outline-none focus:border-vscode-activityBarActive font-mono cursor-pointer"
+                    >
+                      <option value="">-- 无跳板机或手动填写下方地址 --</option>
+                      {servers
+                        .filter((s) => s.id !== editingServerId)
+                        .map((s) => (
+                          <option key={s.id} value={`srv:${s.id}`}>
+                            通过已保存服务器: {s.name} ({s.username}@{s.host}:{s.port})
+                          </option>
+                        ))}
+                    </select>
+                  )}
+                  <input
+                    placeholder="user@bastion.example.com:22 或 srv:<server_id>"
+                    value={jumpHost}
+                    onChange={(e) => setJumpHost(e.target.value)}
+                    className="w-full bg-vscode-bg border border-vscode-border rounded px-2.5 py-1.5 text-xs outline-none focus:border-vscode-activityBarActive transition-colors font-mono"
+                  />
+                  <p className="text-[10px] text-vscode-textMuted/80">
+                    支持选择已保存跳板机，或填写 <code className="font-mono">user@bastion[:port]</code>（将通过 SSH Agent 或默认私钥中继连接）
+                  </p>
+                </div>
+
                 <div className="pt-2 border-t border-vscode-border/40">
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="text-[11px] text-vscode-textMuted flex items-center gap-1">
@@ -1068,6 +1120,13 @@ export const ServerManager: React.FC = () => {
             setSecret(found.passphrase);
           }
         }}
+      />
+
+      <SshConfigImportModal
+        isOpen={showSshConfigModal}
+        existingServers={servers}
+        onClose={() => setShowSshConfigModal(false)}
+        onImported={loadServers}
       />
     </div>
   );

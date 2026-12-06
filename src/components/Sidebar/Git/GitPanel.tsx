@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from "react";
+import React, { Suspense, lazy, useEffect, useState, useRef } from "react";
 import {
   GitBranch,
   RefreshCw,
@@ -29,6 +29,9 @@ import {
   Minus,
   Undo2,
   Loader2,
+  Columns2,
+  Rows3,
+  ExternalLink,
 } from "lucide-react";
 import { useGitStore, GitFileChange, GitCommitInfo } from "../../../stores/gitStore";
 import { useFileTreeStore } from "../../../stores/fileTreeStore";
@@ -38,6 +41,11 @@ import { useLayoutStore } from "../../../stores/layoutStore";
 import { BranchSwitchModal } from "./BranchSwitchModal";
 import { AiConfigModal } from "./AiConfigModal";
 import { copyTextToClipboard } from "../../../utils/clipboard";
+import { getGitFileHead, safeInvoke } from "../../../utils/tauriBridge";
+
+const DiffViewer = lazy(() =>
+  import("../../Editor/DiffViewer").then((m) => ({ default: m.DiffViewer }))
+);
 
 export const GitPanel: React.FC = () => {
   const {
@@ -89,7 +97,7 @@ export const GitPanel: React.FC = () => {
 
   const { currentServerId, rootPath } = useFileTreeStore();
   const { activeServerId } = useConnectionStore();
-  const { openFile } = useEditorStore();
+  const { openFile, openDiffTab } = useEditorStore();
   const { isMobile, setMobileTab, setTerminalOpen } = useLayoutStore();
 
   const [isBranchModalOpen, setIsBranchModalOpen] = useState(false);
@@ -105,6 +113,8 @@ export const GitPanel: React.FC = () => {
   const [isRecentOpen, setIsRecentOpen] = useState(false);
   const [copiedHash, setCopiedHash] = useState(false);
   const [confirmDiscardPath, setConfirmDiscardPath] = useState<string | null>(null);
+  const [sideDiffData, setSideDiffData] = useState<{ original: string; modified: string } | null>(null);
+  const [diffViewStyle, setDiffViewStyle] = useState<"split" | "unified">("split");
 
   const ghMenuRef = useRef<HTMLDivElement>(null);
   const effectiveServerId = currentServerId || activeServerId;
@@ -187,10 +197,34 @@ export const GitPanel: React.FC = () => {
     }
   };
 
-  const handleViewDiff = (e: React.MouseEvent, change: GitFileChange) => {
+  const handleViewDiff = async (e: React.MouseEvent, change: GitFileChange) => {
     e.stopPropagation();
-    if (effectiveServerId && rootPath) {
-      fetchDiff(effectiveServerId, rootPath, change.path);
+    if (!effectiveServerId || !rootPath) return;
+    setSideDiffData(null);
+    fetchDiff(effectiveServerId, rootPath, change.path);
+
+    const fullPath = rootPath.endsWith("/")
+      ? `${rootPath}${change.path}`
+      : `${rootPath}/${change.path}`;
+
+    try {
+      const [headText, workRes] = await Promise.all([
+        change.status === "U" || change.status === "A"
+          ? Promise.resolve("")
+          : getGitFileHead(effectiveServerId, rootPath, change.path).catch(() => ""),
+        change.status === "D"
+          ? Promise.resolve({ content: "" })
+          : safeInvoke<{ content: string }>("sftp_read_file", {
+              serverId: effectiveServerId,
+              path: fullPath,
+            }).catch(() => ({ content: "" })),
+      ]);
+      setSideDiffData({
+        original: headText || "",
+        modified: workRes.content || "",
+      });
+    } catch {
+      setSideDiffData(null);
     }
   };
 
@@ -1158,65 +1192,146 @@ export const GitPanel: React.FC = () => {
       {selectedDiffFile && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/70 backdrop-blur-xs select-none"
-          onClick={clearDiff}
+          onClick={() => {
+            setSideDiffData(null);
+            clearDiff();
+          }}
         >
           <div
-            className="w-full max-w-2xl bg-[#1e1e1e] border border-vscode-border rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh] animate-in fade-in zoom-in-95 duration-150"
+            className="w-full max-w-5xl bg-[#1e1e1e] border border-vscode-border rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh] animate-in fade-in zoom-in-95 duration-150"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
-            <div className="px-4 py-2.5 bg-[#252526] border-b border-vscode-border flex items-center justify-between">
-              <div className="flex items-center gap-2 truncate">
+            <div className="px-4 py-2.5 bg-[#252526] border-b border-vscode-border flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 truncate min-w-0">
                 <FileCode className="w-4 h-4 text-vscode-activityBarActive flex-shrink-0" />
                 <span className="text-xs font-mono font-semibold text-white truncate">
                   Diff: {selectedDiffFile}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={clearDiff}
-                className="p-1 rounded hover:bg-vscode-hover text-vscode-textMuted hover:text-white transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2 flex-shrink-0">
+                {sideDiffData && effectiveServerId && (
+                  <>
+                    <div className="flex items-center bg-[#181818] p-0.5 rounded border border-vscode-border/70 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setDiffViewStyle("split")}
+                        className={`px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
+                          diffViewStyle === "split"
+                            ? "bg-vscode-activityBarActive text-white font-medium"
+                            : "text-vscode-textMuted hover:text-white"
+                        }`}
+                      >
+                        <Columns2 className="w-3 h-3" />
+                        <span>双栏</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDiffViewStyle("unified")}
+                        className={`px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
+                          diffViewStyle === "unified"
+                            ? "bg-vscode-activityBarActive text-white font-medium"
+                            : "text-vscode-textMuted hover:text-white"
+                        }`}
+                      >
+                        <Rows3 className="w-3 h-3" />
+                        <span>行内</span>
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const fullPath = rootPath?.endsWith("/")
+                          ? `${rootPath}${selectedDiffFile}`
+                          : `${rootPath}/${selectedDiffFile}`;
+                        openDiffTab({
+                          serverId: effectiveServerId,
+                          path: fullPath,
+                          name: `${selectedDiffFile.split("/").pop() || selectedDiffFile} (Diff)`,
+                          original: sideDiffData.original,
+                          modified: sideDiffData.modified,
+                          originalLabel: "HEAD",
+                          modifiedLabel: "Working Tree",
+                        });
+                        if (isMobile) setMobileTab("editor");
+                        setSideDiffData(null);
+                        clearDiff();
+                      }}
+                      className="px-2 py-1 rounded bg-vscode-bg hover:bg-vscode-selected border border-vscode-border text-[11px] text-vscode-textBright flex items-center gap-1 cursor-pointer"
+                      title="在主编辑器标签页中打开对比"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>在编辑器打开</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSideDiffData(null);
+                    clearDiff();
+                  }}
+                  className="p-1 rounded hover:bg-vscode-hover text-vscode-textMuted hover:text-white transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             {/* Diff Body */}
-            <div className="p-3 overflow-auto flex-1 font-mono text-xs leading-relaxed bg-[#181818] select-text">
-              {diffLoading ? (
+            <div className="flex-1 min-h-[300px] overflow-hidden flex flex-col bg-[#181818] select-text">
+              {diffLoading && !sideDiffData ? (
                 <div className="p-8 text-center text-vscode-textMuted flex items-center justify-center gap-2">
                   <RefreshCw className="w-4 h-4 animate-spin text-vscode-activityBarActive" />
                   <span>Loading diff...</span>
                 </div>
+              ) : sideDiffData ? (
+                <Suspense
+                  fallback={
+                    <div className="p-8 text-center text-vscode-textMuted">Loading diff viewer...</div>
+                  }
+                >
+                  <DiffViewer
+                    original={sideDiffData.original}
+                    modified={sideDiffData.modified}
+                    filePath={selectedDiffFile}
+                    mode={diffViewStyle}
+                    originalLabel="HEAD"
+                    modifiedLabel="Working Tree"
+                    className="flex-1 min-h-0"
+                  />
+                </Suspense>
               ) : !diffContent || diffContent.trim() === "" ? (
                 <div className="p-8 text-center text-vscode-textMuted">
                   无差异或为新建未跟踪文件 (Untracked)
                 </div>
               ) : (
-                <pre className="whitespace-pre overflow-x-auto text-[11px]">
-                  {diffContent.split("\n").map((line, idx) => {
-                    const isAdd = line.startsWith("+") && !line.startsWith("+++");
-                    const isDel = line.startsWith("-") && !line.startsWith("---");
-                    const isHeader = line.startsWith("@@");
+                <div className="p-3 overflow-auto flex-1 font-mono text-xs leading-relaxed">
+                  <pre className="whitespace-pre overflow-x-auto text-[11px]">
+                    {diffContent.split("\n").map((line, idx) => {
+                      const isAdd = line.startsWith("+") && !line.startsWith("+++");
+                      const isDel = line.startsWith("-") && !line.startsWith("---");
+                      const isHeader = line.startsWith("@@");
 
-                    return (
-                      <div
-                        key={idx}
-                        className={`${
-                          isAdd
-                            ? "bg-emerald-950/50 text-emerald-300"
-                            : isDel
-                            ? "bg-red-950/50 text-red-300"
-                            : isHeader
-                            ? "text-sky-400 font-bold bg-sky-950/20"
-                            : "text-gray-300"
-                        }`}
-                      >
-                        {line || " "}
-                      </div>
-                    );
-                  })}
-                </pre>
+                      return (
+                        <div
+                          key={idx}
+                          className={`${
+                            isAdd
+                              ? "bg-emerald-950/50 text-emerald-300"
+                              : isDel
+                              ? "bg-red-950/50 text-red-300"
+                              : isHeader
+                              ? "text-sky-400 font-bold bg-sky-950/20"
+                              : "text-gray-300"
+                          }`}
+                        >
+                          {line || " "}
+                        </div>
+                      );
+                    })}
+                  </pre>
+                </div>
               )}
             </div>
           </div>

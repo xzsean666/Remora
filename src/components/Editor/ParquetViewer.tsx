@@ -99,7 +99,10 @@ export const ParquetViewer: React.FC<ParquetViewerProps> = ({ tab }) => {
 
         let arrayBuffer: ArrayBuffer | null = null;
 
-        if (tab.binaryBase64) {
+        if (tab.binaryBytes && tab.binaryBytes.byteLength > 0) {
+          const b = tab.binaryBytes;
+          arrayBuffer = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+        } else if (tab.binaryBase64) {
           const binaryString = atob(tab.binaryBase64);
           const len = binaryString.length;
           const bytes = new Uint8Array(len);

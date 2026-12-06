@@ -1,11 +1,13 @@
-import React from "react";
-import { Terminal, Wifi, WifiOff, Folder, RefreshCw, AlertCircle, Code2, GitBranch, Cpu, HardDrive, Database, Activity, Search } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Terminal, Wifi, WifiOff, Folder, RefreshCw, AlertCircle, Code2, GitBranch, Cpu, HardDrive, Database, Activity, Search, Network } from "lucide-react";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useEditorStore } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
 import { useServerOverviewStore } from "../../stores/serverOverviewStore";
-import { formatBytes, formatSpeedCompact, formatUptime } from "../../utils/tauriBridge";
+import { useForwardStore } from "../../stores/forwardStore";
+import { useSettingsStore } from "../../stores/settingsStore";
+import { formatBytes, formatSpeedCompact, formatUptime, pingSshServer } from "../../utils/tauriBridge";
 import { getTabKey } from "../../utils/editorCache";
 import { languages } from "@codemirror/language-data";
 import { LanguageDescription } from "@codemirror/language";
@@ -25,8 +27,35 @@ export const StatusBar: React.FC<StatusBarProps> = ({ activePath }) => {
     getConnectedServerIds,
   } = useConnectionStore();
   const { overview, setIsModalOpen } = useServerOverviewStore();
-  const { tabs, activeTabPath, activeTabKey } = useEditorStore();
+  const { tabs, activeTabPath, activeTabKey, toggleLineEnding } = useEditorStore();
   const { isRepo, currentBranch, changes } = useGitStore();
+  const forwards = useForwardStore((s) => s.forwards);
+  const { editorTabSize, editorWordWrap } = useSettingsStore();
+  const activeForwardsCount = forwards.filter((f) => f.active).length;
+
+  const [rttMs, setRttMs] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (status !== "connected" || !connectedServerId) {
+      setRttMs(null);
+      return;
+    }
+    let cancelled = false;
+    const measure = () => {
+      pingSshServer(connectedServerId)
+        .then((ms) => {
+          if (!cancelled) setRttMs(ms);
+        })
+        .catch(() => {});
+    };
+    measure();
+    const timer = setInterval(measure, 15000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [status, connectedServerId]);
+
   const activeTab = activeTabKey
     ? tabs.find((t) => getTabKey(t.serverId, t.path) === activeTabKey)
     : tabs.find((t) => t.path === activeTabPath);
@@ -77,6 +106,21 @@ export const StatusBar: React.FC<StatusBarProps> = ({ activePath }) => {
                 >
                   {connectedIds.length} connected
                 </button>
+              )}
+
+              {rttMs !== null && (
+                <span
+                  className={`px-1.5 py-0.2 rounded text-[10px] font-mono ml-0.5 flex-shrink-0 ${
+                    rttMs < 80
+                      ? "bg-emerald-500/25 text-emerald-100"
+                      : rttMs < 200
+                      ? "bg-amber-500/25 text-amber-100"
+                      : "bg-rose-500/30 text-rose-100"
+                  }`}
+                  title={`SSH 往返延迟: ${rttMs} ms`}
+                >
+                  {rttMs}ms
+                </span>
               )}
             </>
           )}
@@ -212,6 +256,20 @@ export const StatusBar: React.FC<StatusBarProps> = ({ activePath }) => {
           </button>
         )}
 
+        {/* Port Forwarding Indicator */}
+        {status === "connected" && (
+          <button
+            onClick={() => setActiveSidebarTab("ports")}
+            className="flex items-center gap-1 hover:bg-white/10 px-1.5 py-0.5 rounded cursor-pointer transition-colors"
+            title="SSH 端口转发 / 隧道管理"
+          >
+            <Network className={`w-3.5 h-3.5 ${activeForwardsCount > 0 ? "text-emerald-300" : "opacity-80"}`} />
+            <span className="font-mono text-[11px]">
+              {activeForwardsCount > 0 ? `${activeForwardsCount} Ports` : "Ports"}
+            </span>
+          </button>
+        )}
+
         {/* Terminal toggle */}
         <button
           onClick={toggleTerminal}
@@ -222,7 +280,19 @@ export const StatusBar: React.FC<StatusBarProps> = ({ activePath }) => {
           <span>{isTerminalOpen ? "Hide Terminal" : "Terminal"}</span>
         </button>
 
-        {/* Active File Language & Encoding Indicator */}
+        {/* Active File Cursor, Spaces, Line Ending & Language */}
+        {activeTab?.cursor && (
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent("remora:open-goto-line"))}
+            title="跳转到指定行 (Ctrl+G)"
+            className="hidden md:inline-flex items-center px-1.5 py-0.5 rounded hover:bg-white/10 font-mono text-[11px] cursor-pointer"
+          >
+            Ln {activeTab.cursor.line}, Col {activeTab.cursor.ch}
+            {activeTab.cursor.selectionLen ? ` (${activeTab.cursor.selectionLen} selected)` : ""}
+          </button>
+        )}
+
         {languageName && (
           <div
             className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/10 transition-colors text-vscode-textBright font-mono text-[11px] cursor-default"
@@ -239,8 +309,23 @@ export const StatusBar: React.FC<StatusBarProps> = ({ activePath }) => {
             activeTab.fileType === "markdown" ||
             activeTab.fileType === "csv") && (
             <>
+              <span className="hidden lg:inline font-mono text-[11px]">
+                Spaces: {editorTabSize}
+              </span>
+              {editorWordWrap && (
+                <span className="hidden lg:inline font-mono text-[10px] px-1 rounded bg-white/15">
+                  Wrap
+                </span>
+              )}
               <span className="hidden sm:inline">UTF-8</span>
-              <span className="hidden sm:inline">LF</span>
+              <button
+                type="button"
+                onClick={() => toggleLineEnding(activeTab.path, activeTab.serverId)}
+                title="点击切换行尾序列 (LF / CRLF)"
+                className="hidden sm:inline px-1 py-0.2 rounded hover:bg-white/15 cursor-pointer font-mono"
+              >
+                {activeTab.lineEnding || "LF"}
+              </button>
             </>
           )}
       </div>

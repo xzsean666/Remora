@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import {
   safeInvoke as invoke,
+  isRunningInTauri,
   formatErrorMessage,
   isImageFilePath,
   isMarkdownFilePath,
@@ -11,7 +12,10 @@ import {
 } from "../utils/tauriBridge";
 import { clearEditorCache, getTabKey } from "../utils/editorCache";
 import { showClipboardToast } from "../utils/clipboard";
+import { convertLineEnding, detectLineEnding, trimTrailingWhitespace, type LineEnding } from "../utils/lineEnding";
+import { extractSymbolsFromText, type SymbolOutlineItem } from "../utils/outline";
 import { useLayoutStore } from "./layoutStore";
+import { useSettingsStore } from "./settingsStore";
 
 export interface EditorTab {
   serverId: string;
@@ -22,16 +26,25 @@ export interface EditorTab {
   mtime: number;
   isDirty: boolean;
   isPreview: boolean;
-  cursor?: { line: number; ch: number };
+  cursor?: { line: number; ch: number; selectionLen?: number };
   targetPosition?: { line: number; ch?: number };
-  fileType?: "text" | "image" | "markdown" | "pdf" | "csv" | "parquet";
+  fileType?: "text" | "image" | "markdown" | "pdf" | "csv" | "parquet" | "diff";
   imageDataUrl?: string;
   binaryBase64?: string;
+  binaryBytes?: Uint8Array;
   mimeType?: string;
   fileSize?: number;
   svgSource?: string;
   viewMode?: "preview" | "source" | "split" | "grid";
   lossyEncoding?: boolean;
+  lineEnding?: LineEnding;
+  symbols?: SymbolOutlineItem[];
+  diffData?: {
+    original: string;
+    modified: string;
+    originalLabel?: string;
+    modifiedLabel?: string;
+  };
 }
 
 export interface ConflictInfo {
@@ -39,6 +52,8 @@ export interface ConflictInfo {
   path: string;
   expectedMtime: number;
   message: string;
+  remoteContent?: string;
+  localContent?: string;
 }
 
 export interface PendingClosePrompt {
@@ -105,6 +120,7 @@ interface EditorState {
   activeTabPath: string | null;
   activeTabServerId: string | null;
   activeTabKey: string | null;
+  splitTabKey: string | null;
   loading: boolean;
   conflictInfo: ConflictInfo | null;
   pendingClosePrompt: PendingClosePrompt | null;
@@ -115,6 +131,19 @@ interface EditorState {
     isPreview?: boolean,
     targetPosition?: { line: number; ch?: number }
   ) => Promise<void>;
+  openDiffTab: (params: {
+    serverId: string;
+    path: string;
+    name?: string;
+    original: string;
+    modified: string;
+    originalLabel?: string;
+    modifiedLabel?: string;
+  }) => void;
+  setSplitTabKey: (key: string | null) => void;
+  setCursorPos: (pathOrKey: string, cursor: { line: number; ch: number; selectionLen?: number }, serverId?: string) => void;
+  setTabSymbols: (pathOrKey: string, symbols: SymbolOutlineItem[], serverId?: string) => void;
+  toggleLineEnding: (pathOrKey: string, serverId?: string) => void;
   closeTab: (pathOrKey: string, serverId?: string) => void;
   closeOtherTabs: (pathOrKey: string, serverId?: string) => void;
   closeAllTabs: () => void;
@@ -143,6 +172,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   activeTabPath: null,
   activeTabServerId: null,
   activeTabKey: null,
+  splitTabKey: null,
   loading: false,
   conflictInfo: null,
   pendingClosePrompt: null,
@@ -228,49 +258,93 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           viewMode: "preview",
         };
       } else if (isPdf) {
-        const res = await invoke<ReadBinaryFileResponse>("sftp_read_binary_file", {
-          serverId,
-          path,
-        });
-
-        newTab = {
-          serverId,
-          path,
-          name: fileName,
-          content: "",
-          savedContent: "",
-          mtime: res.mtime,
-          isDirty: false,
-          isPreview,
-          targetPosition,
-          fileType: "pdf",
-          binaryBase64: res.data_base64,
-          mimeType: "application/pdf",
-          fileSize: res.size,
-          viewMode: "preview",
-        };
+        if (isRunningInTauri()) {
+          const [rawBuf, meta] = await Promise.all([
+            invoke<ArrayBuffer>("sftp_read_binary_raw", { serverId, path }),
+            invoke<{ mtime: number; size: number }>("sftp_stat", { serverId, path }),
+          ]);
+          newTab = {
+            serverId,
+            path,
+            name: fileName,
+            content: "",
+            savedContent: "",
+            mtime: meta.mtime,
+            isDirty: false,
+            isPreview,
+            targetPosition,
+            fileType: "pdf",
+            binaryBytes: new Uint8Array(rawBuf),
+            mimeType: "application/pdf",
+            fileSize: meta.size,
+            viewMode: "preview",
+          };
+        } else {
+          const res = await invoke<ReadBinaryFileResponse>("sftp_read_binary_file", {
+            serverId,
+            path,
+          });
+          newTab = {
+            serverId,
+            path,
+            name: fileName,
+            content: "",
+            savedContent: "",
+            mtime: res.mtime,
+            isDirty: false,
+            isPreview,
+            targetPosition,
+            fileType: "pdf",
+            binaryBase64: res.data_base64,
+            mimeType: "application/pdf",
+            fileSize: res.size,
+            viewMode: "preview",
+          };
+        }
       } else if (isParquet) {
-        const res = await invoke<ReadBinaryFileResponse>("sftp_read_binary_file", {
-          serverId,
-          path,
-        });
-
-        newTab = {
-          serverId,
-          path,
-          name: fileName,
-          content: "",
-          savedContent: "",
-          mtime: res.mtime,
-          isDirty: false,
-          isPreview,
-          targetPosition,
-          fileType: "parquet",
-          binaryBase64: res.data_base64,
-          mimeType: "application/vnd.apache.parquet",
-          fileSize: res.size,
-          viewMode: "grid",
-        };
+        if (isRunningInTauri()) {
+          const [rawBuf, meta] = await Promise.all([
+            invoke<ArrayBuffer>("sftp_read_binary_raw", { serverId, path }),
+            invoke<{ mtime: number; size: number }>("sftp_stat", { serverId, path }),
+          ]);
+          newTab = {
+            serverId,
+            path,
+            name: fileName,
+            content: "",
+            savedContent: "",
+            mtime: meta.mtime,
+            isDirty: false,
+            isPreview,
+            targetPosition,
+            fileType: "parquet",
+            binaryBytes: new Uint8Array(rawBuf),
+            mimeType: "application/vnd.apache.parquet",
+            fileSize: meta.size,
+            viewMode: "grid",
+          };
+        } else {
+          const res = await invoke<ReadBinaryFileResponse>("sftp_read_binary_file", {
+            serverId,
+            path,
+          });
+          newTab = {
+            serverId,
+            path,
+            name: fileName,
+            content: "",
+            savedContent: "",
+            mtime: res.mtime,
+            isDirty: false,
+            isPreview,
+            targetPosition,
+            fileType: "parquet",
+            binaryBase64: res.data_base64,
+            mimeType: "application/vnd.apache.parquet",
+            fileSize: res.size,
+            viewMode: "grid",
+          };
+        }
       } else if (isCsv) {
         const res = await invoke<ReadFileResponse>("sftp_read_file", {
           serverId,
@@ -290,6 +364,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           fileType: "csv",
           fileSize: res.size,
           lossyEncoding: res.lossy_encoding,
+          lineEnding: detectLineEnding(res.content),
           viewMode: targetPosition ? "source" : "grid",
         };
       } else if (isMd) {
@@ -311,6 +386,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           fileType: "markdown",
           fileSize: res.size,
           lossyEncoding: res.lossy_encoding,
+          lineEnding: detectLineEnding(res.content),
+          symbols: extractSymbolsFromText(res.content, path),
           viewMode: targetPosition ? "source" : "preview",
         };
       } else {
@@ -332,6 +409,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           fileType: "text",
           fileSize: res.size,
           lossyEncoding: res.lossy_encoding,
+          lineEnding: detectLineEnding(res.content),
+          symbols: extractSymbolsFromText(res.content, path),
         };
       }
 
@@ -364,6 +443,76 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       showClipboardToast(`无法打开文件: ${formatErrorMessage(err)}`, 3500, "error");
       set({ loading: false });
     }
+  },
+
+  openDiffTab: ({ serverId, path, name, original, modified, originalLabel, modifiedLabel }) => {
+    useLayoutStore.getState().setEditorOpen(true);
+    const diffPath = `diff://${path}`;
+    const tabKey = getTabKey(serverId, diffPath);
+    const fileName = name || `${path.split("/").filter(Boolean).pop() || path} (Diff)`;
+    const { tabs } = get();
+    const existingIdx = tabs.findIndex((t) => t.serverId === serverId && t.path === diffPath);
+
+    const diffTab: EditorTab = {
+      serverId,
+      path: diffPath,
+      name: fileName,
+      content: modified,
+      savedContent: modified,
+      mtime: Date.now(),
+      isDirty: false,
+      isPreview: false,
+      fileType: "diff",
+      viewMode: "split",
+      diffData: { original, modified, originalLabel, modifiedLabel },
+    };
+
+    const nextTabs = [...tabs];
+    if (existingIdx >= 0) {
+      nextTabs[existingIdx] = diffTab;
+    } else {
+      nextTabs.push(diffTab);
+    }
+
+    set({
+      tabs: nextTabs,
+      activeTabPath: diffPath,
+      activeTabServerId: serverId,
+      activeTabKey: tabKey,
+    });
+  },
+
+  setSplitTabKey: (key) => set({ splitTabKey: key }),
+
+  setCursorPos: (pathOrKey, cursor, serverId) => {
+    set((state) => ({
+      tabs: state.tabs.map((t) =>
+        isSameTab(t, pathOrKey, serverId, state.activeTabKey) ? { ...t, cursor } : t
+      ),
+    }));
+  },
+
+  setTabSymbols: (pathOrKey, symbols, serverId) => {
+    set((state) => ({
+      tabs: state.tabs.map((t) =>
+        isSameTab(t, pathOrKey, serverId, state.activeTabKey) ? { ...t, symbols } : t
+      ),
+    }));
+  },
+
+  toggleLineEnding: (pathOrKey, serverId) => {
+    set((state) => ({
+      tabs: state.tabs.map((t) => {
+        if (!isSameTab(t, pathOrKey, serverId, state.activeTabKey)) return t;
+        const nextEnding: LineEnding = t.lineEnding === "CRLF" ? "LF" : "CRLF";
+        return {
+          ...t,
+          lineEnding: nextEnding,
+          isDirty: true,
+          isPreview: false,
+        };
+      }),
+    }));
   },
 
   toggleSvgViewMode: (pathOrKey: string, serverId?: string) => {
@@ -452,6 +601,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         activeTabPath: nextActiveTab ? nextActiveTab.path : null,
         activeTabServerId: nextActiveTab ? nextActiveTab.serverId : null,
         activeTabKey: nextActiveTab ? getTabKey(nextActiveTab.serverId, nextActiveTab.path) : null,
+        splitTabKey: curr.splitTabKey === targetKey ? null : curr.splitTabKey,
       });
     };
 
@@ -495,6 +645,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         activeTabPath: kept.path,
         activeTabServerId: kept.serverId,
         activeTabKey: keepKey,
+        splitTabKey: curr.splitTabKey === keepKey ? keepKey : null,
       });
     };
 
@@ -522,6 +673,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       activeTabPath: null,
       activeTabServerId: null,
       activeTabKey: null,
+      splitTabKey: null,
     });
   },
 
@@ -652,10 +804,20 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
     savingTabKeys.add(tabKey);
     try {
+      const trimTrailing = useSettingsStore.getState().editorTrimTrailingOnSave;
+      const preparedContent =
+        trimTrailing && tab.fileType !== "image"
+          ? trimTrailingWhitespace(tab.content)
+          : tab.content;
+      const serializedContent = convertLineEnding(
+        preparedContent,
+        tab.lineEnding || "LF"
+      );
+
       const res = await invoke<WriteFileResponse>("sftp_write_file", {
         serverId: tab.serverId,
         path: tab.path,
-        content: tab.content,
+        content: serializedContent,
         expectedMtime: forceOverwrite ? null : tab.mtime,
       });
 
@@ -666,7 +828,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             let updatedImageDataUrl = t.imageDataUrl;
             if (t.fileType === "image" && t.mimeType?.includes("svg")) {
               try {
-                const bytes = new TextEncoder().encode(t.content);
+                const bytes = new TextEncoder().encode(preparedContent);
                 let binStr = "";
                 for (let i = 0; i < bytes.length; i++) {
                   binStr += String.fromCharCode(bytes[i]);
@@ -676,9 +838,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             }
             return {
               ...t,
-              savedContent: t.content,
+              content: preparedContent,
+              savedContent: preparedContent,
               imageDataUrl: updatedImageDataUrl,
-              svgSource: t.content,
+              svgSource: preparedContent,
               mtime: res.new_mtime,
               isDirty: false,
             };
@@ -693,12 +856,24 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     } catch (err: unknown) {
       const errorMessage = formatErrorMessage(err);
       if (errorMessage.includes("Conflict detected")) {
+        let remoteContent: string | undefined;
+        try {
+          const remoteRes = await invoke<ReadFileResponse>("sftp_read_file", {
+            serverId: tab.serverId,
+            path: tab.path,
+          });
+          remoteContent = remoteRes.content;
+        } catch {
+          remoteContent = undefined;
+        }
         set({
           conflictInfo: {
             serverId: tab.serverId,
             path: tab.path,
             expectedMtime: tab.mtime,
             message: errorMessage,
+            remoteContent,
+            localContent: tab.content,
           },
         });
         showClipboardToast(`保存冲突 (${tab.name}): 远程文件已变更`, 3200, "warning");

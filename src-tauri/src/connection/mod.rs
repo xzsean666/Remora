@@ -5,5 +5,5 @@ pub mod state;
 mod tests;
 
 pub use client_handler::{ClientHandler, HostKeyInfo, HostKeyPolicy};
-pub use manager::ConnectionManager;
+pub use manager::{parse_jump_host_spec, ConnectionManager, JumpServerSpec};
 pub use state::ConnectionState;

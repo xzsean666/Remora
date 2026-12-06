@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use tauri::State;
-use crate::commands::ssh::{do_connect_server, do_connect_server_with_opts};
+use crate::commands::ssh::{do_connect_server, do_connect_server_with_opts, ensure_server_connected};
 use crate::connection::ConnectionState;
 use crate::core::{shell_quote, shell_quote_path, AppError, Result};
 use crate::terminal::TerminalOpenConfig;
@@ -124,7 +124,15 @@ pub struct TmuxListResult {
 pub async fn tmux_list_sessions(
     server_id: String,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<TmuxListResult> {
+    if let Err(e) = ensure_server_connected(&server_id, &state, Some(&app)).await {
+        return Ok(TmuxListResult {
+            installed: false,
+            sessions: vec![],
+            error: Some(e.to_string()),
+        });
+    }
     let script = r##"if ! command -v tmux >/dev/null 2>&1; then echo "NOT_INSTALLED"; else echo "INSTALLED"; tmux list-sessions -F "#{session_name}|#{session_windows}|#{session_attached}|#{session_created}" 2>/dev/null || true; fi"##;
     let output = match state.connection.exec_command(&server_id, script).await {
         Ok(out) => out,
@@ -181,7 +189,9 @@ pub async fn tmux_kill_session(
     server_id: String,
     session_name: String,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<()> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let clean_name = session_name.replace(['\0', '\r', '\n'], "");
     if clean_name.trim().is_empty() {
         return Err(AppError::InvalidArgument(
@@ -202,7 +212,9 @@ pub async fn tmux_new_session(
     session_name: String,
     initial_dir: Option<String>,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<()> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let clean_name = session_name.replace(['\0', '\r', '\n'], "");
     if clean_name.trim().is_empty() {
         return Err(AppError::InvalidArgument(

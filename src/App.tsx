@@ -16,6 +16,7 @@ import { ServerOverviewModal } from "./components/StatusBar/ServerOverviewModal"
 import { HostKeyModal } from "./components/Sidebar/ServerManager/HostKeyModal";
 import { GitPanel } from "./components/Sidebar/Git/GitPanel";
 import { SearchPanel } from "./components/Sidebar/Search/SearchPanel";
+import { PortForwardPanel } from "./components/Sidebar/PortForward/PortForwardPanel";
 import { QuickOpenModal } from "./components/Common/QuickOpenModal";
 import { useLayoutStore } from "./stores/layoutStore";
 import { useEditorStore } from "./stores/editorStore";
@@ -26,6 +27,8 @@ import { useServerOverviewStore } from "./stores/serverOverviewStore";
 import { useHostKeyStore } from "./stores/hostKeyStore";
 import { useGitStore } from "./stores/gitStore";
 import { useTransferStore } from "./stores/transferStore";
+import { useSettingsStore, type TerminalCursorStyle } from "./stores/settingsStore";
+import { useForwardStore } from "./stores/forwardStore";
 import {
   createNewWindow,
   checkUpdate,
@@ -75,7 +78,12 @@ export default function App() {
     import.meta.env.VITE_APP_VERSION || "0.1.36"
   );
   const [startupWarning, setStartupWarning] = useState<string | null>(null);
-  const [isQuickOpenOpen, setIsQuickOpenOpen] = useState(false);
+  const [quickOpenState, setQuickOpenState] = useState<{
+    open: boolean;
+    prefix: "" | ">" | "@";
+  }>({ open: false, prefix: "" });
+
+  const settings = useSettingsStore();
 
   // Global Clipboard Toast
   const [clipboardToast, setClipboardToast] = useState<{
@@ -113,6 +121,7 @@ export default function App() {
 
     const setupWindowAndWorkspace = async () => {
       await initFromPreferences();
+      await useSettingsStore.getState().initSettings();
       const isAuxiliary = await isAuxiliaryWindowAsync();
       if (!isAuxiliary) {
         await useFileTreeStore.getState().restoreLastWorkspace();
@@ -188,12 +197,30 @@ export default function App() {
         if (k === "n") {
           e.preventDefault();
           createNewWindow();
+        } else if (k === "p") {
+          e.preventDefault();
+          setQuickOpenState((prev) =>
+            prev.open && prev.prefix === ">"
+              ? { open: false, prefix: ">" }
+              : { open: true, prefix: ">" }
+          );
+        } else if (k === "o") {
+          e.preventDefault();
+          setQuickOpenState((prev) =>
+            prev.open && prev.prefix === "@"
+              ? { open: false, prefix: "@" }
+              : { open: true, prefix: "@" }
+          );
         } else if (k === "k") {
           e.preventDefault();
           toggleSidebarTab("snippets");
         } else if (k === "f") {
           e.preventDefault();
-          toggleSidebarTab("search");
+          if (inTerminal) {
+            window.dispatchEvent(new CustomEvent("remora:open-terminal-search"));
+          } else {
+            toggleSidebarTab("search");
+          }
         } else if (k === "e") {
           e.preventDefault();
           toggleSidebarTab("explorer");
@@ -216,7 +243,11 @@ export default function App() {
         const k = e.key.toLowerCase();
         if (k === "p") {
           e.preventDefault();
-          setIsQuickOpenOpen((prev) => !prev);
+          setQuickOpenState((prev) =>
+            prev.open && prev.prefix === ""
+              ? { open: false, prefix: "" }
+              : { open: true, prefix: "" }
+          );
         } else if (e.key === "`" || e.code === "Backquote") {
           e.preventDefault();
           useLayoutStore.getState().toggleTerminal();
@@ -234,7 +265,10 @@ export default function App() {
       }
     };
     window.addEventListener("keydown", handleKeyDown);
-    const handleOpenQuickOpen = () => setIsQuickOpenOpen(true);
+    const handleOpenQuickOpen = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ prefix?: "" | ">" | "@" }>).detail;
+      setQuickOpenState({ open: true, prefix: detail?.prefix ?? "" });
+    };
     window.addEventListener("remora:open-quick-open", handleOpenQuickOpen);
 
     // Auto-sync connection and auto-heal disconnected active terminal and workspace upon app focus / foreground resume
@@ -343,10 +377,11 @@ export default function App() {
 
   const { status: connStatus, activeServerId } = useConnectionStore();
 
-  // Manage server overview 5s polling based on active connection status
+  // Manage server overview 5s polling & port forwards based on active connection status
   useEffect(() => {
     if (connStatus === "connected" && activeServerId) {
       useServerOverviewStore.getState().startPolling(activeServerId);
+      useForwardStore.getState().fetchForwards(activeServerId);
     } else {
       useServerOverviewStore.getState().stopPolling();
     }
@@ -369,11 +404,112 @@ export default function App() {
       )}
       {activeSidebarTab === "search" && <SearchPanel />}
       {activeSidebarTab === "git" && <GitPanel />}
+      {activeSidebarTab === "ports" && <PortForwardPanel />}
       {activeSidebarTab === "servers" && <ServerManager />}
       {activeSidebarTab === "snippets" && <QuickInputPanel />}
       {activeSidebarTab === "transfers" && <TransferPanel />}
       {activeSidebarTab === "settings" && (
         <div className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-3 text-xs text-vscode-text">
+          <div className="p-3 bg-vscode-bg/60 border border-vscode-border rounded-lg flex flex-col gap-2.5">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-vscode-textBright text-xs">编辑器与终端 (Editor & Terminal)</span>
+              <button
+                onClick={() => settings.resetSettings()}
+                className="text-[11px] text-vscode-textMuted hover:text-vscode-textBright transition-colors"
+              >
+                恢复默认
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-[11px]">
+              <label className="flex flex-col gap-1">
+                <span className="text-vscode-textMuted">编辑器字号 ({settings.editorFontSize}px)</span>
+                <input
+                  type="range"
+                  min={10}
+                  max={22}
+                  value={settings.editorFontSize}
+                  onChange={(e) => settings.updateSettings({ editorFontSize: Number(e.target.value) })}
+                  className="accent-vscode-accent"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-vscode-textMuted">Tab 缩进宽度</span>
+                <select
+                  value={settings.editorTabSize}
+                  onChange={(e) => settings.updateSettings({ editorTabSize: Number(e.target.value) === 4 ? 4 : 2 })}
+                  className="px-2 py-1 bg-vscode-input border border-vscode-border rounded text-vscode-textBright text-[11px]"
+                >
+                  <option value={2}>2 Spaces</option>
+                  <option value={4}>4 Spaces</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-vscode-textMuted">终端字号 ({settings.terminalFontSize}px)</span>
+                <input
+                  type="range"
+                  min={10}
+                  max={22}
+                  value={settings.terminalFontSize}
+                  onChange={(e) => settings.updateSettings({ terminalFontSize: Number(e.target.value) })}
+                  className="accent-vscode-accent"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-vscode-textMuted">终端光标样式</span>
+                <select
+                  value={settings.terminalCursorStyle}
+                  onChange={(e) => settings.updateSettings({ terminalCursorStyle: e.target.value as TerminalCursorStyle })}
+                  className="px-2 py-1 bg-vscode-input border border-vscode-border rounded text-vscode-textBright text-[11px]"
+                >
+                  <option value="bar">竖线 (Bar)</option>
+                  <option value="block">方块 (Block)</option>
+                  <option value="underline">下划线 (Underline)</option>
+                </select>
+              </label>
+            </div>
+            <label className="flex items-center justify-between text-[11px]">
+              <span className="text-vscode-textMuted">终端回滚行数 (Scrollback)</span>
+              <input
+                type="number"
+                min={1000}
+                max={50000}
+                step={1000}
+                value={settings.terminalScrollback}
+                onChange={(e) => settings.updateSettings({ terminalScrollback: Number(e.target.value) })}
+                className="w-24 px-2 py-0.5 bg-vscode-input border border-vscode-border rounded text-vscode-textBright text-right font-mono"
+              />
+            </label>
+            <div className="flex flex-col gap-1.5 pt-1 border-t border-vscode-border/40 text-[11px]">
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>自动折行 (Word Wrap)</span>
+                <input
+                  type="checkbox"
+                  checked={settings.editorWordWrap}
+                  onChange={(e) => settings.updateSettings({ editorWordWrap: e.target.checked })}
+                  className="accent-vscode-accent"
+                />
+              </label>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>显示空白字符 (Show Whitespace)</span>
+                <input
+                  type="checkbox"
+                  checked={settings.editorShowWhitespace}
+                  onChange={(e) => settings.updateSettings({ editorShowWhitespace: e.target.checked })}
+                  className="accent-vscode-accent"
+                />
+              </label>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>保存时修剪行尾空格 (Trim Trailing Whitespace)</span>
+                <input
+                  type="checkbox"
+                  checked={settings.editorTrimTrailingOnSave}
+                  onChange={(e) => settings.updateSettings({ editorTrimTrailingOnSave: e.target.checked })}
+                  className="accent-vscode-accent"
+                />
+              </label>
+            </div>
+          </div>
+
           <div className="p-3 bg-vscode-bg/60 border border-vscode-border rounded-lg flex flex-col gap-2">
             <span className="font-semibold text-vscode-textBright text-xs">Layout & Panels</span>
             <p className="text-[11px] text-vscode-textMuted leading-relaxed">
@@ -422,14 +558,19 @@ export default function App() {
             <span className="font-semibold text-vscode-textBright text-xs mb-0.5">快捷键速查 (Shortcuts)</span>
             {[
               ["Ctrl+P", "快速搜索并打开文件"],
-              ["Ctrl+F", "当前文件/Markdown 内搜索"],
+              ["Ctrl+Shift+P", "打开命令面板 (Command Palette)"],
+              ["Ctrl+Shift+O", "跳转到当前文件符号 (Outline)"],
+              ["Ctrl+G", "编辑器跳转到指定行号"],
+              ["Ctrl+D", "选中下一个相同词 (多光标)"],
+              ["Alt+Z", "切换编辑器自动折行"],
+              ["Ctrl+F / Ctrl+Shift+F", "编辑器/终端内搜索 & 全局搜索"],
               ["Ctrl+S", "保存当前远程文件"],
               ["Ctrl+W", "关闭当前编辑器标签"],
               ["Ctrl+B", "折叠 / 展开侧边栏"],
               ["Ctrl+`", "显示 / 隐藏底部终端"],
               ["Ctrl+Alt+E", "显示 / 隐藏编辑器区域"],
               ["Ctrl+E", "切换 Markdown / CSV 视图"],
-              ["Ctrl+Shift+E / F / G", "资源管理器 / 全局搜索 / Git"],
+              ["Ctrl+Shift+E / G", "资源管理器 / Git"],
               ["Ctrl+Shift+S / K / T", "服务器 / 快捷命令 / 传输列表"],
               ["Ctrl+Shift+N", "新建 Remora 窗口"],
               ["F2 / Delete", "文件树重命名 / 移至回收站"],
@@ -624,10 +765,11 @@ export default function App() {
       {/* SSH Host Key Verification Modal (TOFU) */}
       <HostKeyModal />
 
-      {/* Workspace File Quick Open Modal (Ctrl+P) */}
+      {/* Workspace File Quick Open / Command / Symbol Modal (Ctrl+P / Ctrl+Shift+P / Ctrl+Shift+O) */}
       <QuickOpenModal
-        isOpen={isQuickOpenOpen}
-        onClose={() => setIsQuickOpenOpen(false)}
+        isOpen={quickOpenState.open}
+        initialPrefix={quickOpenState.prefix}
+        onClose={() => setQuickOpenState((prev) => ({ ...prev, open: false }))}
       />
 
       {/* Global Copy Feedback Toast */}

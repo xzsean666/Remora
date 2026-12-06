@@ -4,9 +4,15 @@ import { useConnectionStore } from "../../stores/connectionStore";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { getTabKey } from "../../utils/editorCache";
 import { EditorTabBar } from "./EditorTabBar";
+import { Breadcrumbs } from "./Breadcrumbs";
 import { ConflictModal } from "./ConflictModal";
 import { UnsavedChangesModal } from "./UnsavedChangesModal";
 import { ErrorBoundary } from "../Common/ErrorBoundary";
+import type { EditorTab } from "../../stores/editorStore";
+
+const DiffViewer = lazy(() =>
+  import("./DiffViewer").then((m) => ({ default: m.DiffViewer }))
+);
 
 const CodeEditor = lazy(() =>
   import("./CodeEditor").then((m) => ({ default: m.CodeEditor }))
@@ -51,6 +57,8 @@ export const EditorArea: React.FC = () => {
   const {
     tabs,
     activeTabKey,
+    splitTabKey,
+    setSplitTabKey,
     loading,
     closeTab,
     toggleSvgViewMode,
@@ -63,6 +71,197 @@ export const EditorArea: React.FC = () => {
   const { isMobile } = useLayoutStore();
   const activeTab = tabs.find((t) => getTabKey(t.serverId, t.path) === activeTabKey);
   const activeKey = activeTab ? getTabKey(activeTab.serverId, activeTab.path) : undefined;
+  const splitTab = !isMobile && splitTabKey
+    ? tabs.find((t) => getTabKey(t.serverId, t.path) === splitTabKey)
+    : undefined;
+  const splitKey = splitTab ? getTabKey(splitTab.serverId, splitTab.path) : undefined;
+
+  const renderTabBody = (tab: EditorTab, tabKey: string) => {
+    if (tab.fileType === "diff" && tab.diffData) {
+      return (
+        <DiffViewer
+          key={tabKey}
+          original={tab.diffData.original}
+          modified={tab.diffData.modified}
+          filePath={tab.path.replace(/^diff:\/\//, "")}
+          mode="split"
+          originalLabel={tab.diffData.originalLabel || "HEAD / Original"}
+          modifiedLabel={tab.diffData.modifiedLabel || "Working Tree"}
+          className="h-full"
+        />
+      );
+    }
+    if (tab.fileType === "image" && tab.viewMode !== "source") {
+      return <ImageViewer key={tabKey} tab={tab} />;
+    }
+    if (tab.fileType === "pdf") {
+      return <PdfViewer key={tabKey} tab={tab} />;
+    }
+    if (tab.fileType === "parquet") {
+      return <ParquetViewer key={tabKey} tab={tab} />;
+    }
+    if (tab.fileType === "csv") {
+      return (
+        <div className="w-full h-full flex flex-col relative">
+          <div className="h-8 px-3 bg-vscode-sidebar/90 border-b border-vscode-border/80 flex items-center justify-between text-xs text-vscode-textMuted flex-shrink-0 select-none">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-medium text-[11px] text-vscode-textBright/90 flex items-center gap-1.5 truncate">
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
+                <span className="truncate">{tab.name}</span>
+              </span>
+              {tab.viewMode !== "source" ? (
+                <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  表格数据视图
+                </span>
+              ) : (
+                <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                  源码编辑模式
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1">
+              <div className="flex items-center bg-vscode-bg/80 p-0.5 rounded border border-vscode-border/70 text-[11px]">
+                <button
+                  onClick={() => setCsvViewMode(tab.path, "grid", tab.serverId)}
+                  className={`px-2 py-0.5 rounded flex items-center gap-1 transition-all ${
+                    tab.viewMode !== "source"
+                      ? "bg-vscode-activityBarActive text-white font-medium shadow-xs"
+                      : "text-vscode-textMuted hover:text-vscode-text hover:bg-white/5"
+                  }`}
+                  title="表格数据视图 (Table Grid, Ctrl+E)"
+                >
+                  <Table className="w-3 h-3" />
+                  <span>表格</span>
+                </button>
+                <button
+                  onClick={() => setCsvViewMode(tab.path, "source", tab.serverId)}
+                  className={`px-2 py-0.5 rounded flex items-center gap-1 transition-all ${
+                    tab.viewMode === "source"
+                      ? "bg-vscode-activityBarActive text-white font-medium shadow-xs"
+                      : "text-vscode-textMuted hover:text-vscode-text hover:bg-white/5"
+                  }`}
+                  title="源码编辑模式 (Source Code, Ctrl+E)"
+                >
+                  <PenLine className="w-3 h-3" />
+                  <span>源码</span>
+                </button>
+              </div>
+            </div>
+          </div>
+          <div className="flex-1 min-h-0 min-w-0 relative overflow-hidden">
+            {tab.viewMode !== "source" ? (
+              <CsvViewer key={tabKey} tab={tab} />
+            ) : (
+              <CodeEditor key={tabKey} tab={tab} />
+            )}
+          </div>
+        </div>
+      );
+    }
+    if (tab.fileType === "markdown") {
+      return (
+        <div className="w-full h-full flex flex-col relative">
+          <div className="h-8 px-3 bg-vscode-sidebar/90 border-b border-vscode-border/80 flex items-center justify-between text-xs text-vscode-textMuted flex-shrink-0 select-none">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-medium text-[11px] text-vscode-textBright/90 flex items-center gap-1.5 truncate">
+                <FileText className="w-3.5 h-3.5 text-sky-400 flex-shrink-0" />
+                <span className="truncate">{tab.name}</span>
+              </span>
+              {tab.viewMode === "preview" && (
+                <span className="text-[10px] px-1.5 py-0.2 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                  阅读模式
+                </span>
+              )}
+              {tab.viewMode === "source" && (
+                <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                  编辑源码模式
+                </span>
+              )}
+              {tab.viewMode === "split" && (
+                <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  分屏对照模式
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1">
+              <div className="flex items-center bg-vscode-bg/80 p-0.5 rounded border border-vscode-border/70 text-[11px]">
+                <button
+                  onClick={() => setMarkdownViewMode(tab.path, "preview", tab.serverId)}
+                  className={`px-2 py-0.5 rounded flex items-center gap-1 transition-all ${
+                    tab.viewMode === "preview"
+                      ? "bg-vscode-activityBarActive text-white font-medium shadow-xs"
+                      : "text-vscode-textMuted hover:text-vscode-text hover:bg-white/5"
+                  }`}
+                  title="阅读模式 (Preview)"
+                >
+                  <BookOpen className="w-3 h-3" />
+                  <span>阅读</span>
+                </button>
+                <button
+                  onClick={() => setMarkdownViewMode(tab.path, "source", tab.serverId)}
+                  className={`px-2 py-0.5 rounded flex items-center gap-1 transition-all ${
+                    tab.viewMode === "source"
+                      ? "bg-vscode-activityBarActive text-white font-medium shadow-xs"
+                      : "text-vscode-textMuted hover:text-vscode-text hover:bg-white/5"
+                  }`}
+                  title="源码编辑模式 (Edit, Ctrl+E)"
+                >
+                  <PenLine className="w-3 h-3" />
+                  <span>编辑</span>
+                </button>
+                {!isMobile && (
+                  <button
+                    onClick={() => setMarkdownViewMode(tab.path, "split", tab.serverId)}
+                    className={`px-2 py-0.5 rounded flex items-center gap-1 transition-all ${
+                      tab.viewMode === "split"
+                        ? "bg-vscode-activityBarActive text-white font-medium shadow-xs"
+                        : "text-vscode-textMuted hover:text-vscode-text hover:bg-white/5"
+                    }`}
+                    title="双向分屏实时对照 (Split View)"
+                  >
+                    <Columns2 className="w-3 h-3" />
+                    <span>分屏</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="flex-1 min-h-0 min-w-0 relative overflow-hidden">
+            {tab.viewMode === "preview" && <MarkdownViewer key={tabKey} tab={tab} />}
+            {tab.viewMode === "source" && <CodeEditor key={tabKey} tab={tab} />}
+            {tab.viewMode === "split" && (
+              <div className="w-full h-full flex min-h-0 min-w-0">
+                <div className="flex-1 min-w-0 h-full border-r border-vscode-border/80 relative">
+                  <CodeEditor key={tabKey} tab={tab} />
+                </div>
+                <div className="flex-1 min-w-0 h-full relative">
+                  <MarkdownViewer key={`${tabKey}-preview`} tab={tab} />
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="w-full h-full flex flex-col relative">
+        {tab.fileType === "image" && tab.viewMode === "source" && (
+          <div className="px-3 py-1 bg-vscode-sidebar/90 border-b border-vscode-border/80 flex items-center justify-between text-xs text-vscode-textMuted flex-shrink-0">
+            <span className="text-[11px]">Editing SVG Source Code</span>
+            <button
+              onClick={() => toggleSvgViewMode(tab.path, tab.serverId)}
+              className="px-2 py-0.5 rounded bg-vscode-activityBarActive text-white text-[11px] hover:bg-vscode-activityBarActive/90 transition-colors font-medium shadow-xs"
+            >
+              View Preview
+            </button>
+          </div>
+        )}
+        <div className="flex-1 min-h-0 relative">
+          <CodeEditor key={tabKey} tab={tab} />
+        </div>
+      </div>
+    );
+  };
 
   // Global shortcut (Ctrl+E / Cmd+E or Ctrl+Shift+V) to toggle Markdown / CSV view mode
   useEffect(() => {
@@ -136,202 +335,65 @@ export const EditorArea: React.FC = () => {
         </div>
       )}
 
+      {/* Breadcrumbs Bar */}
+      {activeTab && (
+        <Breadcrumbs
+          serverId={activeTab.serverId}
+          filePath={activeTab.path.replace(/^diff:\/\//, "")}
+          cursor={activeTab.cursor}
+        />
+      )}
+
       {/* Editor Content or Empty Welcome Screen */}
       <div className="flex-1 min-h-0 min-w-0 relative overflow-hidden bg-vscode-bg">
         {activeTab && activeKey ? (
-          <ErrorBoundary
-            key={activeKey}
-            resetKeys={[activeKey, activeTab.viewMode]}
-            onSwitchToSource={() => {
-              if (activeTab.fileType === "markdown") {
-                setMarkdownViewMode(activeTab.path, "source", activeTab.serverId);
-              } else if (activeTab.fileType === "csv") {
-                setCsvViewMode(activeTab.path, "source", activeTab.serverId);
-              }
-            }}
-            onClose={() => closeTab(activeTab.path, activeTab.serverId)}
-          >
-            <Suspense fallback={<ViewerLoadingFallback />}>
-            {activeTab.fileType === "image" && activeTab.viewMode !== "source" ? (
-              <ImageViewer key={activeKey} tab={activeTab} />
-            ) : activeTab.fileType === "pdf" ? (
-            <PdfViewer key={activeKey} tab={activeTab} />
-          ) : activeTab.fileType === "parquet" ? (
-            <ParquetViewer key={activeKey} tab={activeTab} />
-          ) : activeTab.fileType === "csv" ? (
-            <div className="w-full h-full flex flex-col relative">
-              {/* CSV Mode Switcher Bar */}
-              <div className="h-8 px-3 bg-vscode-sidebar/90 border-b border-vscode-border/80 flex items-center justify-between text-xs text-vscode-textMuted flex-shrink-0 select-none">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="font-medium text-[11px] text-vscode-textBright/90 flex items-center gap-1.5 truncate">
-                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
-                    <span className="truncate">{activeTab.name}</span>
-                  </span>
-                  {activeTab.viewMode !== "source" ? (
-                    <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                      表格数据视图
-                    </span>
-                  ) : (
-                    <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                      源码编辑模式
-                    </span>
-                  )}
-                </div>
-
-                {/* Mode Switcher Buttons */}
-                <div className="flex items-center gap-1">
-                  <div className="flex items-center bg-vscode-bg/80 p-0.5 rounded border border-vscode-border/70 text-[11px]">
-                    <button
-                      onClick={() => setCsvViewMode(activeTab.path, "grid", activeTab.serverId)}
-                      className={`px-2 py-0.5 rounded flex items-center gap-1 transition-all ${
-                        activeTab.viewMode !== "source"
-                          ? "bg-vscode-activityBarActive text-white font-medium shadow-xs"
-                          : "text-vscode-textMuted hover:text-vscode-text hover:bg-white/5"
-                      }`}
-                      title="表格数据视图 (Table Grid, Ctrl+E)"
-                    >
-                      <Table className="w-3 h-3" />
-                      <span>表格</span>
-                    </button>
-
-                    <button
-                      onClick={() => setCsvViewMode(activeTab.path, "source", activeTab.serverId)}
-                      className={`px-2 py-0.5 rounded flex items-center gap-1 transition-all ${
-                        activeTab.viewMode === "source"
-                          ? "bg-vscode-activityBarActive text-white font-medium shadow-xs"
-                          : "text-vscode-textMuted hover:text-vscode-text hover:bg-white/5"
-                      }`}
-                      title="源码编辑模式 (Source Code, Ctrl+E)"
-                    >
-                      <PenLine className="w-3 h-3" />
-                      <span>源码</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Content depending on viewMode */}
-              <div className="flex-1 min-h-0 min-w-0 relative overflow-hidden">
-                {activeTab.viewMode !== "source" ? (
-                  <CsvViewer key={activeKey} tab={activeTab} />
-                ) : (
-                  <CodeEditor key={activeKey} tab={activeTab} />
-                )}
-              </div>
+          <div className="w-full h-full flex min-h-0 min-w-0">
+            <div className="flex-1 min-w-0 h-full relative overflow-hidden">
+              <ErrorBoundary
+                key={activeKey}
+                resetKeys={[activeKey, activeTab.viewMode]}
+                onSwitchToSource={() => {
+                  if (activeTab.fileType === "markdown") {
+                    setMarkdownViewMode(activeTab.path, "source", activeTab.serverId);
+                  } else if (activeTab.fileType === "csv") {
+                    setCsvViewMode(activeTab.path, "source", activeTab.serverId);
+                  }
+                }}
+                onClose={() => closeTab(activeTab.path, activeTab.serverId)}
+              >
+                <Suspense fallback={<ViewerLoadingFallback />}>
+                  {renderTabBody(activeTab, activeKey)}
+                </Suspense>
+              </ErrorBoundary>
             </div>
-          ) : activeTab.fileType === "markdown" ? (
-            <div className="w-full h-full flex flex-col relative">
-              {/* Markdown Mode Switcher Bar */}
-              <div className="h-8 px-3 bg-vscode-sidebar/90 border-b border-vscode-border/80 flex items-center justify-between text-xs text-vscode-textMuted flex-shrink-0 select-none">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="font-medium text-[11px] text-vscode-textBright/90 flex items-center gap-1.5 truncate">
-                    <FileText className="w-3.5 h-3.5 text-sky-400 flex-shrink-0" />
-                    <span className="truncate">{activeTab.name}</span>
-                  </span>
-                  {activeTab.viewMode === "preview" && (
-                    <span className="text-[10px] px-1.5 py-0.2 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
-                      阅读模式
-                    </span>
-                  )}
-                  {activeTab.viewMode === "source" && (
-                    <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                      编辑源码模式
-                    </span>
-                  )}
-                  {activeTab.viewMode === "split" && (
-                    <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                      分屏对照模式
-                    </span>
-                  )}
-                </div>
 
-                {/* Mode Switcher Buttons */}
-                <div className="flex items-center gap-1">
-                  <div className="flex items-center bg-vscode-bg/80 p-0.5 rounded border border-vscode-border/70 text-[11px]">
-                    <button
-                      onClick={() => setMarkdownViewMode(activeTab.path, "preview", activeTab.serverId)}
-                      className={`px-2 py-0.5 rounded flex items-center gap-1 transition-all ${
-                        activeTab.viewMode === "preview"
-                          ? "bg-vscode-activityBarActive text-white font-medium shadow-xs"
-                          : "text-vscode-textMuted hover:text-vscode-text hover:bg-white/5"
-                      }`}
-                      title="阅读模式 (Preview)"
-                    >
-                      <BookOpen className="w-3 h-3" />
-                      <span>阅读</span>
-                    </button>
-
-                    <button
-                      onClick={() => setMarkdownViewMode(activeTab.path, "source", activeTab.serverId)}
-                      className={`px-2 py-0.5 rounded flex items-center gap-1 transition-all ${
-                        activeTab.viewMode === "source"
-                          ? "bg-vscode-activityBarActive text-white font-medium shadow-xs"
-                          : "text-vscode-textMuted hover:text-vscode-text hover:bg-white/5"
-                      }`}
-                      title="源码编辑模式 (Edit, Ctrl+E)"
-                    >
-                      <PenLine className="w-3 h-3" />
-                      <span>编辑</span>
-                    </button>
-
-                    {!isMobile && (
-                      <button
-                        onClick={() => setMarkdownViewMode(activeTab.path, "split", activeTab.serverId)}
-                        className={`px-2 py-0.5 rounded flex items-center gap-1 transition-all ${
-                          activeTab.viewMode === "split"
-                            ? "bg-vscode-activityBarActive text-white font-medium shadow-xs"
-                            : "text-vscode-textMuted hover:text-vscode-text hover:bg-white/5"
-                        }`}
-                        title="双向分屏实时对照 (Split View)"
-                      >
-                        <Columns2 className="w-3 h-3" />
-                        <span>分屏</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Content depending on viewMode */}
-              <div className="flex-1 min-h-0 min-w-0 relative overflow-hidden">
-                {activeTab.viewMode === "preview" && (
-                  <MarkdownViewer key={activeKey} tab={activeTab} />
-                )}
-                {activeTab.viewMode === "source" && (
-                  <CodeEditor key={activeKey} tab={activeTab} />
-                )}
-                {activeTab.viewMode === "split" && (
-                  <div className="w-full h-full flex min-h-0 min-w-0">
-                    <div className="flex-1 min-w-0 h-full border-r border-vscode-border/80 relative">
-                      <CodeEditor key={activeKey} tab={activeTab} />
-                    </div>
-                    <div className="flex-1 min-w-0 h-full relative">
-                      <MarkdownViewer key={`${activeKey}-preview`} tab={activeTab} />
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="w-full h-full flex flex-col relative">
-              {activeTab.fileType === "image" && activeTab.viewMode === "source" && (
-                <div className="px-3 py-1 bg-vscode-sidebar/90 border-b border-vscode-border/80 flex items-center justify-between text-xs text-vscode-textMuted flex-shrink-0">
-                  <span className="text-[11px]">Editing SVG Source Code</span>
+            {splitTab && splitKey && splitKey !== activeKey && (
+              <div className="flex-1 min-w-0 h-full border-l border-vscode-border flex flex-col overflow-hidden">
+                <div className="h-6 px-2.5 bg-[#252526] border-b border-vscode-border/70 flex items-center justify-between text-[11px] flex-shrink-0 select-none">
+                  <span className="truncate font-mono text-vscode-textBright">{splitTab.name}</span>
                   <button
-                    onClick={() => toggleSvgViewMode(activeTab.path, activeTab.serverId)}
-                    className="px-2 py-0.5 rounded bg-vscode-activityBarActive text-white text-[11px] hover:bg-vscode-activityBarActive/90 transition-colors font-medium shadow-xs"
+                    type="button"
+                    onClick={() => setSplitTabKey(null)}
+                    className="text-vscode-textMuted hover:text-white px-1 cursor-pointer"
+                    title="关闭分屏"
                   >
-                    View Preview
+                    ✕
                   </button>
                 </div>
-              )}
-              <div className="flex-1 min-h-0 relative">
-                <CodeEditor key={activeKey} tab={activeTab} />
+                <div className="flex-1 min-h-0 relative overflow-hidden">
+                  <ErrorBoundary
+                    key={`split-${splitKey}`}
+                    resetKeys={[splitKey, splitTab.viewMode]}
+                    onClose={() => setSplitTabKey(null)}
+                  >
+                    <Suspense fallback={<ViewerLoadingFallback />}>
+                      {renderTabBody(splitTab, `${splitKey}::split`)}
+                    </Suspense>
+                  </ErrorBoundary>
+                </div>
               </div>
-            </div>
-          )}
-            </Suspense>
-        </ErrorBoundary>
+            )}
+          </div>
         ) : (
           <div className="h-full flex flex-col items-center justify-center p-6 text-center select-none overflow-y-auto min-h-0">
             <div className="max-w-md p-8 border border-vscode-border/50 rounded-2xl bg-vscode-sidebar/30 backdrop-blur-sm flex flex-col items-center my-auto flex-shrink-0">

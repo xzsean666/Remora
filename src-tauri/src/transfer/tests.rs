@@ -192,4 +192,27 @@ mod cases {
         manager.clear_completed().await;
         assert!(manager.get_transfer(&task_id).await.is_none());
     }
+
+    #[tokio::test]
+    async fn test_retry_transfer_requeues_cancelled_task() {
+        let conn = Arc::new(ConnectionManager::new());
+        let sftp = Arc::new(SftpService::new(conn.clone()));
+        let manager = TransferManager::with_connection(sftp, conn);
+
+        let task_id = manager
+            .start_download_folder("srv-1", "/remote/retry_dir", "", None)
+            .await
+            .expect("should enqueue");
+
+        manager.cancel_transfer(&task_id).await.expect("should cancel");
+        let new_id = manager
+            .retry_transfer(&task_id, None)
+            .await
+            .expect("retry should succeed");
+        assert_ne!(new_id, task_id);
+
+        let retried = manager.get_transfer(&new_id).await.expect("retried item");
+        assert_eq!(retried.remote_path, "/remote/retry_dir");
+        assert_eq!(retried.status, TransferStatus::Pending);
+    }
 }

@@ -112,6 +112,15 @@ pub async fn transfer_cancel(
 }
 
 #[tauri::command]
+pub async fn transfer_retry(
+    task_id: String,
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> Result<String> {
+    state.transfer.retry_transfer(&task_id, Some(app)).await
+}
+
+#[tauri::command]
 pub async fn transfer_list(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<TransferItem>> {

@@ -36,6 +36,7 @@ import {
 import { NewItemInput } from "./NewItemInput";
 import { ContextMenu } from "../ContextMenu";
 import { OpenFolderModal } from "./OpenFolderModal";
+import { OutlineSection } from "./OutlineSection";
 import {
   safeInvoke as invoke,
   isRunningInTauri,
@@ -1753,6 +1754,8 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({ onOpenFile }) 
           </>
         )}
       </div>
+
+      <OutlineSection />
 
       {/* Root Context Menu */}
       {contextMenuPos && (

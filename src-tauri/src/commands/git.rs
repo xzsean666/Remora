@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use tauri::State;
+use crate::commands::ssh::ensure_server_connected;
 use crate::core::{shell_quote, shell_quote_path, validate_git_ref, AppError, Result};
 use crate::AppState;
 
@@ -280,7 +281,11 @@ pub async fn git_get_status(
     server_id: String,
     repo_path: String,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<GitStatusResult> {
+    if let Err(e) = ensure_server_connected(&server_id, &state, Some(&app)).await {
+        return Ok(empty_git_status_result(Some(e.to_string())));
+    }
     let quoted_path = shell_quote_path(&repo_path);
     // Prefer --ignored=matching so large ignored directories (node_modules, target, etc.)
     // emit a single directory line instead of tens of thousands of child paths, while
@@ -370,7 +375,9 @@ pub async fn git_checkout(
     branch: String,
     create_new: Option<bool>,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<String> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let valid_branch = validate_git_ref(&branch)?;
     let quoted_branch = shell_quote(&valid_branch);
@@ -453,7 +460,16 @@ pub fn parse_gh_auth_status(output: &str) -> GhAuthStatus {
 pub async fn gh_get_auth_status(
     server_id: String,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<GhAuthStatus> {
+    if let Err(e) = ensure_server_connected(&server_id, &state, Some(&app)).await {
+        return Ok(GhAuthStatus {
+            is_installed: false,
+            active_account: None,
+            accounts: Vec::new(),
+            error: Some(e.to_string()),
+        });
+    }
     let output = match state
         .connection
         .exec_command_with_timeout(
@@ -482,7 +498,9 @@ pub async fn gh_switch_account(
     server_id: String,
     username: String,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<GhAuthStatus> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let safe_username: String = username
         .chars()
         .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
@@ -499,7 +517,7 @@ pub async fn gh_switch_account(
         .exec_command_with_timeout(&server_id, &cmd, std::time::Duration::from_secs(10))
         .await?;
 
-    gh_get_auth_status(server_id, state).await
+    gh_get_auth_status(server_id, state, app).await
 }
 
 #[tauri::command]
@@ -508,7 +526,9 @@ pub async fn git_get_diff(
     repo_path: String,
     file_path: String,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<String> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let safe_file = sanitize_git_file_arg(&file_path)?;
     let quoted_file = shell_quote(&safe_file);
@@ -522,12 +542,34 @@ pub async fn git_get_diff(
 }
 
 #[tauri::command]
+pub async fn git_get_file_head(
+    server_id: String,
+    repo_path: String,
+    file_path: String,
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> Result<String> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
+    let quoted_path = shell_quote_path(&repo_path);
+    let safe_file = sanitize_git_file_arg(&file_path)?;
+    let spec = format!("HEAD:{}", safe_file.trim_start_matches("./"));
+    let cmd = format!(
+        "git -C {} show {} 2>/dev/null || true",
+        quoted_path,
+        shell_quote(&spec)
+    );
+    state.connection.exec_command(&server_id, &cmd).await
+}
+
+#[tauri::command]
 pub async fn git_stage(
     server_id: String,
     repo_path: String,
     file_path: Option<String>,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<()> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let cmd = match file_path {
         Some(ref fp) if fp.trim() != "." => {
@@ -549,7 +591,9 @@ pub async fn git_unstage(
     repo_path: String,
     file_path: Option<String>,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<()> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let cmd = match file_path {
         Some(ref fp) if fp.trim() != "." => {
@@ -580,7 +624,9 @@ pub async fn git_discard(
     file_path: String,
     is_untracked: Option<bool>,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<()> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let safe_file = sanitize_git_file_arg(&file_path)?;
     let quoted_file = shell_quote(&safe_file);
@@ -611,7 +657,9 @@ pub async fn git_commit(
     message: String,
     stage_all: Option<bool>,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<String> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     if message.trim().is_empty() {
         return Err(AppError::InvalidArgument(
             "Commit message cannot be empty".to_string(),
@@ -680,7 +728,9 @@ pub async fn git_push(
     server_id: String,
     repo_path: String,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<String> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let cmd = format!(
         r#"
@@ -719,7 +769,9 @@ pub async fn git_pull(
     server_id: String,
     repo_path: String,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<String> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let cmd = format!(
         r#"
@@ -753,7 +805,9 @@ pub async fn git_sync(
     server_id: String,
     repo_path: String,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<String> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let cmd = format!(
         r#"
@@ -798,7 +852,9 @@ pub async fn git_get_summary_diff(
     server_id: String,
     repo_path: String,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<String> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let cmd = format!(
         r#"echo "===STATUS==="; git -C {path} -c core.quotepath=false status --short 2>&1; echo "===DIFF==="; (git -C {path} diff --cached 2>/dev/null | grep -q . && git -C {path} diff --cached 2>/dev/null || git -C {path} diff HEAD 2>/dev/null || git -C {path} diff 2>/dev/null) | head -c 4000"#,
@@ -815,7 +871,9 @@ pub async fn git_fetch(
     server_id: String,
     repo_path: String,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<String> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let cmd = format!(
         r#"
@@ -850,7 +908,9 @@ pub async fn git_show_commit(
     repo_path: String,
     commit_hash: String,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<String> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let valid_hash = validate_git_ref(&commit_hash)?;
     let cmd = format!(

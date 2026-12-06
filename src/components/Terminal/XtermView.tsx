@@ -2,14 +2,16 @@ import React, { useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
+import { SearchAddon } from "@xterm/addon-search";
 import { Channel } from "@tauri-apps/api/core";
-import { RotateCcw, RefreshCw, X, Copy as CopyIcon } from "lucide-react";
+import { RotateCcw, RefreshCw, X, Copy as CopyIcon, Search, ChevronUp, ChevronDown } from "lucide-react";
 import { safeInvoke, formatErrorMessage } from "../../utils/tauriBridge";
 import { connectServerWithTofu } from "../../utils/sshConnect";
 import { TerminalSession, useTerminalStore, TMUX_SETUP_AND_ATTACH } from "../../stores/terminalStore";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useFileTreeStore } from "../../stores/fileTreeStore";
+import { useSettingsStore } from "../../stores/settingsStore";
 import { copyTextToClipboard } from "../../utils/clipboard";
 
 /**
@@ -79,10 +81,12 @@ function hasClearScreenMarker(data: Uint8Array): boolean {
 interface XtermViewProps {
   session: TerminalSession;
   isActive: boolean;
+  splitRole?: "none" | "left" | "right";
 }
 
-export const XtermView: React.FC<XtermViewProps> = ({ session, isActive }) => {
+export const XtermView: React.FC<XtermViewProps> = ({ session, isActive, splitRole = "none" }) => {
   const { isMobile, mobileTab } = useLayoutStore();
+  const { terminalFontSize, terminalScrollback, terminalCursorStyle } = useSettingsStore();
   const isMobileDevice =
     isMobile ||
     (typeof navigator !== "undefined" &&
@@ -90,12 +94,21 @@ export const XtermView: React.FC<XtermViewProps> = ({ session, isActive }) => {
         navigator.maxTouchPoints > 1));
   const containerRef = useRef<HTMLDivElement>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
+  const searchAddonRef = useRef<SearchAddon | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const backendSessionIdRef = useRef<string | null>(null);
   const startSessionRef = useRef<(() => void) | null>(null);
   const activeChannelRef = useRef<Channel<number[] | Uint8Array> | null>(null);
   const lastReconnectCountRef = useRef<number>(session.reconnectCount || 0);
   const { updateSessionStatus, updateBackendSessionId, reconnectSession, removeSession } = useTerminalStore();
+
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
+  const [searchRegex, setSearchRegex] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
 
   const isTmuxSession = Boolean(session.tmuxSessionName);
   const [isAttachingTmux, setIsAttachingTmux] = useState(isTmuxSession);
@@ -118,11 +131,13 @@ export const XtermView: React.FC<XtermViewProps> = ({ session, isActive }) => {
   useEffect(() => {
     if (!containerRef.current) return;
 
+    const settingsSnap = useSettingsStore.getState();
     const term = new Terminal({
       cursorBlink: true,
-      cursorStyle: "bar",
+      cursorStyle: settingsSnap.terminalCursorStyle,
       fontFamily: 'Consolas, Monaco, "Courier New", monospace',
-      fontSize: 13,
+      fontSize: settingsSnap.terminalFontSize,
+      scrollback: settingsSnap.terminalScrollback,
       lineHeight: 1.2,
       allowProposedApi: true,
       theme: {
@@ -232,7 +247,10 @@ export const XtermView: React.FC<XtermViewProps> = ({ session, isActive }) => {
     });
 
     const fitAddon = new FitAddon();
+    const searchAddon = new SearchAddon();
     term.loadAddon(fitAddon);
+    term.loadAddon(searchAddon);
+    searchAddonRef.current = searchAddon;
     term.open(containerRef.current);
 
     // Stop xterm internal mouse-tracking from capturing right-click (e.button === 2) when in TMUX or alternate screens.
@@ -835,8 +853,16 @@ export const XtermView: React.FC<XtermViewProps> = ({ session, isActive }) => {
 
     resizeObserver.observe(containerRef.current);
 
+    const handleOpenTerminalSearch = () => {
+      if (!isActiveRef.current) return;
+      setIsSearchOpen(true);
+      setTimeout(() => searchInputRef.current?.focus(), 20);
+    };
+    window.addEventListener("remora:open-terminal-search", handleOpenTerminalSearch);
+
     return () => {
       isDisposed = true;
+      window.removeEventListener("remora:open-terminal-search", handleOpenTerminalSearch);
       if (resizeRafId !== null) cancelAnimationFrame(resizeRafId);
       if (resizeTimer) clearTimeout(resizeTimer);
       if (textareaClearTimer) clearTimeout(textareaClearTimer);
@@ -876,8 +902,22 @@ export const XtermView: React.FC<XtermViewProps> = ({ session, isActive }) => {
       term.dispose();
       termRef.current = null;
       fitAddonRef.current = null;
+      searchAddonRef.current = null;
     };
   }, [session.id, session.serverId, session.initialDir, session.remoteProxy, updateSessionStatus, updateBackendSessionId, reconnectSession]);
+
+  // Apply live terminal appearance settings (fontSize, scrollback, cursorStyle)
+  useEffect(() => {
+    const term = termRef.current;
+    const fitAddon = fitAddonRef.current;
+    if (!term) return;
+    term.options.fontSize = terminalFontSize;
+    term.options.scrollback = terminalScrollback;
+    term.options.cursorStyle = terminalCursorStyle;
+    try {
+      fitAddon?.fit();
+    } catch {}
+  }, [terminalFontSize, terminalScrollback, terminalCursorStyle]);
 
   // Handle explicit session reconnect trigger (from Tab button, Enter key, or overlay button)
   useEffect(() => {
@@ -920,16 +960,120 @@ export const XtermView: React.FC<XtermViewProps> = ({ session, isActive }) => {
     }
   }, [isActive, isMobile, mobileTab, isMobileDevice]);
 
+  const runTerminalSearch = (direction: "next" | "prev", queryOverride?: string) => {
+    const q = queryOverride !== undefined ? queryOverride : searchQuery;
+    const addon = searchAddonRef.current;
+    if (!addon || !q) return;
+    const opts = { caseSensitive: searchCaseSensitive, regex: searchRegex };
+    if (direction === "prev") {
+      addon.findPrevious(q, opts);
+    } else {
+      addon.findNext(q, opts);
+    }
+  };
+
+  const positionClass =
+    splitRole === "left"
+      ? "top-0 bottom-0 left-0 w-1/2 border-r border-vscode-border"
+      : splitRole === "right"
+      ? "top-0 bottom-0 right-0 w-1/2"
+      : "inset-0";
+
   return (
     <div
-      style={{
-        visibility: isActive ? "visible" : "hidden",
-        pointerEvents: isActive ? "auto" : "none",
+      data-terminal-container="true"
+      onMouseDown={() => {
+        if (!isActive) {
+          useTerminalStore.getState().setActiveSession(session.id);
+        }
       }}
-      className={`w-full h-full absolute inset-0 overflow-hidden ${
-        isActive ? "z-10" : "z-0"
+      style={{
+        visibility: isActive || splitRole !== "none" ? "visible" : "hidden",
+        pointerEvents: isActive || splitRole !== "none" ? "auto" : "none",
+      }}
+      className={`h-full absolute ${positionClass} overflow-hidden ${
+        isActive ? "z-10" : splitRole !== "none" ? "z-5" : "z-0"
       }`}
     >
+      {/* In-Terminal Search Bar (Ctrl+Shift+F) */}
+      {isSearchOpen && (
+        <div className="absolute top-2 right-4 z-40 flex items-center gap-1 px-2 py-1 rounded-lg bg-[#252526]/95 border border-vscode-activityBarActive/60 shadow-2xl backdrop-blur-md text-xs">
+          <Search className="w-3.5 h-3.5 text-sky-400 flex-shrink-0" />
+          <input
+            ref={searchInputRef}
+            type="text"
+            value={searchQuery}
+            onChange={(e) => {
+              const val = e.target.value;
+              setSearchQuery(val);
+              if (val) runTerminalSearch("next", val);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                runTerminalSearch(e.shiftKey ? "prev" : "next");
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setIsSearchOpen(false);
+                termRef.current?.focus();
+              }
+            }}
+            placeholder="搜索终端历史..."
+            className="w-40 bg-[#141414] border border-vscode-border rounded px-2 py-0.5 text-xs text-vscode-textBright outline-none focus:border-vscode-activityBarActive"
+          />
+          <button
+            type="button"
+            onClick={() => setSearchCaseSensitive((v) => !v)}
+            title="区分大小写"
+            className={`px-1.5 py-0.5 rounded font-mono text-[10px] cursor-pointer ${
+              searchCaseSensitive
+                ? "bg-vscode-activityBarActive text-white"
+                : "text-vscode-textMuted hover:text-white"
+            }`}
+          >
+            Aa
+          </button>
+          <button
+            type="button"
+            onClick={() => setSearchRegex((v) => !v)}
+            title="正则表达式"
+            className={`px-1.5 py-0.5 rounded font-mono text-[10px] cursor-pointer ${
+              searchRegex
+                ? "bg-vscode-activityBarActive text-white"
+                : "text-vscode-textMuted hover:text-white"
+            }`}
+          >
+            .*
+          </button>
+          <button
+            type="button"
+            onClick={() => runTerminalSearch("prev")}
+            title="上一个匹配 (Shift+Enter)"
+            className="p-0.5 rounded hover:bg-vscode-hover text-vscode-textMuted hover:text-white cursor-pointer"
+          >
+            <ChevronUp className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => runTerminalSearch("next")}
+            title="下一个匹配 (Enter)"
+            className="p-0.5 rounded hover:bg-vscode-hover text-vscode-textMuted hover:text-white cursor-pointer"
+          >
+            <ChevronDown className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIsSearchOpen(false);
+              termRef.current?.focus();
+            }}
+            title="关闭 (Esc)"
+            className="p-0.5 rounded hover:bg-vscode-hover text-vscode-textMuted hover:text-white cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
       {/* Stealth TMUX Attaching Overlay */}
       {isAttachingTmux && session.status !== "disconnected" && (
         <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-[#181818] select-none animate-in fade-in duration-100">

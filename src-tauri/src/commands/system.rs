@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use tauri::State;
+use crate::commands::ssh::ensure_server_connected;
 use crate::core::{shell_quote_path, AppError, Result, ServerOverview};
 use crate::search::{SearchParams, SearchResult, SearchService};
 use crate::AppState;
@@ -16,7 +17,9 @@ pub async fn get_server_overview(
 pub async fn search_in_files(
     params: SearchParams,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<SearchResult> {
+    ensure_server_connected(&params.server_id, &state, Some(&app)).await?;
     SearchService::search_in_files(&state.connection, params).await
 }
 
@@ -26,7 +29,9 @@ pub async fn list_workspace_files(
     root_path: String,
     limit: Option<usize>,
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
 ) -> Result<Vec<String>> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let max_files = limit.unwrap_or(5000).clamp(1, 20000);
     let quoted_root = shell_quote_path(&root_path);
     let cmd = format!(

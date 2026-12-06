@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useEffect } from "react";
+import React, { useMemo, useRef, useEffect, useState } from "react";
 import {
   Search,
   RotateCw,
@@ -11,6 +11,8 @@ import {
   Loader2,
   AlertCircle,
   FolderOpen,
+  Replace,
+  Check,
 } from "lucide-react";
 import { useSearchStore } from "../../../stores/searchStore";
 import { useFileTreeStore } from "../../../stores/fileTreeStore";
@@ -22,6 +24,8 @@ import { getFileIcon } from "../../../utils/fileIcons";
 export const SearchPanel: React.FC = () => {
   const {
     query,
+    replaceQuery,
+    showReplace,
     isCaseSensitive,
     isWholeWord,
     isRegex,
@@ -29,10 +33,13 @@ export const SearchPanel: React.FC = () => {
     excludePattern,
     showDetails,
     searching,
+    replacing,
     results,
     error,
     collapsedFiles,
     setQuery,
+    setReplaceQuery,
+    toggleShowReplace,
     toggleCaseSensitive,
     toggleWholeWord,
     toggleRegex,
@@ -44,6 +51,7 @@ export const SearchPanel: React.FC = () => {
     expandAll,
     clearSearch,
     executeSearch,
+    replaceInFiles,
   } = useSearchStore();
 
   const { currentServerId, rootPath } = useFileTreeStore();
@@ -51,6 +59,7 @@ export const SearchPanel: React.FC = () => {
   const { openFile } = useEditorStore();
   const { isMobile, setMobileTab } = useLayoutStore();
 
+  const [confirmReplaceAll, setConfirmReplaceAll] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const effectiveServerId = activeServerId || currentServerId;
 
@@ -193,15 +202,34 @@ export const SearchPanel: React.FC = () => {
     <div className="flex-1 min-h-0 flex flex-col bg-vscode-sidebar text-vscode-text select-none text-xs">
       {/* Top Controls Header */}
       <div className="p-2.5 border-b border-vscode-border/60 flex flex-col gap-2 bg-[#202021]">
-        {/* Prominent Search Input Box + Primary Search Button */}
+        {/* Prominent Search Input Box + Replace Toggle + Primary Search Button */}
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setConfirmReplaceAll(false);
+              toggleShowReplace();
+            }}
+            title={showReplace ? "收起替换栏" : "展开跨文件替换"}
+            className="p-1 rounded text-vscode-textMuted hover:text-vscode-textBright hover:bg-white/10 transition-colors flex-shrink-0 cursor-pointer"
+          >
+            {showReplace ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5" />
+            )}
+          </button>
+
           <div className="flex-1 min-w-0 flex items-center bg-[#141414] border border-vscode-border/90 rounded-lg px-2.5 py-1.5 focus-within:border-vscode-activityBarActive focus-within:ring-2 focus-within:ring-vscode-activityBarActive/30 transition-all shadow-inner">
             <Search className="w-4 h-4 text-vscode-activityBarActive mr-2 flex-shrink-0" />
             <input
               ref={inputRef}
               type="text"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                setConfirmReplaceAll(false);
+                setQuery(e.target.value);
+              }}
               onKeyDown={handleKeyDown}
               placeholder="输入关键词全项目搜索 (Enter)..."
               className="flex-1 min-w-0 bg-transparent text-[13px] text-vscode-textBright placeholder-vscode-textMuted/70 outline-hidden"
@@ -209,7 +237,10 @@ export const SearchPanel: React.FC = () => {
             {query && (
               <button
                 type="button"
-                onClick={clearSearch}
+                onClick={() => {
+                  setConfirmReplaceAll(false);
+                  clearSearch();
+                }}
                 title="清空搜索"
                 className="p-1 text-vscode-textMuted hover:text-white rounded hover:bg-white/10 flex-shrink-0 cursor-pointer transition-colors"
               >
@@ -220,8 +251,11 @@ export const SearchPanel: React.FC = () => {
 
           <button
             type="button"
-            onClick={handleSearch}
-            disabled={searching || !query.trim()}
+            onClick={() => {
+              setConfirmReplaceAll(false);
+              handleSearch();
+            }}
+            disabled={searching || replacing || !query.trim()}
             title="执行跨文件搜索 (Enter)"
             className="px-3 py-1.5 rounded-lg bg-vscode-activityBarActive hover:brightness-110 text-white text-xs font-medium flex items-center gap-1 flex-shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-xs"
           >
@@ -233,6 +267,92 @@ export const SearchPanel: React.FC = () => {
             <span>搜索</span>
           </button>
         </div>
+
+        {/* Cross-File Replace Bar */}
+        {showReplace && (
+          <div className="flex items-center gap-1.5 pl-6">
+            <div className="flex-1 min-w-0 flex items-center bg-[#141414] border border-vscode-border/90 rounded-lg px-2.5 py-1 focus-within:border-vscode-activityBarActive transition-all">
+              <Replace className="w-3.5 h-3.5 text-amber-400 mr-2 flex-shrink-0" />
+              <input
+                type="text"
+                value={replaceQuery}
+                onChange={(e) => {
+                  setConfirmReplaceAll(false);
+                  setReplaceQuery(e.target.value);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && results && results.total_matches > 0) {
+                    e.preventDefault();
+                    setConfirmReplaceAll(true);
+                  }
+                }}
+                placeholder="替换为... (支持空串删除)"
+                className="flex-1 min-w-0 bg-transparent text-[12px] text-vscode-textBright placeholder-vscode-textMuted/70 outline-hidden"
+              />
+              {replaceQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmReplaceAll(false);
+                    setReplaceQuery("");
+                  }}
+                  title="清空替换词"
+                  className="p-0.5 text-vscode-textMuted hover:text-white rounded hover:bg-white/10 flex-shrink-0 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+
+            {!confirmReplaceAll ? (
+              <button
+                type="button"
+                onClick={() => setConfirmReplaceAll(true)}
+                disabled={
+                  replacing ||
+                  searching ||
+                  !query.trim() ||
+                  !results ||
+                  results.total_matches === 0
+                }
+                title="替换所有匹配结果"
+                className="px-2.5 py-1 rounded-lg bg-amber-600/80 hover:bg-amber-600 text-white text-[11px] font-medium flex items-center gap-1 flex-shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              >
+                {replacing ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Replace className="w-3 h-3" />
+                )}
+                <span>全部替换</span>
+              </button>
+            ) : (
+              <div className="flex items-center gap-1 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setConfirmReplaceAll(false);
+                    if (effectiveServerId && rootPath) {
+                      await replaceInFiles(effectiveServerId, rootPath);
+                    }
+                  }}
+                  disabled={replacing}
+                  className="px-2 py-1 rounded bg-red-600 hover:bg-red-500 text-white text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                  title={`确认替换 ${results?.total_files ?? 0} 个文件中的匹配`}
+                >
+                  <Check className="w-3 h-3" />
+                  <span>确认({results?.total_files ?? 0})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmReplaceAll(false)}
+                  className="px-1.5 py-1 rounded bg-vscode-bg border border-vscode-border text-vscode-textMuted hover:text-white text-[11px] cursor-pointer"
+                >
+                  取消
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Dedicated Search Option Flags & Path Filters Row */}
         <div className="flex items-center justify-between gap-1.5">
@@ -444,6 +564,23 @@ export const SearchPanel: React.FC = () => {
                     <span className="text-vscode-textMuted/60 text-[10px] truncate ml-0.5">
                       {dirPath}
                     </span>
+                  )}
+
+                  {showReplace && (
+                    <button
+                      type="button"
+                      disabled={replacing}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (effectiveServerId && rootPath) {
+                          replaceInFiles(effectiveServerId, rootPath, [file.path]);
+                        }
+                      }}
+                      title="仅替换此文件中的匹配"
+                      className="opacity-0 group-hover:opacity-100 ml-1 p-0.5 rounded hover:bg-amber-600/30 text-amber-400 transition-opacity flex-shrink-0 cursor-pointer"
+                    >
+                      <Replace className="w-3 h-3" />
+                    </button>
                   )}
 
                   <span className="ml-auto bg-vscode-selected text-white text-[10px] font-semibold px-1.5 py-0.2 rounded-full flex-shrink-0">

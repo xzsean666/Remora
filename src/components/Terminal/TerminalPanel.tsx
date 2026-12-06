@@ -11,7 +11,8 @@ import { useLayoutStore } from "../../stores/layoutStore";
 
 export const TerminalPanel: React.FC = () => {
   const { isMobile } = useLayoutStore();
-  const { sessions, activeSessionId, addSession } = useTerminalStore();
+  const { sessions, activeSessionId, splitSessionId } = useTerminalStore();
+  const addSession = useTerminalStore((s) => s.addSession);
   const { currentServerId, rootPath } = useFileTreeStore();
   const { connectedServerProxy, activeServerId, connectedServerName } = useConnectionStore();
 
@@ -75,13 +76,29 @@ export const TerminalPanel: React.FC = () => {
             )}
           </div>
         ) : (
-          sessions.map((session) => (
-            <XtermView
-              key={session.id}
-              session={session}
-              isActive={session.id === activeSessionId}
-            />
-          ))
+          sessions.map((session) => {
+            const hasValidSplit =
+              !isMobile &&
+              Boolean(splitSessionId) &&
+              splitSessionId !== activeSessionId &&
+              sessions.some((s) => s.id === splitSessionId);
+            const splitRole = hasValidSplit
+              ? session.id === activeSessionId
+                ? "left"
+                : session.id === splitSessionId
+                ? "right"
+                : "none"
+              : "none";
+
+            return (
+              <XtermView
+                key={session.id}
+                session={session}
+                isActive={session.id === activeSessionId}
+                splitRole={splitRole}
+              />
+            );
+          })
         )}
       </div>
 

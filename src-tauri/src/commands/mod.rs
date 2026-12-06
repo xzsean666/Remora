@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod clipboard;
+pub mod forward;
 pub mod git;
 pub mod sftp;
 pub mod ssh;

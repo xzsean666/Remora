@@ -41,8 +41,49 @@ pub struct ServerConfig {
     pub remote_no_proxy: Option<String>,
     #[serde(default)]
     pub host_key_fingerprint: Option<String>,
+    #[serde(default)]
+    pub jump_host: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SshConfigHost {
+    pub alias: String,
+    pub host_name: String,
+    pub user: String,
+    pub port: u16,
+    pub identity_file: Option<String>,
+    pub proxy_jump: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PortForwardRule {
+    pub id: String,
+    pub server_id: String,
+    pub label: Option<String>,
+    pub local_port: u16,
+    pub remote_host: String,
+    pub remote_port: u16,
+    #[serde(default)]
+    pub auto_start: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortForwardStatus {
+    pub rule: PortForwardRule,
+    pub active: bool,
+    pub active_connections: u32,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ListeningPortInfo {
+    pub protocol: String,
+    pub bind_address: String,
+    pub port: u16,
+    pub process: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

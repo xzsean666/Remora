@@ -20,6 +20,7 @@ mod cases {
             remote_proxy: Some("127.0.0.1:1080".to_string()),
             remote_no_proxy: Some("localhost,127.0.0.1,172.16.0.0/12".to_string()),
             host_key_fingerprint: None,
+            jump_host: Some("bastion@10.0.0.254:22".to_string()),
             created_at: 1000,
             updated_at: 1000,
         };
@@ -342,6 +343,7 @@ mod cases {
             remote_proxy: None,
             remote_no_proxy: None,
             host_key_fingerprint: None,
+            jump_host: None,
             created_at: 1000,
             updated_at: 1000,
         };
@@ -399,6 +401,48 @@ mod cases {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_port_forwards_crud_and_cascade_delete() {
+        let storage = StorageService::new_in_memory().expect("failed to init db");
+        let srv = ServerConfig {
+            id: "srv-fwd".to_string(),
+            name: "Fwd Server".to_string(),
+            host: "10.0.0.8".to_string(),
+            port: 22,
+            username: "dev".to_string(),
+            auth_type: AuthType::Agent,
+            key_path: None,
+            default_workspace: None,
+            remote_proxy: None,
+            remote_no_proxy: None,
+            host_key_fingerprint: None,
+            jump_host: Some("srv:bastion".to_string()),
+            created_at: 1000,
+            updated_at: 1000,
+        };
+        storage.save_server(&srv).unwrap();
+
+        let rule = crate::core::PortForwardRule {
+            id: "fwd-1".to_string(),
+            server_id: "srv-fwd".to_string(),
+            label: Some("Vite Dev".to_string()),
+            local_port: 15173,
+            remote_host: "127.0.0.1".to_string(),
+            remote_port: 5173,
+            auto_start: true,
+            created_at: 1000,
+        };
+        storage.save_port_forward(&rule).unwrap();
+
+        let list = storage.get_port_forwards(Some("srv-fwd")).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].local_port, 15173);
+        assert!(list[0].auto_start);
+
+        storage.delete_server("srv-fwd").unwrap();
+        assert!(storage.get_port_forwards(Some("srv-fwd")).unwrap().is_empty());
     }
 }
 

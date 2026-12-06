@@ -2,8 +2,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use crate::core::{
-    AppError, AuthType, LayoutPreferences, QuickSnippet, RecentProject, Result, ServerConfig,
-    SshKey,
+    AppError, AuthType, LayoutPreferences, PortForwardRule, QuickSnippet, RecentProject, Result,
+    ServerConfig, SshKey,
 };
 
 pub struct StorageService {
@@ -108,8 +108,20 @@ impl StorageService {
                 remote_proxy TEXT,
                 remote_no_proxy TEXT,
                 host_key_fingerprint TEXT,
+                jump_host TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS port_forwards (
+                id TEXT PRIMARY KEY,
+                server_id TEXT NOT NULL,
+                label TEXT,
+                local_port INTEGER NOT NULL,
+                remote_host TEXT NOT NULL,
+                remote_port INTEGER NOT NULL,
+                auto_start INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS recent_projects (
@@ -154,6 +166,7 @@ impl StorageService {
         let _ = conn.execute("ALTER TABLE servers ADD COLUMN remote_proxy TEXT", []);
         let _ = conn.execute("ALTER TABLE servers ADD COLUMN remote_no_proxy TEXT", []);
         let _ = conn.execute("ALTER TABLE servers ADD COLUMN host_key_fingerprint TEXT", []);
+        let _ = conn.execute("ALTER TABLE servers ADD COLUMN jump_host TEXT", []);
         let _ = conn.execute(
             "ALTER TABLE ssh_keys ADD COLUMN has_passphrase INTEGER NOT NULL DEFAULT 0",
             [],
@@ -201,7 +214,7 @@ impl StorageService {
     pub fn get_servers(&self) -> Result<Vec<ServerConfig>> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, name, host, port, username, auth_type, key_path, default_workspace, remote_proxy, remote_no_proxy, host_key_fingerprint, created_at, updated_at
+            "SELECT id, name, host, port, username, auth_type, key_path, default_workspace, remote_proxy, remote_no_proxy, host_key_fingerprint, jump_host, created_at, updated_at
              FROM servers ORDER BY updated_at DESC",
         )?;
 
@@ -219,8 +232,9 @@ impl StorageService {
                 remote_proxy: row.get(8)?,
                 remote_no_proxy: row.get(9)?,
                 host_key_fingerprint: row.get(10)?,
-                created_at: row.get(11)?,
-                updated_at: row.get(12)?,
+                jump_host: row.get(11)?,
+                created_at: row.get(12)?,
+                updated_at: row.get(13)?,
             })
         })?;
 
@@ -234,7 +248,7 @@ impl StorageService {
     pub fn get_server(&self, id: &str) -> Result<Option<ServerConfig>> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, name, host, port, username, auth_type, key_path, default_workspace, remote_proxy, remote_no_proxy, host_key_fingerprint, created_at, updated_at
+            "SELECT id, name, host, port, username, auth_type, key_path, default_workspace, remote_proxy, remote_no_proxy, host_key_fingerprint, jump_host, created_at, updated_at
              FROM servers WHERE id = ?1",
         )?;
 
@@ -253,8 +267,9 @@ impl StorageService {
                     remote_proxy: row.get(8)?,
                     remote_no_proxy: row.get(9)?,
                     host_key_fingerprint: row.get(10)?,
-                    created_at: row.get(11)?,
-                    updated_at: row.get(12)?,
+                    jump_host: row.get(11)?,
+                    created_at: row.get(12)?,
+                    updated_at: row.get(13)?,
                 })
             })
             .optional()?;
@@ -286,8 +301,8 @@ impl StorageService {
 
         conn.execute(
             r#"
-            INSERT INTO servers (id, name, host, port, username, auth_type, key_path, default_workspace, remote_proxy, remote_no_proxy, host_key_fingerprint, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            INSERT INTO servers (id, name, host, port, username, auth_type, key_path, default_workspace, remote_proxy, remote_no_proxy, host_key_fingerprint, jump_host, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 host = excluded.host,
@@ -299,6 +314,7 @@ impl StorageService {
                 remote_proxy = excluded.remote_proxy,
                 remote_no_proxy = excluded.remote_no_proxy,
                 host_key_fingerprint = excluded.host_key_fingerprint,
+                jump_host = excluded.jump_host,
                 updated_at = excluded.updated_at
             "#,
             params![
@@ -313,6 +329,7 @@ impl StorageService {
                 server.remote_proxy,
                 server.remote_no_proxy,
                 effective_fp,
+                server.jump_host,
                 server.created_at,
                 server.updated_at,
             ],
@@ -333,6 +350,91 @@ impl StorageService {
         let conn = self.lock_conn();
         conn.execute("DELETE FROM servers WHERE id = ?1", params![id])?;
         conn.execute("DELETE FROM recent_projects WHERE server_id = ?1", params![id])?;
+        conn.execute("DELETE FROM port_forwards WHERE server_id = ?1", params![id])?;
+        Ok(())
+    }
+
+    // --- Port Forwards CRUD ---
+
+    pub fn get_port_forwards(&self, server_id: Option<&str>) -> Result<Vec<PortForwardRule>> {
+        let conn = self.lock_conn();
+        let mut rules = Vec::new();
+        if let Some(sid) = server_id {
+            let mut stmt = conn.prepare(
+                "SELECT id, server_id, label, local_port, remote_host, remote_port, auto_start, created_at
+                 FROM port_forwards WHERE server_id = ?1 ORDER BY created_at DESC",
+            )?;
+            let rows = stmt.query_map(params![sid], |row| {
+                let auto_int: i32 = row.get(6)?;
+                Ok(PortForwardRule {
+                    id: row.get(0)?,
+                    server_id: row.get(1)?,
+                    label: row.get(2)?,
+                    local_port: row.get(3)?,
+                    remote_host: row.get(4)?,
+                    remote_port: row.get(5)?,
+                    auto_start: auto_int != 0,
+                    created_at: row.get(7)?,
+                })
+            })?;
+            for r in rows {
+                rules.push(r?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, server_id, label, local_port, remote_host, remote_port, auto_start, created_at
+                 FROM port_forwards ORDER BY created_at DESC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let auto_int: i32 = row.get(6)?;
+                Ok(PortForwardRule {
+                    id: row.get(0)?,
+                    server_id: row.get(1)?,
+                    label: row.get(2)?,
+                    local_port: row.get(3)?,
+                    remote_host: row.get(4)?,
+                    remote_port: row.get(5)?,
+                    auto_start: auto_int != 0,
+                    created_at: row.get(7)?,
+                })
+            })?;
+            for r in rows {
+                rules.push(r?);
+            }
+        }
+        Ok(rules)
+    }
+
+    pub fn save_port_forward(&self, rule: &PortForwardRule) -> Result<()> {
+        let conn = self.lock_conn();
+        conn.execute(
+            r#"
+            INSERT INTO port_forwards (id, server_id, label, local_port, remote_host, remote_port, auto_start, created_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            ON CONFLICT(id) DO UPDATE SET
+                label = excluded.label,
+                local_port = excluded.local_port,
+                remote_host = excluded.remote_host,
+                remote_port = excluded.remote_port,
+                auto_start = excluded.auto_start
+            "#,
+            params![
+                rule.id,
+                rule.server_id,
+                rule.label,
+                rule.local_port,
+                rule.remote_host,
+                rule.remote_port,
+                if rule.auto_start { 1 } else { 0 },
+                rule.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_port_forward(&self, id: &str) -> Result<()> {
+        let conn = self.lock_conn();
+        conn.execute("DELETE FROM port_forwards WHERE id = ?1", params![id])?;
         Ok(())
     }
 

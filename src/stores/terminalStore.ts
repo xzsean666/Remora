@@ -22,10 +22,12 @@ export interface TerminalSession {
 interface TerminalState {
   sessions: TerminalSession[];
   activeSessionId: string | null;
+  splitSessionId: string | null;
 
   addSession: (session: TerminalSession) => void;
   removeSession: (id: string) => void;
   setActiveSession: (id: string) => void;
+  setSplitSessionId: (id: string | null) => void;
   updateSessionStatus: (id: string, status: TerminalSession["status"]) => void;
   updateSessionCurrentDir: (id: string, currentDir: string) => void;
   updateBackendSessionId: (id: string, backendId: string | null) => void;
@@ -60,6 +62,7 @@ export const TMUX_SETUP_AND_ATTACH = (name: string) =>
 export const useTerminalStore = create<TerminalState>((set, get) => ({
   sessions: [],
   activeSessionId: null,
+  splitSessionId: null,
 
   addSession: (session) => {
     set((state) => ({
@@ -187,11 +190,19 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       }
     }
 
-    set({ sessions: remaining, activeSessionId: newActiveId });
+    set((state) => ({
+      sessions: remaining,
+      activeSessionId: newActiveId,
+      splitSessionId: state.splitSessionId === id ? null : state.splitSessionId,
+    }));
   },
 
   setActiveSession: (id) => {
     set({ activeSessionId: id });
+  },
+
+  setSplitSessionId: (id) => {
+    set({ splitSessionId: id });
   },
 
   updateSessionStatus: (id, status) => {
@@ -317,6 +328,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     set({
       sessions: cleanedSessions.map((s) => (s.id === id ? newSession : s)),
       activeSessionId: activeSessionId === id ? newId : activeSessionId,
+      splitSessionId: get().splitSessionId === id ? newId : get().splitSessionId,
     });
   },
 
@@ -334,7 +346,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         safeInvoke("terminal_close", { sessionId: session.backendSessionId }).catch(() => {});
       }
     }
-    set({ sessions: [], activeSessionId: null });
+    set({ sessions: [], activeSessionId: null, splitSessionId: null });
   },
 
   resetForProject: async (serverId: string, projectPath: string, serverName?: string, remoteProxy?: string) => {
@@ -363,6 +375,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     set({
       sessions: [newSession],
       activeSessionId: newId,
+      splitSessionId: null,
     });
   },
 

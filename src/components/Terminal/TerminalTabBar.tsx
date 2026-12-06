@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Terminal, Plus, X, Globe, RotateCcw, Zap, Layers } from "lucide-react";
+import { Terminal, Plus, X, Globe, RotateCcw, Zap, Layers, Search, Columns2 } from "lucide-react";
 import { useTerminalStore } from "../../stores/terminalStore";
 import { useFileTreeStore } from "../../stores/fileTreeStore";
 import { useConnectionStore } from "../../stores/connectionStore";
@@ -19,14 +19,16 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
   const {
     sessions,
     activeSessionId,
+    splitSessionId,
     setActiveSession,
+    setSplitSessionId,
     removeSession,
     addSession,
     reconnectSession,
   } = useTerminalStore();
   const { currentServerId, rootPath } = useFileTreeStore();
   const { connectedServerProxy, activeServerId, connectedServerName } = useConnectionStore();
-  const { toggleTerminal } = useLayoutStore();
+  const { toggleTerminal, isMobile } = useLayoutStore();
   const [isTmuxModalOpen, setIsTmuxModalOpen] = useState(false);
 
   const effectiveServerId = activeServerId || currentServerId;
@@ -149,6 +151,60 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
 
       {/* Right: Actions */}
       <div className="flex items-center gap-1.5 ml-2 flex-shrink-0">
+        {sessions.length > 0 && (
+          <button
+            title="搜索终端输出 (Ctrl+Shift+F)"
+            onClick={() => window.dispatchEvent(new CustomEvent("remora:open-terminal-search"))}
+            className="p-1 rounded text-vscode-textMuted hover:text-sky-300 hover:bg-vscode-hover transition-colors cursor-pointer"
+          >
+            <Search className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {!isMobile && sessions.length > 0 && (
+          <button
+            title={splitSessionId ? "关闭终端分屏" : "开启双终端并排分屏"}
+            onClick={() => {
+              if (splitSessionId) {
+                setSplitSessionId(null);
+                return;
+              }
+              const other = sessions.find((s) => s.id !== activeSessionId);
+              if (other) {
+                setSplitSessionId(other.id);
+              } else if (effectiveServerId) {
+                const usedSlots = new Set(sessions.map((s) => s.slotNumber).filter(Boolean));
+                let slotNumber = 1;
+                while (usedSlots.has(slotNumber)) slotNumber++;
+                const srvLabel = connectedServerName ? `[${connectedServerName}] ` : "";
+                const newId = `term-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                const prevActive = activeSessionId;
+                addSession({
+                  id: newId,
+                  title: `${srvLabel}${slotNumber}: bash`,
+                  serverId: effectiveServerId,
+                  serverName: connectedServerName || undefined,
+                  initialDir: rootPath || undefined,
+                  remoteProxy: connectedServerProxy || undefined,
+                  status: "connecting",
+                  slotNumber,
+                });
+                if (prevActive) {
+                  setActiveSession(prevActive);
+                  setSplitSessionId(newId);
+                }
+              }
+            }}
+            className={`p-1 rounded transition-colors cursor-pointer ${
+              splitSessionId
+                ? "text-vscode-activityBarActive bg-vscode-hover"
+                : "text-vscode-textMuted hover:text-white hover:bg-vscode-hover"
+            }`}
+          >
+            <Columns2 className="w-3.5 h-3.5" />
+          </button>
+        )}
+
         <button
           title="TMUX 会话管理器：查看远端所有会话、自由接入、新建或关闭"
           onClick={() => setIsTmuxModalOpen(true)}

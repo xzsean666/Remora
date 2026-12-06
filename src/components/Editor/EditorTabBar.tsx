@@ -1,14 +1,25 @@
 import React, { useState } from "react";
-import { X, Circle, Save, Check, PanelTopClose, Search } from "lucide-react";
+import { X, Circle, Save, Check, PanelTopClose, Search, Columns2, WrapText } from "lucide-react";
 import { useEditorStore } from "../../stores/editorStore";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useConnectionStore } from "../../stores/connectionStore";
+import { useSettingsStore } from "../../stores/settingsStore";
 import { getFileIcon } from "../../utils/fileIcons";
 import { getTabKey } from "../../utils/editorCache";
 
 export const EditorTabBar: React.FC = () => {
-  const { tabs, activeTabKey, setActiveTab, closeTab, pinTab, saveActiveFile } = useEditorStore();
+  const {
+    tabs,
+    activeTabKey,
+    splitTabKey,
+    setSplitTabKey,
+    setActiveTab,
+    closeTab,
+    pinTab,
+    saveActiveFile,
+  } = useEditorStore();
   const { isMobile, setEditorOpen } = useLayoutStore();
+  const { editorWordWrap, updateSettings } = useSettingsStore();
   const serverMetas = useConnectionStore((s) => s.serverMetas);
   const [isSavedRecently, setIsSavedRecently] = useState(false);
 
@@ -95,6 +106,45 @@ export const EditorTabBar: React.FC = () => {
       </div>
 
       <div className="flex items-center px-2 flex-shrink-0 gap-1 border-l border-vscode-border/40">
+        {!isMobile && activeTab && (
+          <button
+            onClick={() => updateSettings({ editorWordWrap: !editorWordWrap })}
+            title="切换自动折行 (Alt+Z)"
+            className={`p-1 rounded transition-colors cursor-pointer ${
+              editorWordWrap
+                ? "text-sky-400 bg-vscode-hover"
+                : "text-vscode-textMuted hover:text-vscode-textBright hover:bg-vscode-hover"
+            }`}
+          >
+            <WrapText className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {!isMobile && activeTab && tabs.length >= 2 && (
+          <button
+            onClick={() => {
+              if (splitTabKey) {
+                setSplitTabKey(null);
+              } else {
+                const other = tabs.find(
+                  (t) => getTabKey(t.serverId, t.path) !== activeTabKey
+                );
+                if (other) {
+                  setSplitTabKey(getTabKey(other.serverId, other.path));
+                }
+              }
+            }}
+            title={splitTabKey ? "关闭右侧分屏编辑器" : "开启双栏对照分屏编辑"}
+            className={`p-1 rounded transition-colors cursor-pointer ${
+              splitTabKey
+                ? "text-vscode-activityBarActive bg-vscode-hover"
+                : "text-vscode-textMuted hover:text-vscode-textBright hover:bg-vscode-hover"
+            }`}
+          >
+            <Columns2 className="w-3.5 h-3.5" />
+          </button>
+        )}
+
         {activeTab &&
           (activeTab.fileType === "text" ||
             activeTab.fileType === "markdown" ||
