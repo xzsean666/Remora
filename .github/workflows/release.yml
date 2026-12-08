@@ -19,7 +19,53 @@ name: Release Remora
           - desktop
 
 jobs:
+  resolve-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.calc.outputs.version }}
+      tag: ${{ steps.calc.outputs.tag }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve and Auto-Bump Version
+        id: calc
+        shell: bash
+        run: |
+          git fetch --tags --force
+          INPUT_TAG="${{ github.event.inputs.release_tag }}"
+          INPUT_TAG="${INPUT_TAG// /}"
+          if [ -n "$INPUT_TAG" ]; then
+            RAW_VER="${INPUT_TAG#v}"
+          else
+            PKG_VER=$(node -p "require('./package.json').version")
+            LATEST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)
+            LATEST_VER="${LATEST_TAG#v}"
+
+            if [ -n "$LATEST_VER" ]; then
+              HIGHEST=$(printf '%s\n%s\n' "$PKG_VER" "$LATEST_VER" | sort -V | tail -n 1)
+            else
+              HIGHEST="$PKG_VER"
+            fi
+
+            if git rev-parse -q --verify "refs/tags/v${HIGHEST}" >/dev/null 2>&1; then
+              IFS='.' read -r MAJ MIN PAT <<< "$HIGHEST"
+              PAT="${PAT%%-*}"
+              RAW_VER="${MAJ}.${MIN}.$((PAT + 1))"
+            else
+              RAW_VER="$HIGHEST"
+            fi
+          fi
+
+          TAG="v${RAW_VER}"
+          echo "version=${RAW_VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version=${RAW_VER}, tag=${TAG}"
+
   build-desktop:
+    needs: resolve-version
     if: github.event.inputs.target != 'android'
     permissions:
       contents: write
@@ -39,23 +85,10 @@ jobs:
 
     runs-on: ${{ matrix.platform }}
     outputs:
-      release_tag: ${{ steps.vars.outputs.tag }}
+      release_tag: ${{ needs.resolve-version.outputs.tag }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-
-      - name: Determine Version and Tag
-        id: vars
-        run: |
-          if [ -n "${{ github.event.inputs.release_tag }}" ]; then
-            TAG="${{ github.event.inputs.release_tag }}"
-          else
-            PKG_VER=$(jq -r '.version // empty' package.json 2>/dev/null || node -p "require('./package.json').version" 2>/dev/null || grep -m1 '"version"' src-tauri/tauri.conf.json | cut -d'"' -f4)
-            TAG="v${PKG_VER#v}"
-          fi
-          [[ "$TAG" =~ ^v ]] || TAG="v$TAG"
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-          echo "Determined release tag: $TAG"
 
       - name: Install pnpm
         uses: pnpm/action-setup@v3
@@ -67,6 +100,24 @@ jobs:
         with:
           node-version: 26
           cache: 'pnpm'
+
+      - name: Sync Version Across Project Configs
+        env:
+          TARGET_VER: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const ver = process.env.TARGET_VER;
+            for (const f of ["package.json", "src-tauri/tauri.conf.json"]) {
+              const obj = JSON.parse(fs.readFileSync(f, "utf8"));
+              obj.version = ver;
+              fs.writeFileSync(f, JSON.stringify(obj, null, 2) + "\n");
+            }
+            const cargoPath = "src-tauri/Cargo.toml";
+            const cargo = fs.readFileSync(cargoPath, "utf8").replace(/^(version\s*=\s*")[^"]+(")/m, `$1${ver}$2`);
+            fs.writeFileSync(cargoPath, cargo);
+            console.log("Synced project version to:", ver);
+          '
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -95,8 +146,8 @@ jobs:
           AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
           AI_MODEL: ${{ secrets.AI_MODEL }}
         with:
-          tagName: ${{ steps.vars.outputs.tag }}
-          releaseName: 'Remora ${{ steps.vars.outputs.tag }}'
+          tagName: ${{ needs.resolve-version.outputs.tag }}
+          releaseName: 'Remora ${{ needs.resolve-version.outputs.tag }}'
           releaseBody: |
             See the assets below to download and install Remora across supported platforms (Windows, Linux DEB, Android).
             
@@ -118,6 +169,7 @@ jobs:
           args: ${{ matrix.args }} ${{ secrets.TAURI_SIGNING_PRIVATE_KEY == '' && '--no-sign' || '' }}
 
   build-android:
+    needs: resolve-version
     if: github.event.inputs.target != 'desktop'
     permissions:
       contents: write
@@ -125,19 +177,6 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-
-      - name: Determine Version and Tag
-        id: vars
-        run: |
-          if [ -n "${{ github.event.inputs.release_tag }}" ]; then
-            TAG="${{ github.event.inputs.release_tag }}"
-          else
-            PKG_VER=$(jq -r '.version // empty' package.json 2>/dev/null || node -p "require('./package.json').version" 2>/dev/null || grep -m1 '"version"' src-tauri/tauri.conf.json | cut -d'"' -f4)
-            TAG="v${PKG_VER#v}"
-          fi
-          [[ "$TAG" =~ ^v ]] || TAG="v$TAG"
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-          echo "Determined release tag: $TAG"
 
       - name: Install pnpm
         uses: pnpm/action-setup@v3
@@ -149,6 +188,24 @@ jobs:
         with:
           node-version: 26
           cache: 'pnpm'
+
+      - name: Sync Version Across Project Configs
+        env:
+          TARGET_VER: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const ver = process.env.TARGET_VER;
+            for (const f of ["package.json", "src-tauri/tauri.conf.json"]) {
+              const obj = JSON.parse(fs.readFileSync(f, "utf8"));
+              obj.version = ver;
+              fs.writeFileSync(f, JSON.stringify(obj, null, 2) + "\n");
+            }
+            const cargoPath = "src-tauri/Cargo.toml";
+            const cargo = fs.readFileSync(cargoPath, "utf8").replace(/^(version\s*=\s*")[^"]+(")/m, `$1${ver}$2`);
+            fs.writeFileSync(cargoPath, cargo);
+            console.log("Synced project version to:", ver);
+          '
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -216,8 +273,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ steps.vars.outputs.tag }}
-          name: 'Remora ${{ steps.vars.outputs.tag }}'
+          tag_name: ${{ needs.resolve-version.outputs.tag }}
+          name: 'Remora ${{ needs.resolve-version.outputs.tag }}'
           files: |
             release/android/*.apk
             release/android/SHA256SUMS.txt

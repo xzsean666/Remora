@@ -1,6 +1,6 @@
 [package]
 name = "remora"
-version = "0.1.36"
+version = "0.1.39"
 description = "Lightweight SSH Remote Workspace Desktop Client"
 authors = ["Remora Team"]
 edition = "2021"

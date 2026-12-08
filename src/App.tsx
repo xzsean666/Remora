@@ -75,7 +75,7 @@ export default function App() {
   const [isUpdating, setIsUpdating] = useState(false);
   const [manualCheckMsg, setManualCheckMsg] = useState<string | null>(null);
   const [appVersion, setAppVersion] = useState<string>(
-    import.meta.env.VITE_APP_VERSION || "0.1.36"
+    import.meta.env.VITE_APP_VERSION || "0.1.39"
   );
   const [startupWarning, setStartupWarning] = useState<string | null>(null);
   const [quickOpenState, setQuickOpenState] = useState<{

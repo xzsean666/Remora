@@ -5,38 +5,34 @@
 ---
 
 ## 1. 当前目标与任务
-- **当前 Goal**: 优化 AI Commit Message 生成链路以支持多改动分条列表输出与完整上下文解析
-- **当前 Task**: **AI Commit 多行分条生成优化** [DONE]
-- **当前状态**: DONE (`cargo test` 68 项单测 + 1 项 E2E 全通过，`pnpm test` 3 文件 23 项单测全通过，`pnpm exec tsc --noEmit` 与 `pnpm build` 0 报错通过)
+- **当前 Goal**: 对齐项目版本号至最新 Release (`0.1.39`)，并改造 CI 发布流程实现自动递增与多端产物版本号完全一致
+- **当前 Task**: **版本号同步与 CI 自动递增一致化** [DONE]
+- **当前状态**: DONE (`pnpm tsc --noEmit`、`cargo check --manifest-path src-tauri/Cargo.toml` 及 `.github/workflows/release.yml` YAML 校验全部通过)
 
 ---
 
 ## 2. 本次会话完成内容
 
-1. **AI Commit Prompt 与多行解析优化 (`src/services/aiCommitService.ts`)**:
-   - 新增并导出 `sanitizeAiCommitMessage`，修复原先 `extractAiCommitContent` 使用 `lines[0]` 截断丢弃 Commit 正文列表的问题；保留多行结构、去除 `<think>`/代码围栏/`git commit -m` 与成对引号，并在标题与正文间自动确保空行。
-   - 升级 `generateCommitMessage` Prompt（中/英文分别提供多条目列表范例），引导模型在多项改动时输出 `<type>(<scope>): <subject>` + 空行 + `- ` 分条列表；将 `max_tokens` 提升至 `800`，`summaryDiff` 截取上限提升至 `14000`。
-2. **后端 Diff 摘要上下文增强 (`src-tauri/src/commands/git.rs`)**:
-   - 在 `git_get_summary_diff` 中补充 `===STAT===`（`git diff --stat` 上限 2000 字节），并将 `===DIFF===` 字节上限由 `4000` 提升至 `10000`，确保多文件改动时模型可见全部变更文件概览。
-3. **Commit 输入框展示优化与单元测试 (`src/components/Sidebar/Git/GitPanel.tsx`, `src/services/__tests__/aiCommitService.test.ts`)**:
-   - 将 Commit `<textarea>` 改为随行数自适应（3~10 行）并支持纵向缩放（`resize-y`、`max-h-60`）。
-   - 新增 `aiCommitService.test.ts`（7 项单测），验证多行分条清洗与 Prompt 参数构造。
+1. **源码版本号统一对齐至 `0.1.39`**:
+   - 同步更新 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `src/App.tsx` 兜底版本号为 `0.1.39`，对齐远端最新 Release Tag `v0.1.39`。
+2. **CI 自动递增与全平台版本同步 (`.github/workflows/release.yml`)**:
+   - 新增前置 `resolve-version` Job：拉取全量远端 Tag，若未指定 `release_tag`，自动取 `max(package.json, 远端最新 v*.*.* Tag)`，若该 Tag 已存在则自动 `patch + 1`；若指定了 `release_tag` 则以指定版本为准。
+   - 在 `build-desktop`（Ubuntu/Windows）与 `build-android` 构建前统一执行跨平台 Node 脚本，将解析出的版本号写回 `package.json`、`src-tauri/tauri.conf.json` 与 `src-tauri/Cargo.toml`，确保 `.deb` / `.exe` / `.msi` / `.apk` 文件名、应用内置版本与 Release Tag 100% 一致。
 
 ---
 
 ## 3. 修改与创建的文件
-- **创建文件**:
-  - `src/services/__tests__/aiCommitService.test.ts`
 - **修改文件**:
-  - `src/services/aiCommitService.ts`
-  - `src-tauri/src/commands/git.rs`
-  - `src/components/Sidebar/Git/GitPanel.tsx`
+  - `package.json`
+  - `src-tauri/tauri.conf.json`
+  - `src-tauri/Cargo.toml`
+  - `src/App.tsx`
+  - `.github/workflows/release.yml`
   - `docs/AI/SESSION_STATE.md`
 
 ---
 
 ## 4. 已运行的验证命令及结果
-- `pnpm test`: 通过（`vitest run` 3 个测试文件共 23 项测试全通过）。
-- `pnpm exec tsc --noEmit`: 通过（退出码 0）。
-- `pnpm build`: 通过（`tsc && vite build` 生产打包成功）。
-- `cargo test --manifest-path src-tauri/Cargo.toml`: 通过（68 项单元测试 + 1 项 E2E 集成测试全通过，0 失败，0 跳过）。
+- `pnpm tsc --noEmit`: 通过（退出码 0）。
+- `cargo check --manifest-path src-tauri/Cargo.toml`: 通过（`remora v0.1.39` 编译检查 0 报错）。
+- `python3 -c "import yaml; yaml.safe_load(open('.github/workflows/release.yml'))"`: 通过（`YAML_OK`）。
