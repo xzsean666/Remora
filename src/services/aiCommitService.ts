@@ -225,6 +225,50 @@ function formatAiHttpError(status: number, bodyText: string): string {
   return `AI 请求失败 (${status}): ${errorText || "Unknown error"}`;
 }
 
+/**
+ * Normalizes raw AI commit output while preserving multi-line Conventional Commit body lists.
+ */
+export function sanitizeAiCommitMessage(rawContent: string): string {
+  let text = rawContent.replace(/\r\n?/g, "\n");
+  text = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  text = text.replace(/<\/?think>/gi, "").trim();
+  text = text.replace(/^```[a-z0-9_-]*\s*\n?/i, "").replace(/\n?\s*```$/i, "").trim();
+  text = text.replace(/^git\s+commit\s+-m\s+/i, "").trim();
+
+  if (
+    (text.startsWith('"') && text.endsWith('"')) ||
+    (text.startsWith("'") && text.endsWith("'")) ||
+    (text.startsWith("`") && text.endsWith("`"))
+  ) {
+    text = text.slice(1, -1).trim();
+  }
+
+  const normalizedLines = text
+    .split("\n")
+    .map((line) => line.trimEnd());
+
+  while (normalizedLines.length > 0 && normalizedLines[0].trim() === "") {
+    normalizedLines.shift();
+  }
+  while (
+    normalizedLines.length > 0 &&
+    normalizedLines[normalizedLines.length - 1].trim() === ""
+  ) {
+    normalizedLines.pop();
+  }
+
+  if (normalizedLines.length === 0) {
+    return "";
+  }
+
+  // Ensure a blank line between the subject line and the commit body if the model omitted it.
+  if (normalizedLines.length > 1 && normalizedLines[1].trim() !== "") {
+    normalizedLines.splice(1, 0, "");
+  }
+
+  return normalizedLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 function extractAiCommitContent(contentType: string, bodyText: string): string {
   let rawContent = "";
   let reasoningFallback = "";
@@ -264,18 +308,12 @@ function extractAiCommitContent(contentType: string, bodyText: string): string {
     }
   }
 
-  if (!rawContent || !rawContent.trim()) {
+  const sanitized = rawContent ? sanitizeAiCommitMessage(rawContent) : "";
+  if (!sanitized) {
     throw new Error("AI 未返回有效的 Commit 描述信息");
   }
 
-  rawContent = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-  rawContent = rawContent.replace(/<\/?think>/gi, "").trim();
-  rawContent = rawContent.replace(/^```[a-z0-9_-]*\s*/i, "").replace(/\s*```$/i, "").trim();
-  rawContent = rawContent.replace(/^["'`]+/, "").replace(/["'`]+$/, "").trim();
-  rawContent = rawContent.replace(/^git\s+commit\s+-m\s+/i, "").replace(/^["']/, "").replace(/["']$/, "").trim();
-
-  const lines = rawContent.split("\n").map((l) => l.trim()).filter(Boolean);
-  return lines[0] || rawContent;
+  return sanitized;
 }
 
 /**
@@ -304,21 +342,36 @@ export async function generateCommitMessage(
 
   const langInstruction =
     language === "zh"
-      ? "Language Requirement: The subject description of the commit message MUST be in Chinese (简体中文). e.g., 'feat(ui): 增加 GitHub 账号切换与快速推送功能'"
-      : "Language Requirement: The subject description of the commit message MUST be in English in imperative mood. e.g., 'feat(ui): add GitHub account switching and quick push buttons'";
+      ? `Language Requirement: Both the subject description and all bullet points MUST be written in Chinese (简体中文).
+   Example for multiple changes:
+   feat(git): 优化 AI Commit 生成与多文件变更展示
+
+   - 优化 Commit 生成 Prompt，支持将多项改动整理为分条列表
+   - 修复多行响应被截断的问题并扩展 Diff 上下文范围
+   - 调整提交输入框高度以完整展示多行提交信息`
+      : `Language Requirement: Both the subject description and all bullet points MUST be written in English in imperative mood.
+   Example for multiple changes:
+   feat(git): support multi-line bulleted AI commit generation
+
+   - Update prompt instructions to summarize multiple changes as bullet points
+   - Preserve multi-line commit bodies in response parsing and expand diff context
+   - Auto-resize commit textarea to display multi-line messages cleanly`;
 
   const systemPrompt = `You are an expert software developer and Git commit message generator.
-Analyze the provided git status summary and git diff, then generate a single concise Conventional Commit message.
+Analyze the provided git status summary (===STATUS===), diff stat (===STAT===), and git diff (===DIFF===), then generate a well-structured Conventional Commit message.
 
 Rules:
-1. Strictly follow Conventional Commits format: <type>(<scope>): <subject> or <type>: <subject>.
+1. Subject line (Line 1): Strictly follow Conventional Commits format: <type>(<scope>): <subject> or <type>: <subject>.
    - Types: feat, fix, docs, style, refactor, perf, test, build, ci, chore.
    - Scope is optional (lowercase).
-2. Keep the subject line concise (under 72 characters).
+   - Keep the subject line concise (under 72 characters) and summarize the overall theme of the changes.
+2. Body bullet list (when there are multiple changes):
+   - If there are multiple distinct changes, modified modules/files, or non-trivial updates, leave ONE blank line after the subject line and write a clear bulleted list using "- " (typically 2 to 7 concise bullets grouped by logical change, covering all relevant files in ===STATUS=== and ===STAT===).
+   - If there is only a single small, self-contained change, a single subject line is enough.
 3. ${langInstruction}
-4. Output ONLY the commit message string. Do NOT add markdown code fences (no \`\`\`), no quotes, no explanations, no prefix like "git commit -m".`;
+4. Output ONLY the raw commit message text. Do NOT add markdown code fences (no \`\`\`), no surrounding quotes, no explanations, no prefix like "git commit -m".`;
 
-  const userPrompt = `Here is the current git status and diff:\n\n${summaryDiff.slice(0, 4000)}\n\nPlease generate the commit message now:`;
+  const userPrompt = `Here is the current git status, diff stat, and diff:\n\n${summaryDiff.slice(0, 14000)}\n\nPlease generate the commit message now:`;
 
   const endpoint = `${baseUrl}/chat/completions`;
   const provider = detectAiProvider(baseUrl);
@@ -336,7 +389,7 @@ Rules:
       { role: "user", content: userPrompt },
     ],
     temperature: 0.2,
-    max_tokens: 300,
+    max_tokens: 800,
     stream: false,
   };
 

@@ -857,7 +857,7 @@ pub async fn git_get_summary_diff(
     ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let cmd = format!(
-        r#"echo "===STATUS==="; git -C {path} -c core.quotepath=false status --short 2>&1; echo "===DIFF==="; (git -C {path} diff --cached 2>/dev/null | grep -q . && git -C {path} diff --cached 2>/dev/null || git -C {path} diff HEAD 2>/dev/null || git -C {path} diff 2>/dev/null) | head -c 4000"#,
+        r#"echo "===STATUS==="; git -C {path} -c core.quotepath=false status --short 2>&1; echo "===STAT==="; (git -C {path} diff --cached --stat 2>/dev/null | grep -q . && git -C {path} -c core.quotepath=false diff --cached --stat 2>/dev/null || git -C {path} -c core.quotepath=false diff HEAD --stat 2>/dev/null || git -C {path} -c core.quotepath=false diff --stat 2>/dev/null) | head -c 2000; echo "===DIFF==="; (git -C {path} diff --cached 2>/dev/null | grep -q . && git -C {path} diff --cached 2>/dev/null || git -C {path} diff HEAD 2>/dev/null || git -C {path} diff 2>/dev/null) | head -c 10000"#,
         path = quoted_path
     );
     state

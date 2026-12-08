@@ -719,13 +719,13 @@ export const GitPanel: React.FC = () => {
                       handleCommit();
                     }
                   }}
-                  rows={2}
+                  rows={Math.min(10, Math.max(3, commitMessage ? commitMessage.split("\n").length : 3))}
                   placeholder={
                     commitLang === "zh"
                       ? "输入提交描述 (Ctrl+Enter 快速提交)..."
                       : "Commit message (Ctrl+Enter to commit)..."
                   }
-                  className="w-full bg-[#141414] border border-vscode-border/80 focus:border-vscode-activityBarActive rounded p-2 text-xs font-mono text-vscode-textBright placeholder-vscode-textMuted/60 outline-hidden resize-none leading-relaxed"
+                  className="w-full bg-[#141414] border border-vscode-border/80 focus:border-vscode-activityBarActive rounded p-2 text-xs font-mono text-vscode-textBright placeholder-vscode-textMuted/60 outline-hidden resize-y max-h-60 overflow-y-auto leading-relaxed"
                 />
               </div>
 
