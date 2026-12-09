@@ -5,8 +5,6 @@ import { useLayoutStore } from "../../stores/layoutStore";
 import { getTabKey } from "../../utils/editorCache";
 import { EditorTabBar } from "./EditorTabBar";
 import { Breadcrumbs } from "./Breadcrumbs";
-import { ConflictModal } from "./ConflictModal";
-import { UnsavedChangesModal } from "./UnsavedChangesModal";
 import { ErrorBoundary } from "../Common/ErrorBoundary";
 import type { EditorTab } from "../../stores/editorStore";
 
@@ -460,12 +458,6 @@ export const EditorArea: React.FC = () => {
           </div>
         )}
       </div>
-
-      {/* Conflict Dialog */}
-      <ConflictModal />
-
-      {/* Unsaved Changes Confirmation Dialog */}
-      <UnsavedChangesModal />
     </div>
   );
 };

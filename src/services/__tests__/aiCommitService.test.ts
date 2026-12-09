@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  extractChangedFilesFromSummaryDiff,
   generateCommitMessage,
   sanitizeAiCommitMessage,
 } from "../aiCommitService";
@@ -84,9 +85,10 @@ describe("generateCommitMessage", () => {
 
     const [, init] = fetchMock.mock.calls[0];
     const parsedBody = JSON.parse(String((init as RequestInit).body));
-    expect(parsedBody.max_tokens).toBe(800);
+    expect(parsedBody.max_tokens).toBe(1000);
     expect(parsedBody.messages[0].content).toContain("bulleted list");
     expect(parsedBody.messages[0].content).toContain("简体中文");
+    expect(parsedBody.messages[1].content).toContain("Changed files (2): a.ts, b.ts");
     expect(parsedBody.messages[1].content).toContain("===STAT===");
   });
 
@@ -120,5 +122,63 @@ describe("generateCommitMessage", () => {
     const [, init] = fetchMock.mock.calls[0];
     const parsedBody = JSON.parse(String((init as RequestInit).body));
     expect(parsedBody.messages[0].content).toContain("imperative mood");
+  });
+
+  it("retries once to expand single-line reply into bulleted list when multiple files changed", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        text: async () =>
+          JSON.stringify({
+            choices: [{ message: { content: "feat(app): update multiple files" } }],
+          }),
+      })
+      .mockResolvedValueOnce({
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        text: async () =>
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content:
+                    "feat(app): update multiple files\n\n- Update a.ts logic\n- Fix b.ts styling\n- Add c.ts tests",
+                },
+              },
+            ],
+          }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const diff = "===STATUS===\n M src/a.ts\n M src/b.ts\n?? src/c.ts\n===STAT===\n src/a.ts | 5 +\n===DIFF===\n+code";
+    const result = await generateCommitMessage(diff, {
+      apiKey: "test-key",
+      baseUrl: "https://example.com/v1",
+      model: "test-model",
+      language: "en",
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result).toBe(
+      "feat(app): update multiple files\n\n- Update a.ts logic\n- Fix b.ts styling\n- Add c.ts tests"
+    );
+  });
+
+  it("extracts staged-only files when staged changes exist, otherwise all status files", () => {
+    const mixed =
+      "===STATUS===\nM  src/staged.ts\nR  old.ts -> src/new.ts\n M src/unstaged.ts\n?? src/untracked.ts\n===STAT===\n";
+    expect(extractChangedFilesFromSummaryDiff(mixed)).toEqual([
+      "src/staged.ts",
+      "src/new.ts",
+    ]);
+
+    const unstagedOnly = "===STATUS===\n M src/a.ts\n?? src/b.ts\n D src/c.ts\n";
+    expect(extractChangedFilesFromSummaryDiff(unstagedOnly)).toEqual([
+      "src/a.ts",
+      "src/b.ts",
+      "src/c.ts",
+    ]);
   });
 });

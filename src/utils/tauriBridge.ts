@@ -934,6 +934,7 @@ export interface GitStatusResult {
   is_repo: boolean;
   current_branch: string | null;
   branches: string[];
+  remote_branches?: string[];
   changes: GitFileChange[];
   ignored: string[];
   error?: string | null;
@@ -950,13 +951,15 @@ export async function gitCheckout(
   serverId: string,
   repoPath: string,
   branch: string,
-  createNew?: boolean
+  createNew?: boolean,
+  isRemote?: boolean
 ): Promise<string> {
   return await safeInvoke<string>("git_checkout", {
     serverId,
     repoPath,
     branch,
     createNew: createNew || false,
+    isRemote: isRemote || false,
   });
 }
 

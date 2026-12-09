@@ -317,6 +317,60 @@ function extractAiCommitContent(contentType: string, bodyText: string): string {
 }
 
 /**
+ * Extracts changed file paths from git_get_summary_diff output (===STATUS=== / ===STAT===).
+ */
+export function extractChangedFilesFromSummaryDiff(summaryDiff: string): string[] {
+  const lines = summaryDiff.replace(/\r\n?/g, "\n").split("\n");
+  let section: "none" | "status" | "stat" | "other" = "none";
+  const allStatusFiles: { path: string; staged: boolean }[] = [];
+  const statFiles: string[] = [];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (trimmed === "===STATUS===") {
+      section = "status";
+      continue;
+    }
+    if (trimmed === "===STAT===") {
+      section = "stat";
+      continue;
+    }
+    if (trimmed === "===DIFF===" || trimmed === "===UNTRACKED===") {
+      section = "other";
+      continue;
+    }
+
+    if (section === "status" && rawLine.length >= 4 && !rawLine.startsWith("!!")) {
+      const idxChar = rawLine[0];
+      const staged = idxChar !== " " && idxChar !== "?";
+      let filePath = rawLine.slice(3).trim();
+      const arrowIdx = filePath.indexOf(" -> ");
+      if (arrowIdx >= 0) {
+        filePath = filePath.slice(arrowIdx + 4).trim();
+      }
+      filePath = filePath.replace(/^"+|"+$/g, "");
+      if (filePath) {
+        allStatusFiles.push({ path: filePath, staged });
+      }
+    } else if (section === "stat" && rawLine.includes(" | ")) {
+      const statPath = rawLine.split(" | ")[0]?.trim();
+      if (statPath) {
+        statFiles.push(statPath);
+      }
+    }
+  }
+
+  const hasStaged = allStatusFiles.some((f) => f.staged);
+  const statusSelected = (hasStaged
+    ? allStatusFiles.filter((f) => f.staged)
+    : allStatusFiles
+  ).map((f) => f.path);
+
+  const combined = statusSelected.length > 0 ? statusSelected : statFiles;
+  return Array.from(new Set(combined));
+}
+
+/**
  * Generates a clean Conventional Commit message via NVIDIA NIM, OpenRouter, or self-hosted OpenAI-compatible API.
  */
 export async function generateCommitMessage(
@@ -340,6 +394,12 @@ export async function generateCommitMessage(
     throw new Error("当前工作区没有可提交的修改内容 (No changes to commit)");
   }
 
+  const changedFiles = extractChangedFilesFromSummaryDiff(summaryDiff);
+  const isMultiFile = changedFiles.length >= 2;
+  const hasMultipleHunks =
+    (summaryDiff.match(/^@@ /gm) || []).length >= 2 || summaryDiff.length > 2000;
+  const requireMultiLine = isMultiFile || hasMultipleHunks;
+
   const langInstruction =
     language === "zh"
       ? `Language Requirement: Both the subject description and all bullet points MUST be written in Chinese (简体中文).
@@ -357,21 +417,35 @@ export async function generateCommitMessage(
    - Preserve multi-line commit bodies in response parsing and expand diff context
    - Auto-resize commit textarea to display multi-line messages cleanly`;
 
+  const bodyRule = requireMultiLine
+    ? `2. Body bullet list (REQUIRED for this commit):
+   - Multiple files or changes were detected (${changedFiles.length || "multiple"} files). You MUST NOT output only a single line.
+   - Leave ONE blank line after the subject line and write a clear bulleted list using "- " (3 to 8 concise bullets grouped by logical change, covering the changed modules/files in ===STATUS===, ===STAT===, ===DIFF===, and ===UNTRACKED===).`
+    : `2. Body bullet list (when there are multiple changes):
+   - If there are multiple distinct changes, modified modules/files, or non-trivial updates, leave ONE blank line after the subject line and write a clear bulleted list using "- " (typically 2 to 7 concise bullets grouped by logical change, covering all relevant files in ===STATUS=== and ===STAT===).
+   - Only if there is a single small, trivial change, a single subject line is enough.`;
+
   const systemPrompt = `You are an expert software developer and Git commit message generator.
-Analyze the provided git status summary (===STATUS===), diff stat (===STAT===), and git diff (===DIFF===), then generate a well-structured Conventional Commit message.
+Analyze the provided git status summary (===STATUS===), diff stat (===STAT===), git diff (===DIFF===), and untracked files (===UNTRACKED=== if present), then generate a well-structured Conventional Commit message.
 
 Rules:
 1. Subject line (Line 1): Strictly follow Conventional Commits format: <type>(<scope>): <subject> or <type>: <subject>.
    - Types: feat, fix, docs, style, refactor, perf, test, build, ci, chore.
    - Scope is optional (lowercase).
    - Keep the subject line concise (under 72 characters) and summarize the overall theme of the changes.
-2. Body bullet list (when there are multiple changes):
-   - If there are multiple distinct changes, modified modules/files, or non-trivial updates, leave ONE blank line after the subject line and write a clear bulleted list using "- " (typically 2 to 7 concise bullets grouped by logical change, covering all relevant files in ===STATUS=== and ===STAT===).
-   - If there is only a single small, self-contained change, a single subject line is enough.
+${bodyRule}
 3. ${langInstruction}
 4. Output ONLY the raw commit message text. Do NOT add markdown code fences (no \`\`\`), no surrounding quotes, no explanations, no prefix like "git commit -m".`;
 
-  const userPrompt = `Here is the current git status, diff stat, and diff:\n\n${summaryDiff.slice(0, 14000)}\n\nPlease generate the commit message now:`;
+  const fileListNote =
+    changedFiles.length > 0
+      ? `\nChanged files (${changedFiles.length}): ${changedFiles.slice(0, 25).join(", ")}${changedFiles.length > 25 ? ` ... (+${changedFiles.length - 25} more)` : ""}`
+      : "";
+  const multiLineReminder = requireMultiLine
+    ? `\nIMPORTANT: Because ${changedFiles.length || "multiple"} files/hunks were changed, you MUST return BOTH the subject line AND a multi-line "- " bulleted list explaining the changes across those files. Do NOT return only one sentence.`
+    : "";
+
+  const userPrompt = `Here is the current git status, diff stat, and diff:${fileListNote}${multiLineReminder}\n\n${summaryDiff.slice(0, 18000)}\n\nPlease generate the commit message now:`;
 
   const endpoint = `${baseUrl}/chat/completions`;
   const provider = detectAiProvider(baseUrl);
@@ -382,34 +456,62 @@ Rules:
     extraHeaders["X-Title"] = "Remora Git Assistant";
   }
 
-  const baseBody: Record<string, any> = {
-    model,
-    messages: [
-      { role: "system", content: systemPrompt },
-      { role: "user", content: userPrompt },
-    ],
-    temperature: 0.2,
-    max_tokens: 800,
-    stream: false,
+  const requestWithBody = async (messages: { role: string; content: string }[]) => {
+    const baseBody: Record<string, any> = {
+      model,
+      messages,
+      temperature: 0.2,
+      max_tokens: 1000,
+      stream: false,
+    };
+
+    const tunedBody: Record<string, any> = { ...baseBody };
+    if (provider === "openrouter") {
+      tunedBody.reasoning = { max_tokens: 0 };
+    } else {
+      tunedBody.reasoning_effort = "none";
+    }
+
+    let res = await sendAiHttpRequest(endpoint, apiKey, extraHeaders, tunedBody);
+
+    // Some NVIDIA NIM or strict OpenAI-compatible models reject reasoning suppression fields with 400/422.
+    if (res.status === 400 || res.status === 422) {
+      res = await sendAiHttpRequest(endpoint, apiKey, extraHeaders, baseBody);
+    }
+
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(formatAiHttpError(res.status, res.body));
+    }
+
+    return extractAiCommitContent(res.contentType, res.body);
   };
 
-  const tunedBody: Record<string, any> = { ...baseBody };
-  if (provider === "openrouter") {
-    tunedBody.reasoning = { max_tokens: 0 };
-  } else {
-    tunedBody.reasoning_effort = "none";
+  const initialMessages = [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userPrompt },
+  ];
+  const initialResult = await requestWithBody(initialMessages);
+
+  // Safety net: if >= 2 files changed and the model still collapsed the reply to 1 line,
+  // ask once to expand it into a subject + bulleted body covering all changed files.
+  if (isMultiFile && !initialResult.includes("\n")) {
+    try {
+      const expansionLang = language === "zh" ? "Chinese (简体中文)" : "English (imperative mood)";
+      const expanded = await requestWithBody([
+        ...initialMessages,
+        { role: "assistant", content: initialResult },
+        {
+          role: "user",
+          content: `Your previous reply only contained a single line, but ${changedFiles.length} files were modified (${changedFiles.slice(0, 20).join(", ")}). Keep the subject line on line 1, add ONE blank line, and write 3 to 7 "- " bullet points in ${expansionLang} summarizing the concrete changes across these files. Output ONLY the complete commit message.`,
+        },
+      ]);
+      if (expanded.includes("\n")) {
+        return expanded;
+      }
+    } catch {
+      // Fall back to initialResult if follow-up call fails
+    }
   }
 
-  let res = await sendAiHttpRequest(endpoint, apiKey, extraHeaders, tunedBody);
-
-  // Some NVIDIA NIM or strict OpenAI-compatible models reject reasoning suppression fields with 400/422.
-  if (res.status === 400 || res.status === 422) {
-    res = await sendAiHttpRequest(endpoint, apiKey, extraHeaders, baseBody);
-  }
-
-  if (res.status < 200 || res.status >= 300) {
-    throw new Error(formatAiHttpError(res.status, res.body));
-  }
-
-  return extractAiCommitContent(res.contentType, res.body);
+  return initialResult;
 }

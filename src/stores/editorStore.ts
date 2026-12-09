@@ -65,6 +65,7 @@ export interface PendingClosePrompt {
 }
 
 const savingTabKeys = new Set<string>();
+const reloadingTabKeys = new Set<string>();
 
 interface ReadFileResponse {
   content: string;
@@ -76,6 +77,158 @@ interface ReadFileResponse {
 interface WriteFileResponse {
   success: boolean;
   new_mtime: number;
+}
+
+type FetchedTabPayload = Omit<
+  EditorTab,
+  "serverId" | "path" | "name" | "isDirty" | "isPreview" | "cursor" | "targetPosition" | "diffData"
+>;
+
+async function fetchTabPayload(serverId: string, path: string): Promise<FetchedTabPayload> {
+  const isImg = isImageFilePath(path);
+  const isMd = isMarkdownFilePath(path);
+  const isPdf = isPdfFilePath(path);
+  const isParquet = isParquetFilePath(path);
+  const isCsv = isCsvFilePath(path);
+
+  if (isImg) {
+    const res = await invoke<ReadBinaryFileResponse>("sftp_read_binary_file", {
+      serverId,
+      path,
+    });
+    const dataUrl = `data:${res.mime_type};base64,${res.data_base64}`;
+    let svgSource: string | undefined;
+    if (res.mime_type.includes("svg") || path.toLowerCase().endsWith(".svg")) {
+      try {
+        const binString = atob(res.data_base64);
+        const bytes = Uint8Array.from(binString, (m) => m.charCodeAt(0));
+        svgSource = new TextDecoder().decode(bytes);
+      } catch {
+        svgSource = undefined;
+      }
+    }
+
+    return {
+      content: svgSource || "",
+      savedContent: svgSource || "",
+      mtime: res.mtime,
+      fileType: "image",
+      imageDataUrl: dataUrl,
+      mimeType: res.mime_type,
+      fileSize: res.size,
+      svgSource,
+      viewMode: "preview",
+    };
+  }
+
+  if (isPdf) {
+    if (isRunningInTauri()) {
+      const [rawBuf, meta] = await Promise.all([
+        invoke<ArrayBuffer>("sftp_read_binary_raw", { serverId, path }),
+        invoke<{ mtime: number; size: number }>("sftp_stat", { serverId, path }),
+      ]);
+      return {
+        content: "",
+        savedContent: "",
+        mtime: meta.mtime,
+        fileType: "pdf",
+        binaryBytes: new Uint8Array(rawBuf),
+        mimeType: "application/pdf",
+        fileSize: meta.size,
+        viewMode: "preview",
+      };
+    }
+    const res = await invoke<ReadBinaryFileResponse>("sftp_read_binary_file", {
+      serverId,
+      path,
+    });
+    return {
+      content: "",
+      savedContent: "",
+      mtime: res.mtime,
+      fileType: "pdf",
+      binaryBase64: res.data_base64,
+      mimeType: "application/pdf",
+      fileSize: res.size,
+      viewMode: "preview",
+    };
+  }
+
+  if (isParquet) {
+    if (isRunningInTauri()) {
+      const [rawBuf, meta] = await Promise.all([
+        invoke<ArrayBuffer>("sftp_read_binary_raw", { serverId, path }),
+        invoke<{ mtime: number; size: number }>("sftp_stat", { serverId, path }),
+      ]);
+      return {
+        content: "",
+        savedContent: "",
+        mtime: meta.mtime,
+        fileType: "parquet",
+        binaryBytes: new Uint8Array(rawBuf),
+        mimeType: "application/vnd.apache.parquet",
+        fileSize: meta.size,
+        viewMode: "grid",
+      };
+    }
+    const res = await invoke<ReadBinaryFileResponse>("sftp_read_binary_file", {
+      serverId,
+      path,
+    });
+    return {
+      content: "",
+      savedContent: "",
+      mtime: res.mtime,
+      fileType: "parquet",
+      binaryBase64: res.data_base64,
+      mimeType: "application/vnd.apache.parquet",
+      fileSize: res.size,
+      viewMode: "grid",
+    };
+  }
+
+  const res = await invoke<ReadFileResponse>("sftp_read_file", {
+    serverId,
+    path,
+  });
+
+  if (isCsv) {
+    return {
+      content: res.content,
+      savedContent: res.content,
+      mtime: res.mtime,
+      fileType: "csv",
+      fileSize: res.size,
+      lossyEncoding: res.lossy_encoding,
+      lineEnding: detectLineEnding(res.content),
+      viewMode: "grid",
+    };
+  }
+
+  if (isMd) {
+    return {
+      content: res.content,
+      savedContent: res.content,
+      mtime: res.mtime,
+      fileType: "markdown",
+      fileSize: res.size,
+      lossyEncoding: res.lossy_encoding,
+      lineEnding: detectLineEnding(res.content),
+      symbols: extractSymbolsFromText(res.content, path),
+      viewMode: "preview",
+    };
+  }
+
+  return {
+    content: res.content,
+    savedContent: res.content,
+    mtime: res.mtime,
+    fileType: "text",
+    fileSize: res.size,
+    lossyEncoding: res.lossy_encoding,
+    lineEnding: detectLineEnding(res.content),
+    symbols: extractSymbolsFromText(res.content, path),
+  };
 }
 
 function isSameTab(
@@ -151,6 +304,12 @@ interface EditorState {
   confirmDiscardOrSaveAll: (title?: string, description?: string) => Promise<boolean>;
   resolveClosePrompt: (action: "save" | "discard" | "cancel") => Promise<void>;
   setActiveTab: (pathOrKey: string, serverId?: string) => void;
+  reloadTab: (
+    pathOrKey: string,
+    serverId?: string,
+    options?: { force?: boolean; silent?: boolean }
+  ) => Promise<boolean>;
+  refreshAllCleanTabs: (serverId?: string) => Promise<void>;
   pinTab: (pathOrKey: string, serverId?: string) => void;
   updateContent: (pathOrKey: string, content: string, serverId?: string) => void;
   toggleSvgViewMode: (pathOrKey: string, serverId?: string) => void;
@@ -210,209 +369,31 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         activeTabServerId: serverId,
         activeTabKey: tabKey,
       });
+      if (existingTab.fileType !== "diff" && !existingTab.isDirty) {
+        void get().reloadTab(path, serverId, { force: false, silent: true });
+      }
       return;
     }
 
     set({ loading: true });
     try {
-      const isImg = isImageFilePath(path);
-      const isMd = isMarkdownFilePath(path);
-      const isPdf = isPdfFilePath(path);
-      const isParquet = isParquetFilePath(path);
-      const isCsv = isCsvFilePath(path);
       const fileName = path.split("/").filter(Boolean).pop() || path;
-      let newTab: EditorTab;
+      const payload = await fetchTabPayload(serverId, path);
+      const effectiveViewMode =
+        targetPosition && (payload.fileType === "markdown" || payload.fileType === "csv")
+          ? "source"
+          : payload.viewMode;
 
-      if (isImg) {
-        const res = await invoke<ReadBinaryFileResponse>("sftp_read_binary_file", {
-          serverId,
-          path,
-        });
-        const dataUrl = `data:${res.mime_type};base64,${res.data_base64}`;
-        let svgSource: string | undefined;
-        if (res.mime_type.includes("svg") || path.toLowerCase().endsWith(".svg")) {
-          try {
-            const binString = atob(res.data_base64);
-            const bytes = Uint8Array.from(binString, (m) => m.charCodeAt(0));
-            svgSource = new TextDecoder().decode(bytes);
-          } catch {
-            svgSource = undefined;
-          }
-        }
-
-        newTab = {
-          serverId,
-          path,
-          name: fileName,
-          content: svgSource || "",
-          savedContent: svgSource || "",
-          mtime: res.mtime,
-          isDirty: false,
-          isPreview,
-          targetPosition,
-          fileType: "image",
-          imageDataUrl: dataUrl,
-          mimeType: res.mime_type,
-          fileSize: res.size,
-          svgSource,
-          viewMode: "preview",
-        };
-      } else if (isPdf) {
-        if (isRunningInTauri()) {
-          const [rawBuf, meta] = await Promise.all([
-            invoke<ArrayBuffer>("sftp_read_binary_raw", { serverId, path }),
-            invoke<{ mtime: number; size: number }>("sftp_stat", { serverId, path }),
-          ]);
-          newTab = {
-            serverId,
-            path,
-            name: fileName,
-            content: "",
-            savedContent: "",
-            mtime: meta.mtime,
-            isDirty: false,
-            isPreview,
-            targetPosition,
-            fileType: "pdf",
-            binaryBytes: new Uint8Array(rawBuf),
-            mimeType: "application/pdf",
-            fileSize: meta.size,
-            viewMode: "preview",
-          };
-        } else {
-          const res = await invoke<ReadBinaryFileResponse>("sftp_read_binary_file", {
-            serverId,
-            path,
-          });
-          newTab = {
-            serverId,
-            path,
-            name: fileName,
-            content: "",
-            savedContent: "",
-            mtime: res.mtime,
-            isDirty: false,
-            isPreview,
-            targetPosition,
-            fileType: "pdf",
-            binaryBase64: res.data_base64,
-            mimeType: "application/pdf",
-            fileSize: res.size,
-            viewMode: "preview",
-          };
-        }
-      } else if (isParquet) {
-        if (isRunningInTauri()) {
-          const [rawBuf, meta] = await Promise.all([
-            invoke<ArrayBuffer>("sftp_read_binary_raw", { serverId, path }),
-            invoke<{ mtime: number; size: number }>("sftp_stat", { serverId, path }),
-          ]);
-          newTab = {
-            serverId,
-            path,
-            name: fileName,
-            content: "",
-            savedContent: "",
-            mtime: meta.mtime,
-            isDirty: false,
-            isPreview,
-            targetPosition,
-            fileType: "parquet",
-            binaryBytes: new Uint8Array(rawBuf),
-            mimeType: "application/vnd.apache.parquet",
-            fileSize: meta.size,
-            viewMode: "grid",
-          };
-        } else {
-          const res = await invoke<ReadBinaryFileResponse>("sftp_read_binary_file", {
-            serverId,
-            path,
-          });
-          newTab = {
-            serverId,
-            path,
-            name: fileName,
-            content: "",
-            savedContent: "",
-            mtime: res.mtime,
-            isDirty: false,
-            isPreview,
-            targetPosition,
-            fileType: "parquet",
-            binaryBase64: res.data_base64,
-            mimeType: "application/vnd.apache.parquet",
-            fileSize: res.size,
-            viewMode: "grid",
-          };
-        }
-      } else if (isCsv) {
-        const res = await invoke<ReadFileResponse>("sftp_read_file", {
-          serverId,
-          path,
-        });
-
-        newTab = {
-          serverId,
-          path,
-          name: fileName,
-          content: res.content,
-          savedContent: res.content,
-          mtime: res.mtime,
-          isDirty: false,
-          isPreview,
-          targetPosition,
-          fileType: "csv",
-          fileSize: res.size,
-          lossyEncoding: res.lossy_encoding,
-          lineEnding: detectLineEnding(res.content),
-          viewMode: targetPosition ? "source" : "grid",
-        };
-      } else if (isMd) {
-        const res = await invoke<ReadFileResponse>("sftp_read_file", {
-          serverId,
-          path,
-        });
-
-        newTab = {
-          serverId,
-          path,
-          name: fileName,
-          content: res.content,
-          savedContent: res.content,
-          mtime: res.mtime,
-          isDirty: false,
-          isPreview,
-          targetPosition,
-          fileType: "markdown",
-          fileSize: res.size,
-          lossyEncoding: res.lossy_encoding,
-          lineEnding: detectLineEnding(res.content),
-          symbols: extractSymbolsFromText(res.content, path),
-          viewMode: targetPosition ? "source" : "preview",
-        };
-      } else {
-        const res = await invoke<ReadFileResponse>("sftp_read_file", {
-          serverId,
-          path,
-        });
-
-        newTab = {
-          serverId,
-          path,
-          name: fileName,
-          content: res.content,
-          savedContent: res.content,
-          mtime: res.mtime,
-          isDirty: false,
-          isPreview,
-          targetPosition,
-          fileType: "text",
-          fileSize: res.size,
-          lossyEncoding: res.lossy_encoding,
-          lineEnding: detectLineEnding(res.content),
-          symbols: extractSymbolsFromText(res.content, path),
-        };
-      }
+      const newTab: EditorTab = {
+        serverId,
+        path,
+        name: fileName,
+        ...payload,
+        viewMode: effectiveViewMode,
+        isDirty: false,
+        isPreview,
+        targetPosition,
+      };
 
       const currentTabs = get().tabs;
       let newTabs: EditorTab[];
@@ -757,6 +738,178 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       activeTabServerId: tab.serverId,
       activeTabKey: getTabKey(tab.serverId, tab.path),
     });
+    if (tab.fileType !== "diff" && !tab.isDirty) {
+      void get().reloadTab(tab.path, tab.serverId, { force: false, silent: true });
+    }
+  },
+
+  reloadTab: async (
+    pathOrKey: string,
+    serverId?: string,
+    options: { force?: boolean; silent?: boolean } = {}
+  ) => {
+    const { force = false, silent = false } = options;
+    const { tabs, activeTabKey } = get();
+    const idx = findTabIndex(tabs, pathOrKey, serverId, activeTabKey);
+    if (idx === -1) return false;
+    const target = tabs[idx];
+    if (target.fileType === "diff") return false;
+
+    const tabKey = getTabKey(target.serverId, target.path);
+    if (reloadingTabKeys.has(tabKey) || savingTabKeys.has(tabKey)) return false;
+
+    reloadingTabKeys.add(tabKey);
+    const shouldShowSpinner = force && !silent;
+    if (shouldShowSpinner) {
+      set({ loading: true });
+    }
+
+    try {
+      // Dirty tabs must never be silently overwritten. On explicit/forced refresh, inspect remote
+      // and open the ConflictModal if the remote file actually changed.
+      if (target.isDirty) {
+        if (!force) return false;
+        const canCompareText =
+          target.fileType === "text" ||
+          target.fileType === "markdown" ||
+          target.fileType === "csv" ||
+          (target.fileType === "image" && target.viewMode === "source");
+        if (canCompareText) {
+          const remoteRes = await invoke<ReadFileResponse>("sftp_read_file", {
+            serverId: target.serverId,
+            path: target.path,
+          });
+          if (remoteRes.content !== target.savedContent || remoteRes.mtime > target.mtime) {
+            set({
+              conflictInfo: {
+                serverId: target.serverId,
+                path: target.path,
+                expectedMtime: target.mtime,
+                message: "远程文件已被外部修改，请选择保留本地编辑、从远程重载或覆盖远程。",
+                remoteContent: remoteRes.content,
+                localContent: target.content,
+              },
+            });
+          } else if (!silent) {
+            showClipboardToast(`有未保存修改，远程文件未变更: ${target.name}`, 2000, "warning");
+          }
+        } else {
+          const stat = await invoke<{ mtime: number; size: number }>("sftp_stat", {
+            serverId: target.serverId,
+            path: target.path,
+          });
+          if (!silent) {
+            const changed = stat.mtime !== target.mtime || stat.size !== target.fileSize;
+            showClipboardToast(
+              changed
+                ? `有未保存修改且远程文件已更新: ${target.name}`
+                : `有未保存修改，远程文件未变更: ${target.name}`,
+              2200,
+              "warning"
+            );
+          }
+        }
+        return false;
+      }
+
+      if (!force) {
+        const stat = await invoke<{ mtime: number; size: number }>("sftp_stat", {
+          serverId: target.serverId,
+          path: target.path,
+        });
+        const latestBeforeFetch = get().tabs.find(
+          (t) => getTabKey(t.serverId, t.path) === tabKey
+        );
+        if (!latestBeforeFetch || latestBeforeFetch.isDirty) return false;
+        const sameMtime = stat.mtime === latestBeforeFetch.mtime;
+        const sameSize =
+          latestBeforeFetch.fileSize === undefined || stat.size === latestBeforeFetch.fileSize;
+        if (sameMtime && sameSize) {
+          return true;
+        }
+      }
+
+      const payload = await fetchTabPayload(target.serverId, target.path);
+      const latest = get().tabs.find((t) => getTabKey(t.serverId, t.path) === tabKey);
+      if (!latest) return false;
+
+      if (latest.isDirty) {
+        if (
+          force &&
+          (payload.content !== latest.savedContent || payload.mtime > latest.mtime)
+        ) {
+          set({
+            conflictInfo: {
+              serverId: latest.serverId,
+              path: latest.path,
+              expectedMtime: latest.mtime,
+              message: "远程文件已被外部修改，请选择覆盖或从远程重载。",
+              remoteContent: payload.content,
+              localContent: latest.content,
+            },
+          });
+        }
+        return false;
+      }
+
+      const changed =
+        payload.mtime !== latest.mtime ||
+        payload.content !== latest.content ||
+        payload.fileSize !== latest.fileSize ||
+        payload.imageDataUrl !== latest.imageDataUrl ||
+        payload.binaryBase64 !== latest.binaryBase64;
+
+      if (changed) {
+        clearEditorCache(tabKey);
+      }
+
+      set((state) => ({
+        tabs: state.tabs.map((t) =>
+          getTabKey(t.serverId, t.path) === tabKey
+            ? {
+                ...t,
+                ...payload,
+                viewMode: t.viewMode ?? payload.viewMode,
+                isDirty: false,
+              }
+            : t
+        ),
+      }));
+
+      if (force && !silent) {
+        showClipboardToast(
+          changed ? `已更新远程文件: ${latest.name}` : `已是最新内容: ${latest.name}`,
+          1600,
+          "success"
+        );
+      }
+      return true;
+    } catch (err) {
+      if (force && !silent) {
+        showClipboardToast(`刷新失败: ${formatErrorMessage(err)}`, 3000, "error");
+      }
+      return false;
+    } finally {
+      reloadingTabKeys.delete(tabKey);
+      if (shouldShowSpinner) {
+        set({ loading: false });
+      }
+    }
+  },
+
+  refreshAllCleanTabs: async (serverId?: string) => {
+    const cleanTabs = get().tabs.filter(
+      (t) =>
+        t.fileType !== "diff" &&
+        !t.isDirty &&
+        (!serverId || t.serverId === serverId)
+    );
+    if (cleanTabs.length === 0) return;
+    await Promise.allSettled(
+      cleanTabs.map((t) =>
+        get().reloadTab(t.path, t.serverId, { force: false, silent: true })
+      )
+    );
   },
 
   pinTab: (pathOrKey: string, serverId?: string) => {
@@ -899,6 +1052,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           serverId: conflictInfo.serverId,
           path: conflictInfo.path,
         });
+        clearEditorCache(getTabKey(conflictInfo.serverId, conflictInfo.path));
         set({
           tabs: tabs.map((t) =>
             t.serverId === conflictInfo.serverId && t.path === conflictInfo.path
@@ -907,6 +1061,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
                   content: res.content,
                   savedContent: res.content,
                   mtime: res.mtime,
+                  fileSize: res.size,
+                  lossyEncoding: res.lossy_encoding,
+                  lineEnding: detectLineEnding(res.content),
+                  symbols:
+                    t.fileType === "markdown" || t.fileType === "text"
+                      ? extractSymbolsFromText(res.content, conflictInfo.path)
+                      : t.symbols,
                   isDirty: false,
                 }
               : t

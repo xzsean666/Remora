@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { X, Circle, Save, Check, PanelTopClose, Search, Columns2, WrapText } from "lucide-react";
+import { X, Circle, Save, Check, PanelTopClose, Search, Columns2, WrapText, RefreshCw } from "lucide-react";
 import { useEditorStore } from "../../stores/editorStore";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useConnectionStore } from "../../stores/connectionStore";
@@ -16,6 +16,7 @@ export const EditorTabBar: React.FC = () => {
     setActiveTab,
     closeTab,
     pinTab,
+    reloadTab,
     saveActiveFile,
   } = useEditorStore();
   const { isMobile, setEditorOpen } = useLayoutStore();
@@ -48,14 +49,23 @@ export const EditorTabBar: React.FC = () => {
             <div
               key={tabKey}
               onClick={() => setActiveTab(tab.path, tab.serverId)}
-              onDoubleClick={() => pinTab(tab.path, tab.serverId)}
+              onDoubleClick={() => {
+                pinTab(tab.path, tab.serverId);
+                if (tab.fileType !== "diff") {
+                  void reloadTab(tab.path, tab.serverId, { force: true });
+                }
+              }}
               onAuxClick={(e) => {
                 if (e.button === 1) {
                   e.preventDefault();
                   closeTab(tab.path, tab.serverId);
                 }
               }}
-              title={srvName ? `[${srvName}] ${tab.path}` : tab.path}
+              title={
+                srvName
+                  ? `[${srvName}] ${tab.path}${tab.fileType !== "diff" ? " (双击从远程刷新)" : ""}`
+                  : `${tab.path}${tab.fileType !== "diff" ? " (双击从远程刷新)" : ""}`
+              }
               className={`group h-full flex items-center px-3 border-r border-vscode-border/50 cursor-pointer min-w-[120px] max-w-[220px] relative transition-colors ${
                 isActive
                   ? "bg-vscode-bg text-vscode-textBright border-t-2 border-t-vscode-activityBarActive font-medium"
@@ -106,6 +116,17 @@ export const EditorTabBar: React.FC = () => {
       </div>
 
       <div className="flex items-center px-2 flex-shrink-0 gap-1 border-l border-vscode-border/40">
+        {activeTab && activeTab.fileType !== "diff" && (
+          <button
+            type="button"
+            onClick={() => void reloadTab(activeTab.path, activeTab.serverId, { force: true })}
+            title="从远程服务器刷新当前文件 (也可双击顶部标签)"
+            className="p-1 rounded text-vscode-textMuted hover:text-vscode-textBright hover:bg-vscode-hover transition-colors cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+          </button>
+        )}
+
         {!isMobile && activeTab && (
           <button
             onClick={() => updateSettings({ editorWordWrap: !editorWordWrap })}

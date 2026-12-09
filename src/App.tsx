@@ -14,6 +14,8 @@ import { MobileTabBar } from "./components/Layout/MobileTabBar";
 import { MobileOverviewBar } from "./components/Layout/MobileOverviewBar";
 import { ServerOverviewModal } from "./components/StatusBar/ServerOverviewModal";
 import { HostKeyModal } from "./components/Sidebar/ServerManager/HostKeyModal";
+import { ConflictModal } from "./components/Editor/ConflictModal";
+import { UnsavedChangesModal } from "./components/Editor/UnsavedChangesModal";
 import { GitPanel } from "./components/Sidebar/Git/GitPanel";
 import { SearchPanel } from "./components/Sidebar/Search/SearchPanel";
 import { PortForwardPanel } from "./components/Sidebar/PortForward/PortForwardPanel";
@@ -162,20 +164,32 @@ export default function App() {
         .then(({ getCurrentWebviewWindow }) => {
           const win = getCurrentWebviewWindow();
           let allowDestroy = false;
+          let closeConfirmInFlight = false;
           win.onCloseRequested(async (event) => {
             if (allowDestroy) return;
             const dirtyCount = useEditorStore.getState().tabs.filter((t) => t.isDirty).length;
             if (dirtyCount === 0) return;
             event.preventDefault();
-            const ok = await useEditorStore
-              .getState()
-              .confirmDiscardOrSaveAll(
-                "退出前保存未保存的文件？",
-                `当前有 ${dirtyCount} 个文件尚未保存到远程服务器，退出将会丢失更改。`
-              );
-            if (ok) {
-              allowDestroy = true;
-              win.destroy().catch(() => {});
+            if (closeConfirmInFlight) return;
+            closeConfirmInFlight = true;
+            try {
+              const ok = await useEditorStore
+                .getState()
+                .confirmDiscardOrSaveAll(
+                  "退出前保存未保存的文件？",
+                  `当前有 ${dirtyCount} 个文件尚未保存到远程服务器，退出将会丢失更改。`
+                );
+              if (ok) {
+                allowDestroy = true;
+                try {
+                  await win.destroy();
+                } catch (err) {
+                  console.error("[Remora] win.destroy failed, falling back to win.close:", err);
+                  await win.close().catch(() => {});
+                }
+              }
+            } finally {
+              closeConfirmInFlight = false;
             }
           }).then((unlisten) => {
             unlistenClose = unlisten;
@@ -330,8 +344,25 @@ export default function App() {
         }
       }
 
-      // 3. Refresh server overview if connected
+      // 3. Refresh active clean editor tab if its server is connected
       const connState = useConnectionStore.getState();
+      const editorState = useEditorStore.getState();
+      const activeEditorTab = editorState.tabs.find(
+        (t) => `${t.serverId}::${t.path}` === editorState.activeTabKey
+      );
+      if (
+        activeEditorTab &&
+        activeEditorTab.fileType !== "diff" &&
+        !activeEditorTab.isDirty &&
+        connState.isServerConnected(activeEditorTab.serverId)
+      ) {
+        void editorState.reloadTab(activeEditorTab.path, activeEditorTab.serverId, {
+          force: false,
+          silent: true,
+        });
+      }
+
+      // 4. Refresh server overview if connected
       if (connState.activeServerId && connState.status === "connected") {
         useServerOverviewStore.getState().fetchOverview(connState.activeServerId, true);
       }
@@ -764,6 +795,10 @@ export default function App() {
 
       {/* SSH Host Key Verification Modal (TOFU) */}
       <HostKeyModal />
+
+      {/* Editor Conflict & Unsaved Changes Modals (mounted globally so they work even if editor is collapsed) */}
+      <ConflictModal />
+      <UnsavedChangesModal />
 
       {/* Workspace File Quick Open / Command / Symbol Modal (Ctrl+P / Ctrl+Shift+P / Ctrl+Shift+O) */}
       <QuickOpenModal

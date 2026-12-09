@@ -18,6 +18,7 @@ import {
 } from "../utils/tauriBridge";
 import { useFileTreeStore } from "./fileTreeStore";
 import { useConnectionStore } from "./connectionStore";
+import { useEditorStore } from "./editorStore";
 import {
   generateCommitMessage,
   getSavedCommitLang,
@@ -44,6 +45,7 @@ export interface GitStatusResult {
   is_repo: boolean;
   current_branch: string | null;
   branches: string[];
+  remote_branches?: string[];
   changes: GitFileChange[];
   ignored: string[];
   upstream: string | null;
@@ -62,6 +64,7 @@ interface GitState {
   activeRepoKey: string | null;
   currentBranch: string | null;
   branches: string[];
+  remoteBranches: string[];
   changes: GitFileChange[];
   ignored: string[];
   changeMap: Record<string, GitFileChange>;
@@ -104,7 +107,13 @@ interface GitState {
   fetchRemote: (serverId?: string, repoPath?: string) => Promise<void>;
   fetchGhAuth: (serverId?: string) => Promise<void>;
   switchGhAccount: (serverId: string, username: string) => Promise<void>;
-  switchBranch: (serverId: string, repoPath: string, branch: string, createNew?: boolean) => Promise<void>;
+  switchBranch: (
+    serverId: string,
+    repoPath: string,
+    branch: string,
+    createNew?: boolean,
+    isRemote?: boolean
+  ) => Promise<void>;
   fetchDiff: (serverId: string, repoPath: string, filePath: string) => Promise<void>;
   clearDiff: () => void;
   fetchCommitDetail: (serverId: string, repoPath: string, commit: GitCommitInfo) => Promise<void>;
@@ -181,6 +190,7 @@ export const useGitStore = create<GitState>((set, get) => ({
   activeRepoKey: null,
   currentBranch: null,
   branches: [],
+  remoteBranches: [],
   changes: [],
   ignored: [],
   changeMap: {},
@@ -226,6 +236,7 @@ export const useGitStore = create<GitState>((set, get) => ({
       activeRepoKey: null,
       currentBranch: null,
       branches: [],
+      remoteBranches: [],
       changes: [],
       ignored: [],
       changeMap: {},
@@ -264,6 +275,7 @@ export const useGitStore = create<GitState>((set, get) => ({
         activeRepoKey: repoKey,
         currentBranch: null,
         branches: [],
+        remoteBranches: [],
         changes: [],
         ignored: [],
         changeMap: {},
@@ -317,6 +329,7 @@ export const useGitStore = create<GitState>((set, get) => ({
             activeRepoKey: repoKey,
             currentBranch: null,
             branches: [],
+            remoteBranches: [],
             changes: [],
             ignored: [],
             changeMap: {},
@@ -357,6 +370,7 @@ export const useGitStore = create<GitState>((set, get) => ({
         activeRepoKey: repoKey,
         currentBranch: res.current_branch,
         branches: res.branches,
+        remoteBranches: res.remote_branches || [],
         changes: sameChangesAndIgnored ? prev.changes : changesList,
         ignored: sameChangesAndIgnored ? prev.ignored : ignoredList,
         ...maps,
@@ -455,7 +469,13 @@ export const useGitStore = create<GitState>((set, get) => ({
     }
   },
 
-  switchBranch: async (serverId: string, repoPath: string, branch: string, createNew: boolean = false) => {
+  switchBranch: async (
+    serverId: string,
+    repoPath: string,
+    branch: string,
+    createNew: boolean = false,
+    isRemote: boolean = false
+  ) => {
     set({ loading: true, error: null });
     try {
       await safeInvoke("git_checkout", {
@@ -463,8 +483,10 @@ export const useGitStore = create<GitState>((set, get) => ({
         repoPath,
         branch,
         createNew,
+        isRemote,
       });
       await get().fetchStatus(serverId, repoPath);
+      void useEditorStore.getState().refreshAllCleanTabs(serverId);
     } catch (err: any) {
       set({
         error: formatErrorMessage(err) || "切换分支失败",
@@ -553,6 +575,7 @@ export const useGitStore = create<GitState>((set, get) => ({
       await gitDiscard(serverId, repoPath, filePath, isUntracked);
       set({ isOperating: false });
       await get().fetchStatus(serverId, repoPath);
+      void useEditorStore.getState().refreshAllCleanTabs(serverId);
     } catch (err: any) {
       set({
         error: `撤销更改失败: ${formatErrorMessage(err)}`,
@@ -606,6 +629,7 @@ export const useGitStore = create<GitState>((set, get) => ({
       await gitPull(serverId, repoPath);
       set({ isOperating: false, operatingAction: null });
       await get().fetchStatus(serverId, repoPath);
+      void useEditorStore.getState().refreshAllCleanTabs(serverId);
     } catch (err: any) {
       set({
         error: `Pull 拉取失败: ${formatErrorMessage(err)}`,
@@ -622,6 +646,7 @@ export const useGitStore = create<GitState>((set, get) => ({
       await gitSync(serverId, repoPath);
       set({ isOperating: false, operatingAction: null });
       await get().fetchStatus(serverId, repoPath);
+      void useEditorStore.getState().refreshAllCleanTabs(serverId);
     } catch (err: any) {
       set({
         error: `Sync 同步失败: ${formatErrorMessage(err)}`,

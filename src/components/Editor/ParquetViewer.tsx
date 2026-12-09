@@ -206,7 +206,7 @@ export const ParquetViewer: React.FC<ParquetViewerProps> = ({ tab }) => {
       isMountedRef.current = false;
       cancelSearchRef.current = true;
     };
-  }, [tab.binaryBase64, tab.content, tab.serverId, tab.path]);
+  }, [tab.binaryBytes, tab.binaryBase64, tab.content, tab.mtime, tab.serverId, tab.path]);
 
   // Load more rows (incremental pagination) using functional updater to avoid stale closure bugs
   const handleLoadMore = useCallback(

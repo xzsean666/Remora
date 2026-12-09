@@ -113,7 +113,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({ tab }) => {
         docRef.current = null;
       }
     };
-  }, [tab.binaryBase64, tab.serverId, tab.path]);
+  }, [tab.binaryBytes, tab.binaryBase64, tab.mtime, tab.serverId, tab.path]);
 
   // Render current page onto canvas
   const renderPage = useCallback(

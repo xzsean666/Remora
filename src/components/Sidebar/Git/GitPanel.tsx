@@ -52,6 +52,7 @@ export const GitPanel: React.FC = () => {
     isRepo,
     currentBranch,
     branches,
+    remoteBranches,
     changes,
     loading,
     error,
@@ -426,14 +427,18 @@ export const GitPanel: React.FC = () => {
                   type="button"
                   onClick={() => setIsBranchModalOpen(true)}
                   className="flex-1 px-2 py-1 rounded bg-vscode-bg hover:bg-vscode-hover border border-vscode-border/70 hover:border-vscode-activityBarActive/80 flex items-center justify-between text-xs font-mono text-vscode-textBright transition-colors cursor-pointer group shadow-2xs"
-                  title="点击切换分支"
+                  title={`点击查看本地 (${branches.length}) 与远程 (${remoteBranches.length}) 分支并切换`}
                 >
                   <div className="flex items-center gap-1.5 truncate">
                     <GitBranch className="w-3.5 h-3.5 text-vscode-activityBarActive flex-shrink-0" />
                     <span className="font-semibold truncate">{currentBranch || "HEAD detached"}</span>
                   </div>
                   <div className="flex items-center gap-1 text-[10px] text-vscode-textMuted group-hover:text-white flex-shrink-0">
-                    <span>{branches.length}</span>
+                    <span>
+                      {remoteBranches.length > 0
+                        ? `${branches.length}/${remoteBranches.length}`
+                        : branches.length}
+                    </span>
                     <ChevronDown className="w-3 h-3" />
                   </div>
                 </button>

@@ -29,6 +29,8 @@ pub struct GitStatusResult {
     pub is_repo: bool,
     pub current_branch: Option<String>,
     pub branches: Vec<String>,
+    #[serde(default)]
+    pub remote_branches: Vec<String>,
     pub changes: Vec<GitFileChange>,
     pub ignored: Vec<String>,
     pub upstream: Option<String>,
@@ -115,6 +117,7 @@ fn empty_git_status_result(error: Option<String>) -> GitStatusResult {
         is_repo: false,
         current_branch: None,
         branches: Vec::new(),
+        remote_branches: Vec::new(),
         changes: Vec::new(),
         ignored: Vec::new(),
         upstream: None,
@@ -153,6 +156,8 @@ pub fn parse_git_status_output(output: &str) -> GitStatusResult {
     let mut recent_commits = Vec::new();
     let mut branches = Vec::new();
     let mut branch_set = HashSet::new();
+    let mut remote_branches = Vec::new();
+    let mut remote_branch_set = HashSet::new();
     let mut changes = Vec::new();
     let mut ignored = Vec::new();
     let mut ignored_set = HashSet::new();
@@ -180,6 +185,9 @@ pub fn parse_git_status_output(output: &str) -> GitStatusResult {
             continue;
         } else if trimmed == "===BRANCHES===" {
             section = "branches";
+            continue;
+        } else if trimmed == "===REMOTE_BRANCHES===" {
+            section = "remote_branches";
             continue;
         } else if trimmed == "===STATUS===" {
             section = "status";
@@ -227,6 +235,14 @@ pub fn parse_git_status_output(output: &str) -> GitStatusResult {
                     }
                 }
             }
+            "remote_branches" => {
+                if !trimmed.is_empty() && !trimmed.contains(" -> ") {
+                    let clean_branch = trimmed.trim_start_matches('*').trim();
+                    if !clean_branch.is_empty() && remote_branch_set.insert(clean_branch.to_string()) {
+                        remote_branches.push(clean_branch.to_string());
+                    }
+                }
+            }
             "status" => {
                 if let Some(stripped) = line.strip_prefix("!! ") {
                     let ign_path = stripped
@@ -264,6 +280,7 @@ pub fn parse_git_status_output(output: &str) -> GitStatusResult {
         is_repo: true,
         current_branch,
         branches,
+        remote_branches,
         changes,
         ignored,
         upstream,
@@ -337,6 +354,8 @@ if git -C {path} rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         git -C {path} log -n 5 --format="%H%x09%h%x09%s%x09%an%x09%cr" 2>/dev/null || true
         echo "===BRANCHES==="
         git -C {path} branch --list --no-color 2>/dev/null
+        echo "===REMOTE_BRANCHES==="
+        git -C {path} branch -r --no-color 2>/dev/null || true
         echo "===STATUS==="
         (git -C {path} -c core.quotepath=false status --porcelain=v1 --ignored=matching -uall 2>/dev/null || git -C {path} -c core.quotepath=false status --porcelain=v1 --ignored -uall 2>/dev/null || true)
     else
@@ -368,24 +387,61 @@ fi"#,
     Ok(parse_git_status_output(&output))
 }
 
+pub fn build_git_checkout_command(
+    repo_path: &str,
+    branch: &str,
+    create_new: bool,
+    is_remote: bool,
+) -> Result<String> {
+    let quoted_path = shell_quote_path(repo_path);
+    let valid_branch = validate_git_ref(branch)?;
+    let quoted_branch = shell_quote(&valid_branch);
+
+    if create_new {
+        return Ok(format!("git -C {} checkout -b {}", quoted_path, quoted_branch));
+    }
+
+    if is_remote {
+        if let Some((_, local_part)) = valid_branch.split_once('/') {
+            if !local_part.is_empty() {
+                let valid_local = validate_git_ref(local_part)?;
+                let quoted_local = shell_quote(&valid_local);
+                let quoted_local_ref = shell_quote(&format!("refs/heads/{}", valid_local));
+                return Ok(format!(
+                    "if git -C {p} show-ref --verify --quiet {local_ref}; then git -C {p} checkout {local}; else git -C {p} checkout -b {local} --track {remote}; fi",
+                    p = quoted_path,
+                    local_ref = quoted_local_ref,
+                    local = quoted_local,
+                    remote = quoted_branch
+                ));
+            }
+        }
+        return Ok(format!(
+            "git -C {} checkout --track {}",
+            quoted_path, quoted_branch
+        ));
+    }
+
+    Ok(format!("git -C {} checkout {}", quoted_path, quoted_branch))
+}
+
 #[tauri::command]
 pub async fn git_checkout(
     server_id: String,
     repo_path: String,
     branch: String,
     create_new: Option<bool>,
+    is_remote: Option<bool>,
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<String> {
     ensure_server_connected(&server_id, &state, Some(&app)).await?;
-    let quoted_path = shell_quote_path(&repo_path);
-    let valid_branch = validate_git_ref(&branch)?;
-    let quoted_branch = shell_quote(&valid_branch);
-    let cmd = if create_new.unwrap_or(false) {
-        format!("git -C {} checkout -b {}", quoted_path, quoted_branch)
-    } else {
-        format!("git -C {} checkout {}", quoted_path, quoted_branch)
-    };
+    let cmd = build_git_checkout_command(
+        &repo_path,
+        &branch,
+        create_new.unwrap_or(false),
+        is_remote.unwrap_or(false),
+    )?;
 
     state.connection.exec_command(&server_id, &cmd).await
 }
@@ -857,7 +913,26 @@ pub async fn git_get_summary_diff(
     ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let cmd = format!(
-        r#"echo "===STATUS==="; git -C {path} -c core.quotepath=false status --short 2>&1; echo "===STAT==="; (git -C {path} diff --cached --stat 2>/dev/null | grep -q . && git -C {path} -c core.quotepath=false diff --cached --stat 2>/dev/null || git -C {path} -c core.quotepath=false diff HEAD --stat 2>/dev/null || git -C {path} -c core.quotepath=false diff --stat 2>/dev/null) | head -c 2000; echo "===DIFF==="; (git -C {path} diff --cached 2>/dev/null | grep -q . && git -C {path} diff --cached 2>/dev/null || git -C {path} diff HEAD 2>/dev/null || git -C {path} diff 2>/dev/null) | head -c 10000"#,
+        r#"echo "===STATUS==="
+git -C {path} -c core.quotepath=false status --short 2>&1
+echo "===STAT==="
+if git -C {path} diff --cached --stat=120 2>/dev/null | grep -q .; then
+    git -C {path} -c core.quotepath=false diff --cached --stat=120 2>/dev/null | head -c 4000
+    echo "===DIFF==="
+    (git -C {path} -c core.quotepath=false diff --cached -- . ':!pnpm-lock.yaml' ':!package-lock.json' ':!Cargo.lock' ':!yarn.lock' ':!bun.lockb' 2>/dev/null || git -C {path} -c core.quotepath=false diff --cached 2>/dev/null) | head -c 16000
+else
+    (git -C {path} -c core.quotepath=false diff HEAD --stat=120 2>/dev/null || git -C {path} -c core.quotepath=false diff --stat=120 2>/dev/null) | head -c 4000
+    echo "===DIFF==="
+    (git -C {path} -c core.quotepath=false diff HEAD -- . ':!pnpm-lock.yaml' ':!package-lock.json' ':!Cargo.lock' ':!yarn.lock' ':!bun.lockb' 2>/dev/null || git -C {path} -c core.quotepath=false diff HEAD 2>/dev/null || git -C {path} -c core.quotepath=false diff 2>/dev/null) | head -c 16000
+    UNTRACKED=$(git -C {path} -c core.quotepath=false ls-files --others --exclude-standard 2>/dev/null | head -n 10)
+    if [ -n "$UNTRACKED" ]; then
+        echo ""
+        echo "===UNTRACKED==="
+        (cd {path} && printf '%s\n' "$UNTRACKED" | while IFS= read -r uf; do
+            [ -f "$uf" ] && echo "--- new file: $uf ---" && head -n 25 "$uf" 2>/dev/null
+        done) | head -c 3000
+    fi
+fi"#,
         path = quoted_path
     );
     state
@@ -1002,6 +1077,10 @@ origin/main
 ===BRANCHES===
 * main
   dev
+===REMOTE_BRANCHES===
+  origin/HEAD -> origin/main
+  origin/main
+  origin/feat/remote-ide
 ===STATUS===
  M src/App.tsx
 ?? new.ts
@@ -1017,8 +1096,24 @@ origin/main
         assert_eq!(res.ahead, 1);
         assert_eq!(res.behind, 0);
         assert_eq!(res.branches, vec!["main", "dev"]);
+        assert_eq!(res.remote_branches, vec!["origin/main", "origin/feat/remote-ide"]);
         assert_eq!(res.changes.len(), 2);
         assert_eq!(res.ignored, vec!["node_modules", "dist"]);
+    }
+
+    #[test]
+    fn test_build_git_checkout_command_remote_and_local() {
+        let local_cmd = build_git_checkout_command("/repo", "dev", false, false).unwrap();
+        assert_eq!(local_cmd, "git -C '/repo' checkout 'dev'");
+
+        let create_cmd = build_git_checkout_command("/repo", "feat/x", true, false).unwrap();
+        assert_eq!(create_cmd, "git -C '/repo' checkout -b 'feat/x'");
+
+        let remote_cmd =
+            build_git_checkout_command("/repo", "origin/feat/remote-ide", false, true).unwrap();
+        assert!(remote_cmd.contains("refs/heads/feat/remote-ide"));
+        assert!(remote_cmd.contains("checkout 'feat/remote-ide'"));
+        assert!(remote_cmd.contains("checkout -b 'feat/remote-ide' --track 'origin/feat/remote-ide'"));
     }
 
     #[test]

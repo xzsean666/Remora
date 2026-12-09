@@ -4,6 +4,25 @@ import { useEditorStore } from "../editorStore";
 import { DEFAULT_USER_SETTINGS, useSettingsStore } from "../settingsStore";
 import { getVisibleTreePaths } from "../../components/Sidebar/ProjectExplorer/ProjectExplorer";
 
+const { customInvokeOverride } = vi.hoisted(() => ({
+  customInvokeOverride: {
+    fn: null as ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>) | null,
+  },
+}));
+
+vi.mock("../../utils/tauriBridge", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../utils/tauriBridge")>();
+  return {
+    ...actual,
+    safeInvoke: async <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+      if (customInvokeOverride.fn) {
+        return (await customInvokeOverride.fn(cmd, args)) as T;
+      }
+      return actual.safeInvoke<T>(cmd, args);
+    },
+  };
+});
+
 vi.mock("../../utils/clipboard", () => ({
   showClipboardToast: vi.fn(),
 }));
@@ -149,6 +168,83 @@ describe("editorStore multi-server isolation & diff/lineEnding", () => {
     expect(useEditorStore.getState().splitTabKey).toBeNull();
     expect(useEditorStore.getState().tabs.some((t) => t.serverId === "srv-1" && t.path === "/etc/hosts")).toBe(true);
     expect(useEditorStore.getState().tabs.some((t) => t.serverId === "srv-2" && t.path === "/etc/hosts")).toBe(false);
+  });
+
+  it("refreshes clean open tabs when remote file changes and opens conflict modal for dirty tabs", async () => {
+    customInvokeOverride.fn = null;
+    useEditorStore.setState({
+      tabs: [
+        {
+          serverId: "srv-1",
+          path: "/app/main.ts",
+          name: "main.ts",
+          content: "const v = 1;\n",
+          savedContent: "const v = 1;\n",
+          mtime: 1000,
+          fileSize: 13,
+          isDirty: false,
+          isPreview: true,
+          fileType: "text",
+          lineEnding: "LF",
+        },
+      ],
+      activeTabKey: "srv-1::/app/main.ts",
+      activeTabPath: "/app/main.ts",
+      activeTabServerId: "srv-1",
+      conflictInfo: null,
+    });
+
+    // 1. Clean tab with unchanged mtime & size skips remote read on non-forced check
+    let readCalled = 0;
+    customInvokeOverride.fn = async (cmd) => {
+      if (cmd === "sftp_stat") {
+        return { name: "main.ts", path: "/app/main.ts", is_dir: false, is_symlink: false, size: 13, mtime: 1000 };
+      }
+      if (cmd === "sftp_read_file") {
+        readCalled += 1;
+        return { content: "const v = 1;\n", mtime: 1000, size: 13 };
+      }
+      throw new Error(`Unexpected cmd: ${cmd}`);
+    };
+    await useEditorStore.getState().reloadTab("/app/main.ts", "srv-1", { force: false, silent: true });
+    expect(readCalled).toBe(0);
+
+    // 2. Forced double-click refresh updates content & mtime when remote changed (even within same second)
+    customInvokeOverride.fn = async (cmd) => {
+      if (cmd === "sftp_read_file") {
+        readCalled += 1;
+        return { content: "const v = 2;\n", mtime: 1005, size: 13 };
+      }
+      throw new Error(`Unexpected cmd: ${cmd}`);
+    };
+    const refreshed = await useEditorStore.getState().reloadTab("/app/main.ts", "srv-1", { force: true });
+    expect(refreshed).toBe(true);
+    expect(readCalled).toBe(1);
+    const updatedTab = useEditorStore.getState().tabs[0];
+    expect(updatedTab.content).toBe("const v = 2;\n");
+    expect(updatedTab.savedContent).toBe("const v = 2;\n");
+    expect(updatedTab.mtime).toBe(1005);
+    expect(updatedTab.isDirty).toBe(false);
+
+    // 3. Dirty tab forced refresh detects external remote update and opens ConflictModal instead of overwriting
+    useEditorStore.getState().updateContent("/app/main.ts", "const v = 999;\n", "srv-1");
+    customInvokeOverride.fn = async (cmd) => {
+      if (cmd === "sftp_read_file") {
+        return { content: "const v = 3;\n", mtime: 1010, size: 13 };
+      }
+      throw new Error(`Unexpected cmd: ${cmd}`);
+    };
+    const dirtyRes = await useEditorStore.getState().reloadTab("/app/main.ts", "srv-1", { force: true });
+    expect(dirtyRes).toBe(false);
+    expect(useEditorStore.getState().tabs[0].content).toBe("const v = 999;\n");
+    expect(useEditorStore.getState().conflictInfo).toMatchObject({
+      serverId: "srv-1",
+      path: "/app/main.ts",
+      remoteContent: "const v = 3;\n",
+      localContent: "const v = 999;\n",
+    });
+
+    customInvokeOverride.fn = null;
   });
 });
 
