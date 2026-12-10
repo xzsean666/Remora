@@ -708,36 +708,23 @@ echo ""
     Ok(parse_pr_preview_output_with_marker(&output, &sec_marker))
 }
 
-#[allow(clippy::too_many_arguments)]
-#[tauri::command]
-pub async fn gh_create_or_update_pr(
-    server_id: String,
-    repo_path: String,
-    base_branch: String,
-    title: String,
-    body: String,
-    draft: Option<bool>,
-    auto_push: Option<bool>,
+pub fn build_create_or_update_pr_cmd(
+    proxy_prefix: &str,
+    repo_path: &str,
+    valid_base: &str,
+    trimmed_title: &str,
+    body: &str,
+    is_draft: bool,
+    should_push: bool,
     existing_pr_number: Option<u64>,
-    state: State<'_, Arc<AppState>>,
-    app: tauri::AppHandle,
-) -> Result<GitPrActionResult> {
-    let valid_base = normalize_base_branch_input(&base_branch)?;
-    let trimmed_title = title.trim();
-    if trimmed_title.is_empty() {
-        return Err(AppError::InvalidArgument("PR 标题不能为空".to_string()));
-    }
-
-    let quoted_path = shell_quote_path(&repo_path);
-    let quoted_base = shell_quote(&valid_base);
-    let proxy_prefix = build_remote_proxy_prefix(&state, &server_id);
+) -> String {
+    let quoted_path = shell_quote_path(repo_path);
+    let quoted_base = shell_quote(valid_base);
     let b64_title = base64::prelude::BASE64_STANDARD.encode(trimmed_title.as_bytes());
     let b64_body = base64::prelude::BASE64_STANDARD.encode(body.trim_end().as_bytes());
-    let should_push = auto_push.unwrap_or(true);
-    let is_draft = draft.unwrap_or(false);
 
     let push_block = if should_push {
-        r#"PUSH_OUT=$(git push 2>&1)
+        r##"PUSH_OUT=$(git push 2>&1)
 PUSH_CODE=$?
 if [ $PUSH_CODE -ne 0 ] && printf "%s" "$PUSH_OUT" | grep -qiE "no upstream|set-upstream"; then
     PUSH_OUT=$(git push -u origin HEAD 2>&1)
@@ -748,14 +735,14 @@ if [ $PUSH_CODE -ne 0 ]; then
     printf "推送分支失败:\n%s\n" "$PUSH_OUT"
     exit 0
 fi
-echo "===REMORA_PUSHED=1==="#
+echo "===REMORA_PUSHED=1===""##
     } else {
-        r#"echo "===REMORA_PUSHED=0==="#
+        r##"echo "===REMORA_PUSHED=0===""##
     };
 
     let pr_exec_block = match existing_pr_number {
         Some(pr_num) => format!(
-            r#"PR_OUT=$(gh pr edit {pr_num} --base {base} --title "$PR_TITLE" --body-file "$PR_BODY_FILE" 2>&1)
+            r##"PR_OUT=$(gh pr edit {pr_num} --base {base} --title "$PR_TITLE" --body-file "$PR_BODY_FILE" 2>&1)
 PR_CODE=$?
 if [ $PR_CODE -ne 0 ]; then
     echo "===REMORA_PR_ERR==="
@@ -763,14 +750,14 @@ if [ $PR_CODE -ne 0 ]; then
     exit 0
 fi
 echo "===REMORA_PR_JSON==="
-gh pr view {pr_num} --json number,title,body,url,state,isDraft,baseRefName,headRefName,mergedAt 2>/dev/null || echo "{{}}""#,
+gh pr view {pr_num} --json number,title,body,url,state,isDraft,baseRefName,headRefName,mergedAt 2>/dev/null || echo "{{}}""##,
             pr_num = pr_num,
             base = quoted_base,
         ),
         None => {
             let draft_flag = if is_draft { " --draft" } else { "" };
             format!(
-                r#"PR_OUT=$(gh pr create --base {base} --head "$CUR_B" --title "$PR_TITLE" --body-file "$PR_BODY_FILE"{draft_flag} 2>&1)
+                r##"PR_OUT=$(gh pr create --base {base} --head "$CUR_B" --title "$PR_TITLE" --body-file "$PR_BODY_FILE"{draft_flag} 2>&1)
 PR_CODE=$?
 if [ $PR_CODE -ne 0 ]; then
     echo "===REMORA_PR_ERR==="
@@ -781,15 +768,15 @@ PR_URL=$(printf "%s\n" "$PR_OUT" | grep -Eo 'https?://[^[:space:]]+/pull/[0-9]+'
 echo "===REMORA_PR_URL==="
 printf "%s\n" "$PR_OUT"
 echo "===REMORA_PR_JSON==="
-gh pr view "${{PR_URL:-$CUR_B}}" --json number,title,body,url,state,isDraft,baseRefName,headRefName,mergedAt 2>/dev/null || echo "{{}}""#,
+gh pr view "${{PR_URL:-$CUR_B}}" --json number,title,body,url,state,isDraft,baseRefName,headRefName,mergedAt 2>/dev/null || echo "{{}}""##,
                 base = quoted_base,
                 draft_flag = draft_flag,
             )
         }
     };
 
-    let cmd = format!(
-        r#"PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"
+    format!(
+        r##"PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"
 export PATH
 {proxy_prefix}cd {path} 2>/dev/null || {{ echo "===REMORA_PR_ERR==="; echo "无法进入项目目录"; exit 0; }}
 if ! command -v gh >/dev/null 2>&1; then
@@ -818,7 +805,7 @@ trap 'rm -f "$PR_BODY_FILE"' EXIT
 printf '%s' "{b64_body}" | decode_b64 > "$PR_BODY_FILE"
 
 {pr_exec_block}
-"#,
+"##,
         proxy_prefix = proxy_prefix,
         path = quoted_path,
         base = quoted_base,
@@ -826,6 +813,142 @@ printf '%s' "{b64_body}" | decode_b64 > "$PR_BODY_FILE"
         b64_title = b64_title,
         b64_body = b64_body,
         pr_exec_block = pr_exec_block,
+    )
+}
+
+pub fn parse_pr_action_output(
+    output: &str,
+    valid_base: &str,
+    trimmed_title: &str,
+    trimmed_body: &str,
+    is_draft: bool,
+    existing_pr_number: Option<u64>,
+) -> Result<GitPrActionResult> {
+    if let Some(pos) = output.find("===REMORA_PR_ERR===") {
+        let err_detail = output[pos + "===REMORA_PR_ERR===".len()..].trim();
+        return Err(AppError::Internal(if err_detail.is_empty() {
+            "PR 操作失败".to_string()
+        } else {
+            err_detail.to_string()
+        }));
+    }
+
+    let raw_trimmed = output.trim();
+    if existing_pr_number.is_none() && !output.contains("===REMORA_PR_URL===") {
+        let msg = if raw_trimmed.is_empty() {
+            "PR 创建命令未正常完成，未收到远端输出".to_string()
+        } else {
+            format!("PR 创建命令未正常完成:\n{}", raw_trimmed)
+        };
+        return Err(AppError::Internal(msg));
+    }
+    if !output.contains("===REMORA_PR_JSON===") {
+        let msg = if raw_trimmed.is_empty() {
+            "PR 操作未返回结果标记".to_string()
+        } else {
+            format!("PR 操作未返回有效结果:\n{}", raw_trimmed)
+        };
+        return Err(AppError::Internal(msg));
+    }
+
+    let pushed = output.contains("===REMORA_PUSHED=1===");
+    let pr_json = output
+        .split("===REMORA_PR_JSON===")
+        .nth(1)
+        .unwrap_or("")
+        .trim();
+
+    let pr = if let Some(parsed) = parse_gh_single_pr_json(pr_json) {
+        parsed
+    } else {
+        let pr_url_section = output
+            .split("===REMORA_PR_URL===")
+            .nth(1)
+            .and_then(|s| s.split("===REMORA_PR_JSON===").next())
+            .unwrap_or("");
+        let fallback_url = pr_url_section
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| l.starts_with("http") && extract_pr_number_from_url(l).is_some())
+            .or_else(|| {
+                pr_url_section
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| l.starts_with("http"))
+            })
+            .unwrap_or("")
+            .to_string();
+        let pr_number = existing_pr_number
+            .or_else(|| extract_pr_number_from_url(&fallback_url))
+            .unwrap_or(0);
+
+        if pr_number == 0 {
+            let detail = pr_url_section.trim();
+            return Err(AppError::Internal(if detail.is_empty() {
+                "未能确认 Pull Request 是否创建成功，未返回 PR 编号或链接".to_string()
+            } else {
+                format!("未能解析 Pull Request 结果:\n{}", detail)
+            }));
+        }
+
+        GitPrInfo {
+            number: pr_number,
+            title: trimmed_title.to_string(),
+            body: trimmed_body.to_string(),
+            url: fallback_url,
+            state: "OPEN".to_string(),
+            is_draft,
+            base_ref: valid_base.to_string(),
+            head_ref: String::new(),
+            merged_at: None,
+            commit_shas: Vec::new(),
+        }
+    };
+
+    Ok(GitPrActionResult {
+        action: if existing_pr_number.is_some() {
+            "updated".to_string()
+        } else {
+            "created".to_string()
+        },
+        pushed,
+        pr,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn gh_create_or_update_pr(
+    server_id: String,
+    repo_path: String,
+    base_branch: String,
+    title: String,
+    body: String,
+    draft: Option<bool>,
+    auto_push: Option<bool>,
+    existing_pr_number: Option<u64>,
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> Result<GitPrActionResult> {
+    let valid_base = normalize_base_branch_input(&base_branch)?;
+    let trimmed_title = title.trim();
+    if trimmed_title.is_empty() {
+        return Err(AppError::InvalidArgument("PR 标题不能为空".to_string()));
+    }
+
+    let proxy_prefix = build_remote_proxy_prefix(&state, &server_id);
+    let should_push = auto_push.unwrap_or(true);
+    let is_draft = draft.unwrap_or(false);
+    let cmd = build_create_or_update_pr_cmd(
+        &proxy_prefix,
+        &repo_path,
+        &valid_base,
+        trimmed_title,
+        &body,
+        is_draft,
+        should_push,
+        existing_pr_number,
     );
 
     let output = exec_git_command_with_reconnect(
@@ -837,55 +960,14 @@ printf '%s' "{b64_body}" | decode_b64 > "$PR_BODY_FILE"
     )
     .await?;
 
-    if let Some(pos) = output.find("===REMORA_PR_ERR===") {
-        let err_detail = output[pos + "===REMORA_PR_ERR===".len()..].trim();
-        return Err(AppError::Internal(if err_detail.is_empty() {
-            "PR 操作失败".to_string()
-        } else {
-            err_detail.to_string()
-        }));
-    }
-
-    let pushed = output.contains("===REMORA_PUSHED=1===");
-    let pr_json = output
-        .split("===REMORA_PR_JSON===")
-        .nth(1)
-        .unwrap_or("")
-        .trim();
-
-    let pr = parse_gh_single_pr_json(pr_json).unwrap_or_else(|| {
-        let fallback_url = output
-            .split("===REMORA_PR_URL===")
-            .nth(1)
-            .and_then(|s| s.split("===REMORA_PR_JSON===").next())
-            .map(|s| s.lines().find(|l| l.trim().starts_with("http")).unwrap_or("").trim().to_string())
-            .unwrap_or_default();
-        let pr_number = existing_pr_number
-            .or_else(|| extract_pr_number_from_url(&fallback_url))
-            .unwrap_or(0);
-        GitPrInfo {
-            number: pr_number,
-            title: trimmed_title.to_string(),
-            body: body.trim_end().to_string(),
-            url: fallback_url,
-            state: "OPEN".to_string(),
-            is_draft,
-            base_ref: valid_base.clone(),
-            head_ref: String::new(),
-            merged_at: None,
-            commit_shas: Vec::new(),
-        }
-    });
-
-    Ok(GitPrActionResult {
-        action: if existing_pr_number.is_some() {
-            "updated".to_string()
-        } else {
-            "created".to_string()
-        },
-        pushed,
-        pr,
-    })
+    parse_pr_action_output(
+        &output,
+        &valid_base,
+        trimmed_title,
+        body.trim_end(),
+        is_draft,
+        existing_pr_number,
+    )
 }
 
 #[cfg(test)]
@@ -1034,5 +1116,103 @@ main
         assert_eq!(res.other_open_prs[0].number, 10);
         assert!(res.diff_patch.contains("===CUR_BRANCH==="));
         assert!(res.diff_patch.contains("===PR_ERR==="));
+    }
+
+    #[test]
+    fn test_build_create_or_update_pr_cmd_quotes_and_flags() {
+        for should_push in [false, true] {
+            for is_draft in [false, true] {
+                for existing in [None, Some(42)] {
+                    let cmd = build_create_or_update_pr_cmd(
+                        "export http_proxy='http://127.0.0.1:1080'\n",
+                        "/ssd0/ems/soneium-portal/soneium-portal",
+                        "main",
+                        "feat: add lookup",
+                        "## Verification\n- test",
+                        is_draft,
+                        should_push,
+                        existing,
+                    );
+
+                    if should_push {
+                        assert!(cmd.contains("echo \"===REMORA_PUSHED=1===\""));
+                    } else {
+                        assert!(cmd.contains("echo \"===REMORA_PUSHED=0===\""));
+                    }
+                    if existing.is_none() && is_draft {
+                        assert!(cmd.contains(" --draft"));
+                    }
+                    if cfg!(unix) {
+                        let status = std::process::Command::new("bash")
+                            .arg("-n")
+                            .arg("-c")
+                            .arg(&cmd)
+                            .status()
+                            .expect("failed to run bash -n");
+                        assert!(
+                            status.success(),
+                            "bash -n failed for push={should_push}, draft={is_draft}, existing={existing:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_parse_pr_action_output_rejects_unconfirmed_or_zero_pr() {
+        // Simulates bash syntax error or aborted script with no REMORA markers
+        let err = parse_pr_action_output(
+            "bash: -c: line 28: unexpected EOF while looking for matching `\"'\n",
+            "main",
+            "feat: x",
+            "body",
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("PR 创建命令未正常完成"));
+
+        // Simulates REMORA_PR_URL + empty JSON + no URL (must NOT return PR #0)
+        let err_zero = parse_pr_action_output(
+            "===REMORA_PUSHED=0===\n===REMORA_PR_URL===\n===REMORA_PR_JSON===\n{}\n",
+            "main",
+            "feat: x",
+            "body",
+            true,
+            None,
+        )
+        .unwrap_err();
+        assert!(err_zero.to_string().contains("未能确认 Pull Request 是否创建成功"));
+
+        // Valid JSON creation succeeds
+        let ok_json = parse_pr_action_output(
+            "===REMORA_PUSHED=0===\n===REMORA_PR_URL===\nhttps://github.com/org/repo/pull/17\n===REMORA_PR_JSON===\n{\"number\":17,\"title\":\"feat: x\",\"body\":\"body\",\"url\":\"https://github.com/org/repo/pull/17\",\"state\":\"OPEN\",\"isDraft\":true,\"baseRefName\":\"main\",\"headRefName\":\"dev\",\"mergedAt\":null}\n",
+            "main",
+            "feat: x",
+            "body",
+            true,
+            None,
+        )
+        .unwrap();
+        assert_eq!(ok_json.action, "created");
+        assert!(!ok_json.pushed);
+        assert_eq!(ok_json.pr.number, 17);
+        assert!(ok_json.pr.is_draft);
+
+        // Fallback to PR_URL when gh pr view returns {}
+        let ok_fallback = parse_pr_action_output(
+            "===REMORA_PUSHED=1===\n===REMORA_PR_URL===\nhttps://github.com/org/repo/pull/18\n===REMORA_PR_JSON===\n{}\n",
+            "main",
+            "feat: x",
+            "body",
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(ok_fallback.action, "created");
+        assert!(ok_fallback.pushed);
+        assert_eq!(ok_fallback.pr.number, 18);
+        assert_eq!(ok_fallback.pr.url, "https://github.com/org/repo/pull/18");
     }
 }

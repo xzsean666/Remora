@@ -96,20 +96,23 @@
 | **TASK-085** | 全面工程审计加固与成熟 Remote IDE 核心能力全量升级（ProxyJump/端口转发/SSH导入/Merge Diff/大纲/命令面板/跨文件替换/终端分屏搜索/Vitest单测） | TASK-082 ~ TASK-084 | **DONE** | `docs/AI/tasks/TASK-085.md` |
 | **TASK-086** | Git 分支 PR 工作流、AI PR 内容生成、已合入 Commit 检测及 SSH 通道断连自愈修复 | TASK-045, TASK-060, TASK-084, TASK-085 | **DONE** | `docs/AI/tasks/TASK-086.md` |
 | **TASK-087** | 多实例 SSH 连接池防互踢修复、全量审计加固及 PR 工作流与目标分支持久化优化 | TASK-086 | **DONE** | `docs/AI/tasks/TASK-087.md` |
+| **TASK-088** | 修复新窗口侧边栏默认视图及 PR 创建引号截断与假成功缺陷 | TASK-087 | **DONE** | `docs/AI/tasks/TASK-088.md` |
 
 ---
 
 ## 2. 任务状态统计
 
-- **已完成 (DONE)**: 87
+- **已完成 (DONE)**: 88
 - **进行中 (IN_PROGRESS)**: 0
 - **待处理 (TODO)**: 0
 - **阻塞中 (BLOCKED)**: 0
-- **总任务数**: 87
+- **总任务数**: 88
 
 ---
 
 ## 3. 项目执行总结
+
+- **TASK-088** 圆满完成：修复新窗口侧边栏默认视图及 PR 创建引号截断与假成功缺陷。核心落地：1) 在 `layoutStore.initFromPreferences` 增加 `{ isAuxiliary }` 选项并在 `App.tsx` 先行探测 `isAuxiliaryWindowAsync()`，确保新窗口左侧边栏始终初始打开 `explorer` 且终端收起，而不受主窗口 `git` 持久化状态影响、亦不覆盖主窗口偏好；2) 修复 `src-tauri/src/commands/git_pr.rs` 中 `push_block` 因 `r#"echo "===REMORA_PUSHED=...==="#` 导致 Bash 引号未闭合的语法错误（改用 `r##"..."##`），彻底解决无论普通 PR 还是 Draft PR 均未调用 `gh pr create` 的根因；3) 抽离 `build_create_or_update_pr_cmd` 与 `parse_pr_action_output`，禁止在缺少输出标记或未解析到有效 PR 编号时回退为 `PR #0` 假成功，并补全 `bash -n` 与前端单测。
 
 - **TASK-087** 圆满完成：多实例 SSH 连接池防互踢修复、全量审计加固及 PR 工作流与目标分支持久化优化。核心落地：1) 在 `ConnectionManager` 与 `ClientHandler` 实现按服务器自动扩容的 SSH 句柄池（`PooledHandle` + 单飞 `overflow_lock`，上限 8 条），当单个连接达到 OpenSSH `MaxSessions`（`ChannelOpenFailure`）时自动开辟溢出 SSH 连接并保留原有健康连接，结合 `has_live_handle` 消除 `terminal_open` 与 `exec_git_command_with_reconnect` 的盲目 `force_reconnect = true`，彻底解决多开实例导致先前实例断连的缺陷；2) 引入 `is_sftp_transport_error` 精准区分文件协议错误与传输通道故障，避免普通 SFTP 错误误杀多窗口共享会话，并将 `ai_http_client` 超时放宽至 60s；3) PR 工作流升级：新增基于 `localStorage` 的 `(serverId, repoPath, currentBranch) -> targetBaseBranch` 持久化记忆与失效分支优雅回退、动态随机段分隔符防 Diff 劫持、`open_pr` 严格匹配目标 Base 与 `other_open_prs` 提示、`gh pr create` 后通过 PR URL 精确拉取详情，并在 `CreatePrModal.tsx` 增加可折叠变更文件概览（`diff_stat`）、默认/同分支引导及弹窗内直接切换 `gh` 账号。
 

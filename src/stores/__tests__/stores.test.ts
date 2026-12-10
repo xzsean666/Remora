@@ -3,6 +3,7 @@ import { buildSearchRegex, applyTextReplacement } from "../searchStore";
 import { useEditorStore } from "../editorStore";
 import { DEFAULT_USER_SETTINGS, useSettingsStore } from "../settingsStore";
 import { getSavedPrTargetBase, savePrTargetBase } from "../gitStore";
+import { useLayoutStore } from "../layoutStore";
 import { getVisibleTreePaths } from "../../components/Sidebar/ProjectExplorer/ProjectExplorer";
 
 const { customInvokeOverride } = vi.hoisted(() => ({
@@ -297,5 +298,50 @@ describe("gitStore PR target base persistence", () => {
     // Ignoring self-targeting branch
     savePrTargetBase("srv-1", "/repo", "feat/login", "feat/login");
     expect(getSavedPrTargetBase("srv-1", "/repo", "feat/login")).toBe("develop");
+  });
+});
+
+describe("layoutStore new window initialization", () => {
+  beforeEach(() => {
+    customInvokeOverride.fn = null;
+    useLayoutStore.setState({
+      sidebarWidth: 260,
+      terminalHeight: 240,
+      isSidebarOpen: true,
+      isTerminalOpen: true,
+      isEditorOpen: true,
+      activeSidebarTab: "explorer",
+    });
+  });
+
+  it("forces explorer sidebar and collapsed terminal for auxiliary windows even when git is saved", async () => {
+    customInvokeOverride.fn = async (cmd) => {
+      if (cmd === "get_layout_preferences") {
+        return {
+          sidebar_width: 320,
+          terminal_height: 280,
+          sidebar_visible: false,
+          terminal_visible: true,
+          editor_visible: true,
+          active_sidebar_tab: "git",
+        };
+      }
+      throw new Error(`Unexpected cmd: ${cmd}`);
+    };
+
+    await useLayoutStore.getState().initFromPreferences({ isAuxiliary: true });
+    const auxState = useLayoutStore.getState();
+    expect(auxState.activeSidebarTab).toBe("explorer");
+    expect(auxState.isSidebarOpen).toBe(true);
+    expect(auxState.isTerminalOpen).toBe(false);
+    expect(auxState.sidebarWidth).toBe(320);
+
+    await useLayoutStore.getState().initFromPreferences({ isAuxiliary: false });
+    const mainState = useLayoutStore.getState();
+    expect(mainState.activeSidebarTab).toBe("git");
+    expect(mainState.isSidebarOpen).toBe(false);
+    expect(mainState.isTerminalOpen).toBe(true);
+
+    customInvokeOverride.fn = null;
   });
 });

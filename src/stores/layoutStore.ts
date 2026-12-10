@@ -38,7 +38,7 @@ interface LayoutState {
   setActiveSidebarTab: (tab: SidebarTab) => void;
   toggleSidebarTab: (tab: SidebarTab) => void;
   resetLayout: () => void;
-  initFromPreferences: () => Promise<void>;
+  initFromPreferences: (options?: { isAuxiliary?: boolean }) => Promise<void>;
   persistPreferences: () => Promise<void>;
 }
 
@@ -129,21 +129,33 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
     get().persistPreferences();
   },
 
-  initFromPreferences: async () => {
+  initFromPreferences: async (options?: { isAuxiliary?: boolean }) => {
+    const isAux = Boolean(options?.isAuxiliary);
     try {
       const prefs = await invoke<LayoutPreferences>("get_layout_preferences");
       if (prefs) {
         set({
           sidebarWidth: prefs.sidebar_width ?? 260,
           terminalHeight: prefs.terminal_height ?? 240,
-          isSidebarOpen: prefs.sidebar_visible ?? true,
-          isTerminalOpen: prefs.terminal_visible ?? true,
+          isSidebarOpen: isAux ? true : (prefs.sidebar_visible ?? true),
+          isTerminalOpen: isAux ? false : (prefs.terminal_visible ?? true),
           isEditorOpen: prefs.editor_visible ?? true,
-          activeSidebarTab: (prefs.active_sidebar_tab as SidebarTab) ?? "explorer",
+          activeSidebarTab: isAux
+            ? "explorer"
+            : ((prefs.active_sidebar_tab as SidebarTab) ?? "explorer"),
         });
+        return;
       }
     } catch {
       // Running outside Tauri (browser preview or mock)
+    }
+    if (isAux) {
+      // New windows always start on Explorer with collapsed terminal without clobbering saved main-window prefs
+      set({
+        isSidebarOpen: true,
+        isTerminalOpen: false,
+        activeSidebarTab: "explorer",
+      });
     }
   },
 

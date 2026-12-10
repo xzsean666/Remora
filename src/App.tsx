@@ -122,15 +122,13 @@ export default function App() {
     }
 
     const setupWindowAndWorkspace = async () => {
-      await initFromPreferences();
-      await useSettingsStore.getState().initSettings();
       const isAuxiliary = await isAuxiliaryWindowAsync();
+      await initFromPreferences({ isAuxiliary });
+      await useSettingsStore.getState().initSettings();
       if (!isAuxiliary) {
         await useFileTreeStore.getState().restoreLastWorkspace();
       } else {
-        console.info("[Remora] Auxiliary / New window detected: initializing clean empty workspace (VS Code style).");
-        // In a new empty window, collapse terminal panel by default to show clean empty welcome editor
-        useLayoutStore.getState().setTerminalOpen(false);
+        console.info("[Remora] Auxiliary / New window detected: initializing clean empty workspace with Explorer sidebar (VS Code style).");
         setAppWindowTitle("Remora");
       }
     };
