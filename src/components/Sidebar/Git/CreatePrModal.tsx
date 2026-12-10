@@ -12,6 +12,7 @@ import {
   Copy,
   Eye,
   ExternalLink,
+  FileText,
   GitBranch,
   GitCommit,
   GitMerge,
@@ -26,7 +27,11 @@ import {
   UploadCloud,
   X,
 } from "lucide-react";
-import { useGitStore } from "../../../stores/gitStore";
+import {
+  getSavedPrTargetBase,
+  savePrTargetBase,
+  useGitStore,
+} from "../../../stores/gitStore";
 import { useFileTreeStore } from "../../../stores/fileTreeStore";
 import { useConnectionStore } from "../../../stores/connectionStore";
 import { generatePrContent } from "../../../services/aiPrService";
@@ -60,6 +65,10 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
     currentBranch,
     commitLang,
     setCommitLang,
+    ghAuth,
+    ghLoading,
+    fetchGhAuth,
+    switchGhAccount,
     prPreview,
     prPreviewLoading,
     prPreviewError,
@@ -74,7 +83,9 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
   const effectiveServerId = currentServerId || activeServerId;
 
   const [selectedBase, setSelectedBase] = useState<string>("");
+  const [rememberedBase, setRememberedBase] = useState<string | null>(null);
   const [baseDropdownOpen, setBaseDropdownOpen] = useState(false);
+  const [ghDropdownOpen, setGhDropdownOpen] = useState(false);
   const [baseSearch, setBaseSearch] = useState("");
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
@@ -82,12 +93,14 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
   const [autoPush, setAutoPush] = useState(true);
   const [previewMode, setPreviewMode] = useState<"edit" | "preview">("edit");
   const [showCommits, setShowCommits] = useState(true);
+  const [showDiffStat, setShowDiffStat] = useState(false);
   const [aiGenerating, setAiGenerating] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [actionResult, setActionResult] = useState<GitPrActionResult | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
   const baseDropdownRef = useRef<HTMLDivElement>(null);
+  const ghDropdownRef = useRef<HTMLDivElement>(null);
   const userEditedFormRef = useRef(false);
 
   // Load initial PR preview whenever modal opens
@@ -98,43 +111,67 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
     setActionResult(null);
     setPreviewMode("edit");
     setBaseDropdownOpen(false);
+    setGhDropdownOpen(false);
     setBaseSearch("");
 
-    fetchPrPreview(effectiveServerId, rootPath, undefined, true).then((preview) => {
-      if (!preview || preview.error) return;
-      setSelectedBase(preview.target_base_branch);
-      if (!userEditedFormRef.current) {
-        if (preview.open_pr) {
-          setTitle(preview.open_pr.title || "");
-          setBody(preview.open_pr.body || "");
-          setIsDraft(Boolean(preview.open_pr.is_draft));
-        } else {
-          setTitle("");
-          setBody(preview.pr_template || "");
-          setIsDraft(false);
+    const savedBranch = useGitStore.getState().currentBranch || "";
+    const savedBase = savedBranch
+      ? getSavedPrTargetBase(effectiveServerId, rootPath, savedBranch)
+      : null;
+    setRememberedBase(savedBase);
+
+    if (!useGitStore.getState().ghAuth) {
+      fetchGhAuth(effectiveServerId).catch(() => {});
+    }
+
+    fetchPrPreview(effectiveServerId, rootPath, savedBase || undefined, true, false).then(
+      (preview) => {
+        if (!preview || preview.error) return;
+        setSelectedBase(preview.target_base_branch);
+        if (savedBase && preview.target_base_branch !== savedBase) {
+          setRememberedBase(null);
+        }
+        if (!userEditedFormRef.current) {
+          if (preview.open_pr) {
+            setTitle(preview.open_pr.title || "");
+            setBody(preview.open_pr.body || "");
+            setIsDraft(Boolean(preview.open_pr.is_draft));
+          } else {
+            setTitle("");
+            setBody(preview.pr_template || "");
+            setIsDraft(false);
+          }
         }
       }
-    });
+    );
 
     return () => {
       clearPrPreview();
     };
-  }, [isOpen, effectiveServerId, rootPath, fetchPrPreview, clearPrPreview]);
+  }, [isOpen, effectiveServerId, rootPath, fetchPrPreview, fetchGhAuth, clearPrPreview]);
 
-  // Close base branch dropdown on outside click
+  // Close dropdowns on outside click
   useEffect(() => {
-    if (!baseDropdownOpen) return;
+    if (!baseDropdownOpen && !ghDropdownOpen) return;
     const handleClick = (e: MouseEvent) => {
       if (
+        baseDropdownOpen &&
         baseDropdownRef.current &&
         !baseDropdownRef.current.contains(e.target as Node)
       ) {
         setBaseDropdownOpen(false);
       }
+      if (
+        ghDropdownOpen &&
+        ghDropdownRef.current &&
+        !ghDropdownRef.current.contains(e.target as Node)
+      ) {
+        setGhDropdownOpen(false);
+      }
     };
     document.addEventListener("mousedown", handleClick);
     return () => document.removeEventListener("mousedown", handleClick);
-  }, [baseDropdownOpen]);
+  }, [baseDropdownOpen, ghDropdownOpen]);
 
   const sanitizedPreviewHtml = useMemo(() => {
     if (previewMode !== "preview") return "";
@@ -156,16 +193,32 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
   const pendingCommits = commits.filter((c) => c.cherry_status === "pending");
   const mergedCommits = commits.filter((c) => c.cherry_status !== "pending");
   const openPr = prPreview?.open_pr || null;
+  const otherOpenPrs = prPreview?.other_open_prs || [];
   const mergedPrs = prPreview?.merged_prs || [];
+  const diffStatLines = (prPreview?.diff_stat || "")
+    .split("\n")
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim().length > 0);
+  const diffSummaryLine =
+    diffStatLines.length > 0 ? diffStatLines[diffStatLines.length - 1].trim() : "";
+  const diffFileLines =
+    diffStatLines.length > 1 ? diffStatLines.slice(0, -1) : diffStatLines;
+  const ghAccounts = ghAuth?.accounts || [];
+  const displayedGhAccount =
+    ghAuth?.active_account || prPreview?.gh_active_account || null;
 
   const handleSelectBase = async (nextBase: string) => {
     setBaseDropdownOpen(false);
     setBaseSearch("");
     if (!effectiveServerId || !rootPath || nextBase === selectedBase) return;
     setSelectedBase(nextBase);
+    if (activeBranch) {
+      savePrTargetBase(effectiveServerId, rootPath, activeBranch, nextBase);
+      setRememberedBase(nextBase);
+    }
     setLocalError(null);
     setActionResult(null);
-    const preview = await fetchPrPreview(effectiveServerId, rootPath, nextBase, false);
+    const preview = await fetchPrPreview(effectiveServerId, rootPath, nextBase, false, true);
     if (preview && !preview.error && !userEditedFormRef.current) {
       if (preview.open_pr) {
         setTitle(preview.open_pr.title || "");
@@ -174,6 +227,7 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
       } else {
         setTitle("");
         setBody(preview.pr_template || "");
+        setIsDraft(false);
       }
     }
   };
@@ -185,11 +239,30 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
       effectiveServerId,
       rootPath,
       selectedBase || undefined,
+      true,
       true
     );
     if (preview && !preview.error && !userEditedFormRef.current && preview.open_pr) {
       setTitle(preview.open_pr.title || "");
       setBody(preview.open_pr.body || "");
+    }
+  };
+
+  const handleSwitchGhAccount = async (username: string) => {
+    setGhDropdownOpen(false);
+    if (!effectiveServerId || !rootPath || ghLoading) return;
+    setLocalError(null);
+    try {
+      await switchGhAccount(effectiveServerId, username);
+      await fetchPrPreview(
+        effectiveServerId,
+        rootPath,
+        selectedBase || undefined,
+        false,
+        true
+      );
+    } catch (err: any) {
+      setLocalError(formatErrorMessage(err) || "切换 GitHub 账号失败");
     }
   };
 
@@ -221,6 +294,11 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
     if (!base) {
       setLocalError("请选择目标分支");
       return;
+    }
+
+    if (activeBranch) {
+      savePrTargetBase(effectiveServerId, rootPath, activeBranch, base);
+      setRememberedBase(base);
     }
 
     setLocalError(null);
@@ -330,6 +408,16 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
                     默认
                   </span>
                 )}
+              {selectedBase &&
+                rememberedBase === selectedBase &&
+                prPreview?.default_base_branch !== selectedBase && (
+                  <span
+                    className="px-1 py-0.2 rounded bg-sky-950 text-sky-300 border border-sky-700/60 text-[9px] font-sans"
+                    title="已自动记住当前分支上次选择的 PR 目标分支"
+                  >
+                    已记忆
+                  </span>
+                )}
               <ChevronDown className="w-3 h-3 text-vscode-textMuted" />
             </button>
 
@@ -373,6 +461,11 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
                                 默认
                               </span>
                             )}
+                            {rememberedBase === b && !isDef && (
+                              <span className="text-[9px] font-sans px-1 rounded bg-sky-950 text-sky-300 border border-sky-700/40">
+                                上次
+                              </span>
+                            )}
                             {isSelected && (
                               <Check className="w-3 h-3 text-emerald-400" />
                             )}
@@ -386,10 +479,49 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
             )}
           </div>
 
-          {prPreview?.gh_active_account && (
-            <span className="ml-auto text-[10px] font-mono text-purple-300 bg-purple-950/40 border border-purple-700/40 px-2 py-0.5 rounded">
-              gh: {prPreview.gh_active_account}
-            </span>
+          {displayedGhAccount && (
+            <div className="ml-auto relative" ref={ghDropdownRef}>
+              {ghAccounts.length > 1 ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setGhDropdownOpen((v) => !v)}
+                    disabled={ghLoading || prPreviewLoading}
+                    className="text-[10px] font-mono text-purple-300 bg-purple-950/40 hover:bg-purple-900/50 border border-purple-700/40 px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    title="点击切换当前 GitHub CLI (gh) 登录账号"
+                  >
+                    <span>gh: {displayedGhAccount}</span>
+                    <ChevronDown className="w-2.5 h-2.5" />
+                  </button>
+                  {ghDropdownOpen && (
+                    <div className="absolute right-0 top-full mt-1 w-44 z-30 bg-[#252526] border border-vscode-border rounded-lg shadow-2xl p-1 space-y-0.5">
+                      {ghAccounts.map((acc) => {
+                        const isCur = acc === displayedGhAccount;
+                        return (
+                          <button
+                            key={acc}
+                            type="button"
+                            onClick={() => handleSwitchGhAccount(acc)}
+                            className={`w-full px-2 py-1 rounded text-left font-mono text-[11px] flex items-center justify-between cursor-pointer ${
+                              isCur
+                                ? "bg-purple-950/70 text-purple-200 font-semibold"
+                                : "hover:bg-vscode-hover text-vscode-textBright"
+                            }`}
+                          >
+                            <span className="truncate">{acc}</span>
+                            {isCur && <Check className="w-3 h-3 text-purple-300" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <span className="text-[10px] font-mono text-purple-300 bg-purple-950/40 border border-purple-700/40 px-2 py-0.5 rounded">
+                  gh: {displayedGhAccount}
+                </span>
+              )}
+            </div>
           )}
         </div>
 
@@ -532,6 +664,42 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
                         >
                           <ExternalLink className="w-3 h-3" />
                           <span>查看</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {activeBranch &&
+                    (activeBranch === selectedBase ||
+                      activeBranch === prPreview.target_base_branch) && (
+                      <div className="p-2.5 rounded-lg bg-amber-950/35 border border-amber-700/50 text-amber-200 flex items-start gap-2 text-[11px]">
+                        <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5" />
+                        <div className="leading-relaxed">
+                          当前分支（<code className="font-mono text-amber-100">{activeBranch}</code>）与目标分支相同，无法向自身发起 PR。请先新建/切换到功能分支，或在上方选择其他目标分支。
+                        </div>
+                      </div>
+                    )}
+
+                  {/* Other Open PRs targeting a different base branch */}
+                  {!openPr && otherOpenPrs.length > 0 && (
+                    <div className="p-2.5 rounded-lg bg-[#23262e] border border-sky-800/40 text-sky-200/90 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <GitPullRequest className="w-3.5 h-3.5 text-sky-400 flex-shrink-0" />
+                        <span className="truncate">
+                          当前分支已有指向其他分支的开启中 PR：
+                          {otherOpenPrs
+                            .map((p) => `#${p.number} (${p.base_ref})`)
+                            .join("、")}
+                        </span>
+                      </div>
+                      {otherOpenPrs[0]?.url && (
+                        <button
+                          type="button"
+                          onClick={() => openExternalUrl(otherOpenPrs[0].url)}
+                          className="px-2 py-0.5 rounded bg-sky-900/40 hover:bg-sky-800/60 border border-sky-700/50 text-[10px] flex items-center gap-1 cursor-pointer flex-shrink-0"
+                        >
+                          <ExternalLink className="w-2.5 h-2.5" />
+                          <span>查看 #{otherOpenPrs[0].number}</span>
                         </button>
                       )}
                     </div>
@@ -685,6 +853,40 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
                           );
                         })
                       )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Diff Stat / Changed Files Summary */}
+              {prPreview && !prPreview.error && diffFileLines.length > 0 && (
+                <div className="border border-vscode-border/70 rounded-lg overflow-hidden bg-[#181819]">
+                  <div
+                    onClick={() => setShowDiffStat((v) => !v)}
+                    className="px-3 py-2 bg-[#222224] hover:bg-[#272729] flex items-center justify-between gap-2 cursor-pointer select-none"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {showDiffStat ? (
+                        <ChevronDown className="w-3.5 h-3.5 text-vscode-textMuted flex-shrink-0" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 text-vscode-textMuted flex-shrink-0" />
+                      )}
+                      <FileText className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+                      <span className="font-semibold text-vscode-textBright text-[11px]">
+                        变更文件概览
+                      </span>
+                    </div>
+                    <span className="text-[10px] text-vscode-textMuted font-mono truncate">
+                      {diffSummaryLine}
+                    </span>
+                  </div>
+                  {showDiffStat && (
+                    <div className="p-2.5 max-h-40 overflow-y-auto bg-[#141414] font-mono text-[10.5px] leading-relaxed space-y-0.5 select-text">
+                      {diffFileLines.map((line, idx) => (
+                        <div key={idx} className="text-vscode-textBright whitespace-pre overflow-x-auto">
+                          {line}
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>

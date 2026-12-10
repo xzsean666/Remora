@@ -236,4 +236,10 @@ mod cases {
         assert!(parse_jump_host_spec("", "root").is_err());
         assert!(parse_jump_host_spec("host:0", "root").is_err());
     }
+
+    #[tokio::test]
+    async fn test_has_live_handle_false_when_not_connected() {
+        let manager = ConnectionManager::new();
+        assert!(!manager.has_live_handle("srv-missing").await);
+    }
 }

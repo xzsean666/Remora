@@ -113,7 +113,7 @@ pub fn run() {
             let forward = PortForwardManager::new(connection.clone());
             let overview = Arc::new(OverviewService::new(connection.clone()));
             let ai_http_client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(30))
+                .timeout(std::time::Duration::from_secs(60))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new());

@@ -3,8 +3,9 @@ use tauri::State;
 use crate::commands::ssh::{do_connect_server, ensure_server_connected};
 use crate::connection::ConnectionState;
 use crate::core::{
-    AppError, FileEntry, ReadBinaryFileResult, ReadFileResult, Result, WriteFileResult,
+    FileEntry, ReadBinaryFileResult, ReadFileResult, Result, WriteFileResult,
 };
+use crate::sftp::service::is_sftp_transport_error;
 use crate::AppState;
 
 async fn ensure_or_reconnect(
@@ -13,7 +14,9 @@ async fn ensure_or_reconnect(
     app: &tauri::AppHandle,
 ) -> Result<()> {
     state.sftp.close_session(server_id).await;
-    if state.connection.get_state(server_id).await != ConnectionState::Connected {
+    if state.connection.get_state(server_id).await != ConnectionState::Connected
+        || !state.connection.has_live_handle(server_id).await
+    {
         do_connect_server(server_id, None, state, Some(app)).await?;
     }
     Ok(())
@@ -30,7 +33,7 @@ pub async fn sftp_read_dir(
 
     match state.sftp.read_dir(&server_id, &path).await {
         Ok(entries) => Ok(entries),
-        Err(e) => {
+        Err(e) if is_sftp_transport_error(&e) => {
             tracing::warn!(
                 "sftp_read_dir initial attempt failed for {} at {}: {}. Attempting auto-reconnect...",
                 server_id, path, e
@@ -38,6 +41,7 @@ pub async fn sftp_read_dir(
             ensure_or_reconnect(&server_id, &state, &app).await?;
             state.sftp.read_dir(&server_id, &path).await
         }
+        Err(e) => Err(e),
     }
 }
 
@@ -52,7 +56,7 @@ pub async fn sftp_read_file(
 
     match state.sftp.read_file(&server_id, &path).await {
         Ok(res) => Ok(res),
-        Err(e) => {
+        Err(e) if is_sftp_transport_error(&e) => {
             tracing::warn!(
                 "sftp_read_file initial attempt failed for {} at {}: {}. Attempting auto-reconnect...",
                 server_id, path, e
@@ -60,6 +64,7 @@ pub async fn sftp_read_file(
             ensure_or_reconnect(&server_id, &state, &app).await?;
             state.sftp.read_file(&server_id, &path).await
         }
+        Err(e) => Err(e),
     }
 }
 
@@ -74,7 +79,7 @@ pub async fn sftp_read_binary_file(
 
     match state.sftp.read_binary_file(&server_id, &path).await {
         Ok(res) => Ok(res),
-        Err(e) => {
+        Err(e) if is_sftp_transport_error(&e) => {
             tracing::warn!(
                 "sftp_read_binary_file initial attempt failed for {} at {}: {}. Attempting auto-reconnect...",
                 server_id, path, e
@@ -82,6 +87,7 @@ pub async fn sftp_read_binary_file(
             ensure_or_reconnect(&server_id, &state, &app).await?;
             state.sftp.read_binary_file(&server_id, &path).await
         }
+        Err(e) => Err(e),
     }
 }
 
@@ -96,7 +102,7 @@ pub async fn sftp_read_binary_raw(
 
     let bytes = match state.sftp.read_binary_raw(&server_id, &path).await {
         Ok(res) => res,
-        Err(e) => {
+        Err(e) if is_sftp_transport_error(&e) => {
             tracing::warn!(
                 "sftp_read_binary_raw initial attempt failed for {} at {}: {}. Attempting auto-reconnect...",
                 server_id, path, e
@@ -104,6 +110,7 @@ pub async fn sftp_read_binary_raw(
             ensure_or_reconnect(&server_id, &state, &app).await?;
             state.sftp.read_binary_raw(&server_id, &path).await?
         }
+        Err(e) => return Err(e),
     };
 
     Ok(tauri::ipc::Response::new(bytes))
@@ -126,12 +133,7 @@ pub async fn sftp_write_file(
         .await
     {
         Ok(res) => Ok(res),
-        Err(e) => {
-            if let AppError::Sftp(ref msg) = e {
-                if msg.contains("Conflict detected") {
-                    return Err(e);
-                }
-            }
+        Err(e) if is_sftp_transport_error(&e) => {
             tracing::warn!(
                 "sftp_write_file initial attempt failed for {} at {}: {}. Attempting auto-reconnect...",
                 server_id, path, e
@@ -142,6 +144,7 @@ pub async fn sftp_write_file(
                 .write_file(&server_id, &path, &content, expected_mtime)
                 .await
         }
+        Err(e) => Err(e),
     }
 }
 
@@ -161,7 +164,7 @@ pub async fn sftp_write_binary_file(
         .await
     {
         Ok(()) => Ok(()),
-        Err(e) => {
+        Err(e) if is_sftp_transport_error(&e) => {
             tracing::warn!(
                 "sftp_write_binary_file initial attempt failed for {} at {}: {}. Attempting auto-reconnect...",
                 server_id, path, e
@@ -172,6 +175,7 @@ pub async fn sftp_write_binary_file(
                 .write_binary_file(&server_id, &path, &data_base64)
                 .await
         }
+        Err(e) => Err(e),
     }
 }
 
@@ -185,11 +189,12 @@ pub async fn sftp_create_file(
     ensure_server_connected(&server_id, &state, Some(&app)).await?;
     match state.sftp.create_file(&server_id, &path).await {
         Ok(()) => Ok(()),
-        Err(e) => {
+        Err(e) if is_sftp_transport_error(&e) => {
             tracing::warn!("sftp_create_file failed for {} at {}: {}. Retrying...", server_id, path, e);
             ensure_or_reconnect(&server_id, &state, &app).await?;
             state.sftp.create_file(&server_id, &path).await
         }
+        Err(e) => Err(e),
     }
 }
 
@@ -203,11 +208,12 @@ pub async fn sftp_create_dir(
     ensure_server_connected(&server_id, &state, Some(&app)).await?;
     match state.sftp.create_dir(&server_id, &path).await {
         Ok(()) => Ok(()),
-        Err(e) => {
+        Err(e) if is_sftp_transport_error(&e) => {
             tracing::warn!("sftp_create_dir failed for {} at {}: {}. Retrying...", server_id, path, e);
             ensure_or_reconnect(&server_id, &state, &app).await?;
             state.sftp.create_dir(&server_id, &path).await
         }
+        Err(e) => Err(e),
     }
 }
 
@@ -222,11 +228,12 @@ pub async fn sftp_rename(
     ensure_server_connected(&server_id, &state, Some(&app)).await?;
     match state.sftp.rename(&server_id, &old_path, &new_path).await {
         Ok(()) => Ok(()),
-        Err(e) => {
+        Err(e) if is_sftp_transport_error(&e) => {
             tracing::warn!("sftp_rename failed for {}: {}. Retrying...", server_id, e);
             ensure_or_reconnect(&server_id, &state, &app).await?;
             state.sftp.rename(&server_id, &old_path, &new_path).await
         }
+        Err(e) => Err(e),
     }
 }
 
@@ -241,11 +248,12 @@ pub async fn sftp_remove(
     ensure_server_connected(&server_id, &state, Some(&app)).await?;
     match state.sftp.remove(&server_id, &path, is_dir).await {
         Ok(()) => Ok(()),
-        Err(e) => {
+        Err(e) if is_sftp_transport_error(&e) => {
             tracing::warn!("sftp_remove failed for {}: {}. Retrying...", server_id, e);
             ensure_or_reconnect(&server_id, &state, &app).await?;
             state.sftp.remove(&server_id, &path, is_dir).await
         }
+        Err(e) => Err(e),
     }
 }
 
@@ -259,11 +267,12 @@ pub async fn sftp_trash(
     ensure_server_connected(&server_id, &state, Some(&app)).await?;
     match state.sftp.trash(&server_id, &path).await {
         Ok(dest) => Ok(dest),
-        Err(e) => {
+        Err(e) if is_sftp_transport_error(&e) => {
             tracing::warn!("sftp_trash failed for {}: {}. Retrying...", server_id, e);
             ensure_or_reconnect(&server_id, &state, &app).await?;
             state.sftp.trash(&server_id, &path).await
         }
+        Err(e) => Err(e),
     }
 }
 
@@ -278,7 +287,7 @@ pub async fn sftp_stat(
 
     match state.sftp.stat(&server_id, &path).await {
         Ok(entry) => Ok(entry),
-        Err(e) => {
+        Err(e) if is_sftp_transport_error(&e) => {
             tracing::warn!(
                 "sftp_stat initial attempt failed for {} at {}: {}. Retrying...",
                 server_id, path, e
@@ -286,6 +295,7 @@ pub async fn sftp_stat(
             ensure_or_reconnect(&server_id, &state, &app).await?;
             state.sftp.stat(&server_id, &path).await
         }
+        Err(e) => Err(e),
     }
 }
 

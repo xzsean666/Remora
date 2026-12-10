@@ -723,6 +723,7 @@ export async function safeInvoke<T = any>(cmd: string, args?: Record<string, any
           },
         ],
         open_pr: null,
+        other_open_prs: [],
         merged_prs: [],
         pr_template: null,
         diff_stat: " src/components/Sidebar/Git/CreatePrModal.tsx | 120 +++",
@@ -1147,6 +1148,7 @@ export interface GitPrPreviewResult {
   fetch_warning?: string | null;
   commits: GitPrCommitStatus[];
   open_pr?: GitPrInfo | null;
+  other_open_prs?: GitPrInfo[];
   merged_prs: GitPrInfo[];
   pr_template?: string | null;
   diff_stat: string;
@@ -1165,13 +1167,15 @@ export async function gitGetPrPreview(
   serverId: string,
   repoPath: string,
   baseBranch?: string,
-  doFetch: boolean = true
+  doFetch: boolean = true,
+  strictBase: boolean = true
 ): Promise<GitPrPreviewResult> {
   return await safeInvoke<GitPrPreviewResult>("git_get_pr_preview", {
     serverId,
     repoPath,
     baseBranch: baseBranch || null,
     doFetch,
+    strictBase,
   });
 }
 

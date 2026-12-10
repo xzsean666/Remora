@@ -51,6 +51,8 @@ pub struct GitPrPreviewResult {
     pub fetch_warning: Option<String>,
     pub commits: Vec<GitPrCommitStatus>,
     pub open_pr: Option<GitPrInfo>,
+    #[serde(default)]
+    pub other_open_prs: Vec<GitPrInfo>,
     pub merged_prs: Vec<GitPrInfo>,
     pub pr_template: Option<String>,
     pub diff_stat: String,
@@ -138,6 +140,7 @@ fn empty_pr_preview_error(msg: impl Into<String>) -> GitPrPreviewResult {
         fetch_warning: None,
         commits: Vec::new(),
         open_pr: None,
+        other_open_prs: Vec::new(),
         merged_prs: Vec::new(),
         pr_template: None,
         diff_stat: String::new(),
@@ -200,13 +203,57 @@ pub fn extract_pr_number_from_url(url: &str) -> Option<u64> {
     digits.parse::<u64>().ok()
 }
 
+const KNOWN_PR_SECTIONS: &[&str] = &[
+    "PR_ERR",
+    "FETCH_WARN",
+    "CUR_BRANCH",
+    "REMOTE_URL",
+    "REMOTE_BRANCHES",
+    "LOCAL_BRANCHES",
+    "GH_INSTALLED",
+    "GH_ACCOUNT",
+    "GH_AUTH_STATUS",
+    "GH_REPO_OK",
+    "DEFAULT_BASE",
+    "TARGET_BASE",
+    "DIRTY",
+    "HAS_REMOTE_HEAD",
+    "UNPUSHED_SHAS",
+    "HAS_NET_DIFF",
+    "CHERRY",
+    "COMMITS",
+    "GH_PRS",
+    "PR_TEMPLATE",
+    "DIFF_STAT",
+    "DIFF_PATCH",
+    "COMMIT_LOG",
+];
+
+fn parse_section_header<'a>(line: &'a str, marker_prefix: &str) -> Option<&'a str> {
+    let trimmed = line.trim();
+    let inner = trimmed.strip_prefix("===")?.strip_suffix("===")?;
+    let name = if marker_prefix.is_empty() {
+        inner
+    } else {
+        inner.strip_prefix(marker_prefix)?
+    };
+    if KNOWN_PR_SECTIONS.contains(&name) {
+        Some(name)
+    } else {
+        None
+    }
+}
+
 pub fn parse_pr_preview_output(output: &str) -> GitPrPreviewResult {
+    parse_pr_preview_output_with_marker(output, "")
+}
+
+pub fn parse_pr_preview_output_with_marker(output: &str, marker_prefix: &str) -> GitPrPreviewResult {
     let mut sections: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut current_section = "";
     for line in output.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("===") && trimmed.ends_with("===") && trimmed.len() > 6 {
-            current_section = &trimmed[3..trimmed.len() - 3];
+        if let Some(sec_name) = parse_section_header(line, marker_prefix) {
+            current_section = sec_name;
             continue;
         }
         if !current_section.is_empty() {
@@ -329,13 +376,13 @@ pub fn parse_pr_preview_output(output: &str) -> GitPrPreviewResult {
     let open_pr = all_prs
         .iter()
         .find(|p| p.state.eq_ignore_ascii_case("OPEN") && p.base_ref == target_base_branch)
+        .cloned();
+
+    let other_open_prs: Vec<GitPrInfo> = all_prs
+        .iter()
+        .filter(|p| p.state.eq_ignore_ascii_case("OPEN") && p.base_ref != target_base_branch)
         .cloned()
-        .or_else(|| {
-            all_prs
-                .iter()
-                .find(|p| p.state.eq_ignore_ascii_case("OPEN"))
-                .cloned()
-        });
+        .collect();
 
     let merged_prs: Vec<GitPrInfo> = all_prs
         .into_iter()
@@ -399,8 +446,12 @@ pub fn parse_pr_preview_output(output: &str) -> GitPrPreviewResult {
             .count() as u32
     };
 
+    let clean_utf8_tail = |s: String| -> String {
+        s.trim().trim_end_matches('\u{FFFD}').trim_end().to_string()
+    };
+
     let pr_template = {
-        let tpl = get_joined("PR_TEMPLATE").trim().to_string();
+        let tpl = clean_utf8_tail(get_joined("PR_TEMPLATE"));
         if tpl.is_empty() {
             None
         } else {
@@ -424,11 +475,12 @@ pub fn parse_pr_preview_output(output: &str) -> GitPrPreviewResult {
         fetch_warning,
         commits,
         open_pr,
+        other_open_prs,
         merged_prs,
         pr_template,
-        diff_stat: get_joined("DIFF_STAT").trim().to_string(),
-        diff_patch: get_joined("DIFF_PATCH").trim().to_string(),
-        commit_log: get_joined("COMMIT_LOG").trim().to_string(),
+        diff_stat: clean_utf8_tail(get_joined("DIFF_STAT")),
+        diff_patch: clean_utf8_tail(get_joined("DIFF_PATCH")),
+        commit_log: clean_utf8_tail(get_joined("COMMIT_LOG")),
         error: None,
     }
 }
@@ -439,6 +491,7 @@ pub async fn git_get_pr_preview(
     repo_path: String,
     base_branch: Option<String>,
     do_fetch: Option<bool>,
+    strict_base: Option<bool>,
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<GitPrPreviewResult> {
@@ -449,27 +502,34 @@ pub async fn git_get_pr_preview(
     let quoted_path = shell_quote_path(&repo_path);
     let proxy_prefix = build_remote_proxy_prefix(&state, &server_id);
     let should_fetch = do_fetch.unwrap_or(true);
+    let is_strict_base = strict_base.unwrap_or(true);
+    let sec_marker = format!("REMORA_PR_{}_", uuid::Uuid::new_v4().simple());
+
     let fetch_block = if should_fetch {
-        r#"FETCH_OUT=$(git fetch --prune origin 2>&1)
+        format!(
+            r#"FETCH_OUT=$(git fetch --prune origin 2>&1)
 if [ $? -ne 0 ]; then
-    echo "===FETCH_WARN==="
+    echo "==={m}FETCH_WARN==="
     printf "%s\n" "$FETCH_OUT"
-fi"#
+fi"#,
+            m = sec_marker
+        )
     } else {
-        ""
+        String::new()
     };
 
     let explicit_base_assign = match explicit_base {
         Some(ref b) => format!("EXPLICIT_BASE={}", shell_quote(b)),
         None => "EXPLICIT_BASE=\"\"".to_string(),
     };
+    let strict_base_flag = if is_strict_base { "1" } else { "0" };
 
     let cmd = format!(
         r#"PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"
 export PATH
-{proxy_prefix}cd {path} 2>/dev/null || {{ echo "===PR_ERR==="; echo "无法进入项目目录"; exit 0; }}
+{proxy_prefix}cd {path} 2>/dev/null || {{ echo "==={m}PR_ERR==="; echo "无法进入项目目录"; exit 0; }}
 if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" != "true" ]; then
-    echo "===PR_ERR==="
+    echo "==={m}PR_ERR==="
     echo "当前目录不是有效的 Git 仓库"
     exit 0
 fi
@@ -478,22 +538,22 @@ fi
 
 CUR_B=$(git branch --show-current 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
 if [ -z "$CUR_B" ] || [ "$CUR_B" = "HEAD" ]; then
-    echo "===PR_ERR==="
+    echo "==={m}PR_ERR==="
     echo "当前处于 detached HEAD 状态，请先切换到具体分支后再发起 PR"
     exit 0
 fi
 
-echo "===CUR_BRANCH==="
+echo "==={m}CUR_BRANCH==="
 printf "%s\n" "$CUR_B"
 
 REMOTE_URL=$(git remote get-url origin 2>/dev/null || echo "")
-echo "===REMOTE_URL==="
+echo "==={m}REMOTE_URL==="
 printf "%s\n" "$REMOTE_URL"
 
-echo "===REMOTE_BRANCHES==="
+echo "==={m}REMOTE_BRANCHES==="
 git branch -r --no-color 2>/dev/null || true
 
-echo "===LOCAL_BRANCHES==="
+echo "==={m}LOCAL_BRANCHES==="
 git branch --list --no-color 2>/dev/null || true
 
 GH_INSTALLED=0
@@ -509,15 +569,15 @@ if command -v gh >/dev/null 2>&1; then
     fi
 fi
 
-echo "===GH_INSTALLED==="
+echo "==={m}GH_INSTALLED==="
 echo "$GH_INSTALLED"
-echo "===GH_ACCOUNT==="
+echo "==={m}GH_ACCOUNT==="
 printf "%s\n" "$GH_ACCOUNT"
-echo "===GH_AUTH_STATUS==="
+echo "==={m}GH_AUTH_STATUS==="
 if [ "$GH_INSTALLED" = "1" ]; then
     gh auth status 2>&1 || true
 fi
-echo "===GH_REPO_OK==="
+echo "==={m}GH_REPO_OK==="
 echo "$GH_REPO_OK"
 
 GIT_SYM_HEAD=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo "")
@@ -540,84 +600,100 @@ if [ -z "$DEFAULT_BASE" ]; then
 fi
 
 {explicit_base_assign}
+STRICT_BASE="{strict_base_flag}"
 TARGET_BASE="$EXPLICIT_BASE"
 if [ -z "$TARGET_BASE" ]; then
     TARGET_BASE="$DEFAULT_BASE"
 fi
 if [ -z "$TARGET_BASE" ]; then
-    echo "===PR_ERR==="
+    echo "==={m}PR_ERR==="
     echo "无法自动识别目标分支，请先 fetch 远程分支或新建目标分支"
     exit 0
 fi
-
-echo "===DEFAULT_BASE==="
-printf "%s\n" "$DEFAULT_BASE"
-echo "===TARGET_BASE==="
-printf "%s\n" "$TARGET_BASE"
 
 BASE_REF=""
 if git rev-parse --verify "refs/remotes/origin/$TARGET_BASE" >/dev/null 2>&1; then
     BASE_REF="origin/$TARGET_BASE"
 elif git rev-parse --verify "refs/heads/$TARGET_BASE" >/dev/null 2>&1; then
     BASE_REF="$TARGET_BASE"
-else
-    echo "===PR_ERR==="
+elif [ "$STRICT_BASE" = "0" ] && [ -n "$DEFAULT_BASE" ] && [ "$DEFAULT_BASE" != "$TARGET_BASE" ]; then
+    TARGET_BASE="$DEFAULT_BASE"
+    if git rev-parse --verify "refs/remotes/origin/$TARGET_BASE" >/dev/null 2>&1; then
+        BASE_REF="origin/$TARGET_BASE"
+    elif git rev-parse --verify "refs/heads/$TARGET_BASE" >/dev/null 2>&1; then
+        BASE_REF="$TARGET_BASE"
+    fi
+fi
+
+if [ -z "$BASE_REF" ]; then
+    echo "==={m}PR_ERR==="
     printf "未找到目标分支 %s（本地及 origin 均不存在）\n" "$TARGET_BASE"
     exit 0
 fi
 
-echo "===DIRTY==="
+echo "==={m}DEFAULT_BASE==="
+printf "%s\n" "$DEFAULT_BASE"
+echo "==={m}TARGET_BASE==="
+printf "%s\n" "$TARGET_BASE"
+
+echo "==={m}DIRTY==="
 if [ -n "$(git status --porcelain=v1 2>/dev/null)" ]; then echo "1"; else echo "0"; fi
 
 HAS_REMOTE_HEAD=0
 if git rev-parse --verify "refs/remotes/origin/$CUR_B" >/dev/null 2>&1; then
     HAS_REMOTE_HEAD=1
 fi
-echo "===HAS_REMOTE_HEAD==="
+echo "==={m}HAS_REMOTE_HEAD==="
 echo "$HAS_REMOTE_HEAD"
 
-echo "===UNPUSHED_SHAS==="
+echo "==={m}UNPUSHED_SHAS==="
 if [ "$HAS_REMOTE_HEAD" = "1" ]; then
     git rev-list "origin/$CUR_B..HEAD" 2>/dev/null || true
 fi
 
-echo "===HAS_NET_DIFF==="
+echo "==={m}HAS_NET_DIFF==="
 if git diff --quiet "$BASE_REF...HEAD" 2>/dev/null; then echo "0"; else echo "1"; fi
 
-echo "===CHERRY==="
+echo "==={m}CHERRY==="
 git cherry "$BASE_REF" HEAD 2>/dev/null || true
 
-echo "===COMMITS==="
+echo "==={m}COMMITS==="
 git log --no-merges --format="%H%x09%h%x09%s%x09%an%x09%cr" "$BASE_REF..HEAD" -n 80 2>/dev/null || true
 
-echo "===GH_PRS==="
+echo "==={m}GH_PRS==="
 if [ "$GH_INSTALLED" = "1" ]; then
     gh pr list --head "$CUR_B" --state all --limit 20 --json number,title,body,url,state,isDraft,baseRefName,headRefName,mergedAt,commits 2>/dev/null || echo "[]"
 else
     echo "[]"
 fi
 
-echo "===PR_TEMPLATE==="
+echo "==={m}PR_TEMPLATE==="
 for tpl in .github/pull_request_template.md .github/PULL_REQUEST_TEMPLATE.md docs/pull_request_template.md; do
     if [ -f "$tpl" ]; then
         head -c 3000 "$tpl"
+        echo ""
         break
     fi
 done
 
-echo "===DIFF_STAT==="
+echo "==={m}DIFF_STAT==="
 git -c core.quotepath=false diff --stat=120 "$BASE_REF...HEAD" 2>/dev/null | head -c 4000 || true
+echo ""
 
-echo "===DIFF_PATCH==="
+echo "==={m}DIFF_PATCH==="
 (git -c core.quotepath=false diff "$BASE_REF...HEAD" -- . ':!pnpm-lock.yaml' ':!package-lock.json' ':!Cargo.lock' ':!yarn.lock' ':!bun.lockb' ':!*.lock' 2>/dev/null || git -c core.quotepath=false diff "$BASE_REF...HEAD" 2>/dev/null) | head -c 18000 || true
+echo ""
 
-echo "===COMMIT_LOG==="
+echo "==={m}COMMIT_LOG==="
 git log --no-merges --format="%h %s%n%b" "$BASE_REF..HEAD" -n 40 2>/dev/null | head -c 4000 || true
+echo ""
 "#,
+        m = sec_marker,
         proxy_prefix = proxy_prefix,
         path = quoted_path,
         fetch_block = fetch_block,
         explicit_base_assign = explicit_base_assign,
+        strict_base_flag = strict_base_flag,
     );
 
     let output = exec_git_command_with_reconnect(
@@ -629,7 +705,7 @@ git log --no-merges --format="%h %s%n%b" "$BASE_REF..HEAD" -n 40 2>/dev/null | h
     )
     .await?;
 
-    Ok(parse_pr_preview_output(&output))
+    Ok(parse_pr_preview_output_with_marker(&output, &sec_marker))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -701,10 +777,11 @@ if [ $PR_CODE -ne 0 ]; then
     printf "%s\n" "$PR_OUT"
     exit 0
 fi
+PR_URL=$(printf "%s\n" "$PR_OUT" | grep -Eo 'https?://[^[:space:]]+/pull/[0-9]+' | tail -n 1)
 echo "===REMORA_PR_URL==="
 printf "%s\n" "$PR_OUT"
 echo "===REMORA_PR_JSON==="
-gh pr view "$CUR_B" --json number,title,body,url,state,isDraft,baseRefName,headRefName,mergedAt 2>/dev/null || echo "{{}}""#,
+gh pr view "${{PR_URL:-$CUR_B}}" --json number,title,body,url,state,isDraft,baseRefName,headRefName,mergedAt 2>/dev/null || echo "{{}}""#,
                 base = quoted_base,
                 draft_flag = draft_flag,
             )
@@ -931,5 +1008,31 @@ main
         );
         assert_eq!(normalize_base_branch_input("origin/main").unwrap(), "main");
         assert!(normalize_base_branch_input("--bad-flag").is_err());
+    }
+
+    #[test]
+    fn test_pr_preview_marker_prevents_diff_delimiter_hijack_and_matches_open_pr_by_base() {
+        let m = "REMORA_PR_TEST_";
+        let sample = format!(
+            "==={m}CUR_BRANCH===\nfeat/x\n\
+             ==={m}DEFAULT_BASE===\nmain\n\
+             ==={m}TARGET_BASE===\ndevelop\n\
+             ==={m}GH_INSTALLED===\n1\n\
+             ==={m}GH_PRS===\n[\
+               {{\"number\":10,\"title\":\"PR to main\",\"body\":\"b\",\"url\":\"https://github.com/a/b/pull/10\",\"state\":\"OPEN\",\"isDraft\":false,\"baseRefName\":\"main\",\"headRefName\":\"feat/x\",\"commits\":[]}}\
+             ]\n\
+             ==={m}DIFF_PATCH===\n ===CUR_BRANCH===\n ===PR_ERR===\n hijacked!\n+real diff line\n"
+        );
+
+        let res = parse_pr_preview_output_with_marker(&sample, m);
+        assert!(res.error.is_none());
+        assert_eq!(res.current_branch, "feat/x");
+        assert_eq!(res.target_base_branch, "develop");
+        // Must NOT match PR #10 targeting `main` when target base is `develop`
+        assert!(res.open_pr.is_none());
+        assert_eq!(res.other_open_prs.len(), 1);
+        assert_eq!(res.other_open_prs[0].number, 10);
+        assert!(res.diff_patch.contains("===CUR_BRANCH==="));
+        assert!(res.diff_patch.contains("===PR_ERR==="));
     }
 }

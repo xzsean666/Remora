@@ -288,8 +288,10 @@ pub async fn reconnect_server(
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<()> {
-    state.sftp.close_session(&server_id).await;
-    state.transfer.close_session(&server_id).await;
+    if !state.connection.has_live_handle(&server_id).await {
+        state.sftp.close_session(&server_id).await;
+        state.transfer.close_session(&server_id).await;
+    }
     state.connection.reconnect(&server_id, Some(app)).await
 }
 

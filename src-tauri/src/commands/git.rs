@@ -22,12 +22,20 @@ pub(crate) async fn exec_git_command_with_reconnect(
     {
         Ok(out) => Ok(out),
         Err(AppError::Connection(first_err)) => {
-            tracing::warn!(
-                "Git SSH exec failed for server {} ({}), attempting forced reconnect and retry",
-                server_id,
-                first_err
-            );
-            do_connect_server_with_opts(server_id, None, true, state, app).await?;
+            if !state.connection.has_live_handle(server_id).await {
+                tracing::warn!(
+                    "Git SSH exec failed for server {} ({}), reconnecting dead session and retrying",
+                    server_id,
+                    first_err
+                );
+                do_connect_server_with_opts(server_id, None, false, state, app).await?;
+            } else {
+                tracing::warn!(
+                    "Git SSH exec failed for server {} ({}) while pooled connections remain active; retrying once without force-disconnecting",
+                    server_id,
+                    first_err
+                );
+            }
             state
                 .connection
                 .exec_command_with_timeout(server_id, cmd, timeout)

@@ -24,6 +24,13 @@ pub enum HostKeyPolicy {
 }
 
 #[derive(Clone)]
+pub struct PooledHandle {
+    pub id: u64,
+    pub handle: Arc<Handle<ClientHandler>>,
+    pub jump_handle: Option<Arc<Handle<ClientHandler>>>,
+}
+
+#[derive(Clone)]
 pub struct ClientHandler {
     pub server_id: String,
     pub state: Arc<RwLock<ConnectionState>>,
@@ -33,6 +40,7 @@ pub struct ClientHandler {
     pub policy: HostKeyPolicy,
     pub observed_key: Arc<Mutex<Option<HostKeyInfo>>>,
     pub key_mismatch: Arc<Mutex<Option<(String, HostKeyInfo)>>>,
+    pub pool_handles: Option<Arc<RwLock<Vec<PooledHandle>>>>,
 }
 
 impl ClientHandler {
@@ -53,7 +61,13 @@ impl ClientHandler {
             policy,
             observed_key: Arc::new(Mutex::new(None)),
             key_mismatch: Arc::new(Mutex::new(None)),
+            pool_handles: None,
         }
+    }
+
+    pub fn with_pool(mut self, pool_handles: Arc<RwLock<Vec<PooledHandle>>>) -> Self {
+        self.pool_handles = Some(pool_handles);
+        self
     }
 }
 
@@ -134,8 +148,52 @@ impl Handler for ClientHandler {
         let handle = self.handle.clone();
         let generation = self.generation;
         let active_generation = self.active_generation.clone();
+        let pool_handles = self.pool_handles.clone();
         async move {
             let current_active = active_generation.load(Ordering::SeqCst);
+            if let Some(pool) = pool_handles {
+                if current_active == 0 {
+                    debug!(
+                        "Ignoring disconnect for already-disconnected server {} (handle {}): {:?}",
+                        server_id, generation, reason
+                    );
+                    return Ok(());
+                }
+                let (removed_jump, surviving_primary, pool_empty, removed_any) = {
+                    let mut list = pool.write().await;
+                    let mut found_jump = None;
+                    let mut removed = false;
+                    if let Some(pos) = list.iter().position(|p| p.id == generation) {
+                        let entry = list.remove(pos);
+                        found_jump = entry.jump_handle;
+                        removed = true;
+                    }
+                    let primary = list.first().map(|p| p.handle.clone());
+                    (found_jump, primary, list.is_empty(), removed)
+                };
+                if let Some(jh) = removed_jump {
+                    if !jh.is_closed() {
+                        let _ = jh.disconnect(russh::Disconnect::ByApplication, "", "").await;
+                    }
+                }
+                if !removed_any {
+                    debug!(
+                        "Ignoring stale SSH pool disconnect for server {} (handle {}): {:?}",
+                        server_id, generation, reason
+                    );
+                    return Ok(());
+                }
+                warn!(
+                    "SSH pooled handle {} for server {} disconnected (pool_empty={}): {:?}",
+                    generation, server_id, pool_empty, reason
+                );
+                *handle.write().await = surviving_primary;
+                if pool_empty {
+                    *state.write().await = ConnectionState::Disconnected;
+                }
+                return Ok(());
+            }
+
             if generation == 0 || generation != current_active {
                 debug!(
                     "Ignoring stale SSH disconnect for server {} (gen {} != active {}): {:?}",

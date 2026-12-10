@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSearchRegex, applyTextReplacement } from "../searchStore";
 import { useEditorStore } from "../editorStore";
 import { DEFAULT_USER_SETTINGS, useSettingsStore } from "../settingsStore";
+import { getSavedPrTargetBase, savePrTargetBase } from "../gitStore";
 import { getVisibleTreePaths } from "../../components/Sidebar/ProjectExplorer/ProjectExplorer";
 
 const { customInvokeOverride } = vi.hoisted(() => ({
@@ -275,5 +276,26 @@ describe("ProjectExplorer getVisibleTreePaths", () => {
       "/app/src",
       "/app/src/utils.ts",
     ]);
+  });
+});
+
+describe("gitStore PR target base persistence", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it("persists and retrieves target base branch per server, repo, and source branch", () => {
+    expect(getSavedPrTargetBase("srv-1", "/repo", "feat/login")).toBeNull();
+
+    savePrTargetBase("srv-1", "/repo", "feat/login", "develop");
+    savePrTargetBase("srv-1", "/repo", "feat/pay", "release/v2");
+
+    expect(getSavedPrTargetBase("srv-1", "/repo", "feat/login")).toBe("develop");
+    expect(getSavedPrTargetBase("srv-1", "/repo", "feat/pay")).toBe("release/v2");
+    expect(getSavedPrTargetBase("srv-2", "/repo", "feat/login")).toBeNull();
+
+    // Ignoring self-targeting branch
+    savePrTargetBase("srv-1", "/repo", "feat/login", "feat/login");
+    expect(getSavedPrTargetBase("srv-1", "/repo", "feat/login")).toBe("develop");
   });
 });

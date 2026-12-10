@@ -12,6 +12,46 @@ use crate::connection::ConnectionManager;
 use crate::core::{AppError, FileEntry, ReadBinaryFileResult, ReadFileResult, Result, WriteFileResult};
 use crate::sftp::file_entry::{from_dir_entry, sort_file_entries};
 
+pub(crate) fn is_sftp_transport_error(err: &AppError) -> bool {
+    match err {
+        AppError::Connection(_) => true,
+        AppError::Sftp(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            // Any SFTP Status packet from remote sshd proves the SFTP channel is alive;
+            // local validation/size/conflict errors also do not indicate a dead session.
+            if lower.contains("statuscode")
+                || lower.contains("status {")
+                || lower.contains("no such file")
+                || lower.contains("not found")
+                || lower.contains("permission denied")
+                || lower.contains("already exists")
+                || lower.contains("conflict detected")
+                || lower.contains("exceeds maximum")
+                || lower.contains("cannot overwrite directory")
+                || lower.contains("not a directory")
+                || lower.contains("is a directory")
+                || lower.contains("failed to decode base64")
+            {
+                return false;
+            }
+            lower.contains("channel")
+                || lower.contains("closed")
+                || lower.contains("eof")
+                || lower.contains("broken pipe")
+                || lower.contains("connection")
+                || lower.contains("reset")
+                || lower.contains("timed out")
+                || lower.contains("timeout")
+                || lower.contains("disconnect")
+                || lower.contains("failed to initialize sftp")
+                || lower.contains("failed to request sftp")
+                || lower.contains("io(")
+                || lower.contains("io error")
+        }
+        _ => false,
+    }
+}
+
 pub struct SftpService {
     connection: Arc<ConnectionManager>,
     sessions: Arc<RwLock<HashMap<String, Arc<SftpSession>>>>,
@@ -94,14 +134,15 @@ impl SftpService {
     pub async fn read_dir(&self, server_id: &str, path: &str) -> Result<Vec<FileEntry>> {
         match self.do_read_dir(server_id, path).await {
             Ok(entries) => Ok(entries),
-            Err(e) => {
+            Err(e) if is_sftp_transport_error(&e) => {
                 warn!(
-                    "SFTP read_dir failed on server {} for path {}: {:?}. Invalidating cached session and retrying...",
+                    "SFTP read_dir transport failure on server {} for path {}: {:?}. Resetting SFTP session and retrying...",
                     server_id, path, e
                 );
                 self.close_session(server_id).await;
                 self.do_read_dir(server_id, path).await
             }
+            Err(e) => Err(e),
         }
     }
 
@@ -186,14 +227,15 @@ impl SftpService {
     pub async fn read_file(&self, server_id: &str, path: &str) -> Result<ReadFileResult> {
         match self.do_read_file(server_id, path).await {
             Ok(res) => Ok(res),
-            Err(e) => {
+            Err(e) if is_sftp_transport_error(&e) => {
                 warn!(
-                    "SFTP read_file failed on server {} for path {}: {:?}. Invalidating cached session and retrying...",
+                    "SFTP read_file transport failure on server {} for path {}: {:?}. Resetting SFTP session and retrying...",
                     server_id, path, e
                 );
                 self.close_session(server_id).await;
                 self.do_read_file(server_id, path).await
             }
+            Err(e) => Err(e),
         }
     }
 
@@ -246,14 +288,15 @@ impl SftpService {
     pub async fn read_binary_raw(&self, server_id: &str, path: &str) -> Result<Vec<u8>> {
         match self.do_read_binary_raw(server_id, path).await {
             Ok(res) => Ok(res),
-            Err(e) => {
+            Err(e) if is_sftp_transport_error(&e) => {
                 warn!(
-                    "SFTP read_binary_raw failed on server {} for path {}: {:?}. Invalidating cached session and retrying...",
+                    "SFTP read_binary_raw transport failure on server {} for path {}: {:?}. Resetting SFTP session and retrying...",
                     server_id, path, e
                 );
                 self.close_session(server_id).await;
                 self.do_read_binary_raw(server_id, path).await
             }
+            Err(e) => Err(e),
         }
     }
 
@@ -290,14 +333,15 @@ impl SftpService {
     pub async fn read_binary_file(&self, server_id: &str, path: &str) -> Result<ReadBinaryFileResult> {
         match self.do_read_binary_file(server_id, path).await {
             Ok(res) => Ok(res),
-            Err(e) => {
+            Err(e) if is_sftp_transport_error(&e) => {
                 warn!(
-                    "SFTP read_binary_file failed on server {} for path {}: {:?}. Invalidating cached session and retrying...",
+                    "SFTP read_binary_file transport failure on server {} for path {}: {:?}. Resetting SFTP session and retrying...",
                     server_id, path, e
                 );
                 self.close_session(server_id).await;
                 self.do_read_binary_file(server_id, path).await
             }
+            Err(e) => Err(e),
         }
     }
 
@@ -349,8 +393,10 @@ impl SftpService {
         data_base64: &str,
     ) -> Result<()> {
         let res = self.do_write_binary_file(server_id, path, data_base64).await;
-        if res.is_err() {
-            self.close_session(server_id).await;
+        if let Err(ref e) = res {
+            if is_sftp_transport_error(e) {
+                self.close_session(server_id).await;
+            }
         }
         res
     }
@@ -394,8 +440,10 @@ impl SftpService {
         expected_mtime: Option<u64>,
     ) -> Result<WriteFileResult> {
         let res = self.do_write_file(server_id, path, content, expected_mtime).await;
-        if res.is_err() {
-            self.close_session(server_id).await;
+        if let Err(ref e) = res {
+            if is_sftp_transport_error(e) {
+                self.close_session(server_id).await;
+            }
         }
         res
     }
@@ -471,8 +519,10 @@ impl SftpService {
         }
         .await;
 
-        if res.is_err() {
-            self.close_session(server_id).await;
+        if let Err(ref e) = res {
+            if is_sftp_transport_error(e) {
+                self.close_session(server_id).await;
+            }
         }
         res
     }
@@ -488,8 +538,10 @@ impl SftpService {
         }
         .await;
 
-        if res.is_err() {
-            self.close_session(server_id).await;
+        if let Err(ref e) = res {
+            if is_sftp_transport_error(e) {
+                self.close_session(server_id).await;
+            }
         }
         res
     }
@@ -505,8 +557,10 @@ impl SftpService {
         }
         .await;
 
-        if res.is_err() {
-            self.close_session(server_id).await;
+        if let Err(ref e) = res {
+            if is_sftp_transport_error(e) {
+                self.close_session(server_id).await;
+            }
         }
         res
     }
@@ -526,8 +580,10 @@ impl SftpService {
         }
         .await;
 
-        if res.is_err() {
-            self.close_session(server_id).await;
+        if let Err(ref e) = res {
+            if is_sftp_transport_error(e) {
+                self.close_session(server_id).await;
+            }
         }
         res
     }
@@ -575,8 +631,10 @@ impl SftpService {
 
     pub async fn trash(&self, server_id: &str, path: &str) -> Result<String> {
         let res = self.do_trash(server_id, path).await;
-        if res.is_err() {
-            self.close_session(server_id).await;
+        if let Err(ref e) = res {
+            if is_sftp_transport_error(e) {
+                self.close_session(server_id).await;
+            }
         }
         res
     }
@@ -662,14 +720,15 @@ impl SftpService {
     pub async fn stat(&self, server_id: &str, path: &str) -> Result<FileEntry> {
         match self.do_stat(server_id, path).await {
             Ok(entry) => Ok(entry),
-            Err(e) => {
+            Err(e) if is_sftp_transport_error(&e) => {
                 warn!(
-                    "SFTP stat failed on server {} for path {}: {:?}. Invalidating cached session and retrying...",
+                    "SFTP stat transport failure on server {} for path {}: {:?}. Resetting SFTP session and retrying...",
                     server_id, path, e
                 );
                 self.close_session(server_id).await;
                 self.do_stat(server_id, path).await
             }
+            Err(e) => Err(e),
         }
     }
 

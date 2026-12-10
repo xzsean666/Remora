@@ -144,7 +144,8 @@ interface GitState {
     serverId: string,
     repoPath: string,
     baseBranch?: string,
-    doFetch?: boolean
+    doFetch?: boolean,
+    strictBase?: boolean
   ) => Promise<GitPrPreviewResult | null>;
   submitPr: (params: {
     serverId: string;
@@ -183,6 +184,76 @@ function areStringArraysEqual(a: string[], b: string[]): boolean {
     if (a[i] !== b[i]) return false;
   }
   return true;
+}
+
+const PR_TARGET_BASE_STORAGE_KEY = "remora_pr_target_base_v1";
+const MAX_PR_TARGET_HISTORY = 100;
+
+interface PrTargetMemoryEntry {
+  base: string;
+  updatedAt: number;
+}
+
+function buildPrTargetKey(serverId: string, repoPath: string, currentBranch: string): string {
+  return `${serverId}::${repoPath}::${currentBranch}`;
+}
+
+export function getSavedPrTargetBase(
+  serverId: string,
+  repoPath: string,
+  currentBranch: string
+): string | null {
+  if (!serverId || !repoPath || !currentBranch || typeof localStorage === "undefined") {
+    return null;
+  }
+  try {
+    const raw = localStorage.getItem(PR_TARGET_BASE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, PrTargetMemoryEntry | string>;
+    const entry = parsed[buildPrTargetKey(serverId, repoPath, currentBranch)];
+    const base = typeof entry === "string" ? entry : entry?.base;
+    if (!base || base === currentBranch) return null;
+    return base;
+  } catch {
+    return null;
+  }
+}
+
+export function savePrTargetBase(
+  serverId: string,
+  repoPath: string,
+  currentBranch: string,
+  baseBranch: string
+): void {
+  const cleanBase = baseBranch.trim();
+  if (
+    !serverId ||
+    !repoPath ||
+    !currentBranch ||
+    !cleanBase ||
+    cleanBase === currentBranch ||
+    typeof localStorage === "undefined"
+  ) {
+    return;
+  }
+  try {
+    const raw = localStorage.getItem(PR_TARGET_BASE_STORAGE_KEY);
+    const map: Record<string, PrTargetMemoryEntry> = raw ? JSON.parse(raw) : {};
+    const key = buildPrTargetKey(serverId, repoPath, currentBranch);
+    map[key] = { base: cleanBase, updatedAt: Date.now() };
+
+    const entries = Object.entries(map);
+    if (entries.length > MAX_PR_TARGET_HISTORY) {
+      entries.sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
+      const trimmed: Record<string, PrTargetMemoryEntry> = {};
+      for (const [k, v] of entries.slice(0, MAX_PR_TARGET_HISTORY)) {
+        trimmed[k] = v;
+      }
+      localStorage.setItem(PR_TARGET_BASE_STORAGE_KEY, JSON.stringify(trimmed));
+    } else {
+      localStorage.setItem(PR_TARGET_BASE_STORAGE_KEY, JSON.stringify(map));
+    }
+  } catch {}
 }
 
 let fetchStatusSeq = 0;
@@ -721,14 +792,20 @@ export const useGitStore = create<GitState>((set, get) => ({
     serverId: string,
     repoPath: string,
     baseBranch?: string,
-    doFetch: boolean = true
+    doFetch: boolean = true,
+    strictBase: boolean = true
   ) => {
     const seq = ++prPreviewSeq;
     const expectedRepoKey = `${serverId}::${repoPath}`;
     set({ prPreviewLoading: true, prPreviewError: null });
     try {
-      const preview = await gitGetPrPreview(serverId, repoPath, baseBranch, doFetch);
-      if (seq !== prPreviewSeq || get().activeRepoKey !== expectedRepoKey) {
+      const preview = await gitGetPrPreview(serverId, repoPath, baseBranch, doFetch, strictBase);
+      const curRepoKey = get().activeRepoKey;
+      const ft = useFileTreeStore.getState();
+      const repoStillMatches = curRepoKey
+        ? curRepoKey === expectedRepoKey
+        : !ft.rootPath || (ft.currentServerId === serverId && ft.rootPath === repoPath);
+      if (seq !== prPreviewSeq || !repoStillMatches) {
         return null;
       }
       if (preview.error) {
@@ -746,7 +823,12 @@ export const useGitStore = create<GitState>((set, get) => ({
       });
       return preview;
     } catch (err: any) {
-      if (seq !== prPreviewSeq || get().activeRepoKey !== expectedRepoKey) {
+      const curRepoKey = get().activeRepoKey;
+      const ft = useFileTreeStore.getState();
+      const repoStillMatches = curRepoKey
+        ? curRepoKey === expectedRepoKey
+        : !ft.rootPath || (ft.currentServerId === serverId && ft.rootPath === repoPath);
+      if (seq !== prPreviewSeq || !repoStillMatches) {
         return null;
       }
       set({

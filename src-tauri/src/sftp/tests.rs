@@ -138,4 +138,32 @@ mod cases {
         let re_encoded = BASE64_STANDARD.encode(&decoded);
         assert_eq!(re_encoded, png_base64);
     }
+
+    #[test]
+    fn test_is_sftp_transport_error_distinguishes_protocol_from_transport() {
+        use crate::core::AppError;
+        use crate::sftp::service::is_sftp_transport_error;
+
+        // File/protocol errors must NOT tear down shared SFTP sessions
+        assert!(!is_sftp_transport_error(&AppError::Sftp(
+            "Failed to open file /missing.txt: Status { status_code: NoSuchFile }".to_string()
+        )));
+        assert!(!is_sftp_transport_error(&AppError::Sftp(
+            "Conflict detected: remote file modified".to_string()
+        )));
+        assert!(!is_sftp_transport_error(&AppError::Sftp(
+            "File size (60 MB) exceeds maximum preview limit".to_string()
+        )));
+
+        // Transport/channel errors SHOULD reset the SFTP session
+        assert!(is_sftp_transport_error(&AppError::Connection(
+            "SSH channel closed".to_string()
+        )));
+        assert!(is_sftp_transport_error(&AppError::Sftp(
+            "Failed to read directory /: channel closed".to_string()
+        )));
+        assert!(is_sftp_transport_error(&AppError::Sftp(
+            "Failed to initialize SFTP session: UnexpectedEof".to_string()
+        )));
+    }
 }

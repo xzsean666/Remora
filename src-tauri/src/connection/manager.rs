@@ -6,7 +6,9 @@ use tauri::Emitter;
 use tokio::sync::{Mutex, RwLock, Semaphore};
 use tracing::{error, info, warn};
 use russh::client::Handle;
-use crate::connection::client_handler::{verify_host_key, ClientHandler, HostKeyInfo, HostKeyPolicy};
+use crate::connection::client_handler::{
+    verify_host_key, ClientHandler, HostKeyInfo, HostKeyPolicy, PooledHandle,
+};
 use crate::connection::state::ConnectionState;
 use crate::core::{AppError, AuthType, Result, ServerConfig};
 
@@ -25,6 +27,8 @@ pub struct ConnectionSession {
     pub state: Arc<RwLock<ConnectionState>>,
     pub handle: Arc<RwLock<Option<Arc<Handle<ClientHandler>>>>>,
     pub jump_handle: Arc<RwLock<Option<Arc<Handle<ClientHandler>>>>>,
+    pub handles: Arc<RwLock<Vec<PooledHandle>>>,
+    pub overflow_lock: Arc<Mutex<()>>,
     pub active_generation: Arc<AtomicU64>,
     pub next_generation: Arc<AtomicU64>,
 }
@@ -79,7 +83,8 @@ pub fn parse_jump_host_spec(raw: &str, default_username: &str) -> Result<(String
     Ok((user.to_string(), host, port))
 }
 
-const MAX_CONCURRENT_EXEC_PER_SERVER: usize = 3;
+const MAX_CONCURRENT_EXEC_PER_SERVER: usize = 4;
+const MAX_POOLED_HANDLES_PER_SERVER: usize = 8;
 
 #[derive(Clone)]
 pub struct ConnectionManager {
@@ -213,6 +218,8 @@ impl ConnectionManager {
         conn_gen: u64,
         active_gen_arc: Arc<AtomicU64>,
         jump_stream: Option<russh::ChannelStream<russh::client::Msg>>,
+        pool_handles: Option<Arc<RwLock<Vec<PooledHandle>>>>,
+        preserve_state_on_error: bool,
     ) -> Result<(Handle<ClientHandler>, HostKeyInfo)> {
         let config = Arc::new(russh::client::Config {
             nodelay: true,
@@ -221,7 +228,7 @@ impl ConnectionManager {
             ..Default::default()
         });
 
-        let handler = ClientHandler::new(
+        let mut handler = ClientHandler::new(
             server.id.clone(),
             state_arc.clone(),
             handle_arc,
@@ -229,6 +236,9 @@ impl ConnectionManager {
             active_gen_arc,
             policy,
         );
+        if let Some(pool) = pool_handles {
+            handler = handler.with_pool(pool);
+        }
         let observed_key_ref = handler.observed_key.clone();
         let mismatch_ref = handler.key_mismatch.clone();
         let addr = format!("{}:{}", server.host, server.port);
@@ -253,9 +263,11 @@ impl ConnectionManager {
                         "HOST_KEY_MISMATCH|{}|{}|{}|{}|{}",
                         server.host, server.port, offered.algorithm, expected, offered.fingerprint
                     );
-                    *state_arc.write().await = ConnectionState::Failed {
-                        error: err_msg.clone(),
-                    };
+                    if !preserve_state_on_error {
+                        *state_arc.write().await = ConnectionState::Failed {
+                            error: err_msg.clone(),
+                        };
+                    }
                     return Err(AppError::Security(err_msg));
                 }
 
@@ -269,22 +281,28 @@ impl ConnectionManager {
                             "HOST_KEY_UNVERIFIED|{}|{}|{}|{}",
                             server.host, server.port, offered.algorithm, offered.fingerprint
                         );
-                        *state_arc.write().await = ConnectionState::Disconnected;
+                        if !preserve_state_on_error {
+                            *state_arc.write().await = ConnectionState::Disconnected;
+                        }
                         return Err(AppError::Security(err_msg));
                     }
                 }
 
                 let err_msg = format!("SSH TCP connect failed: {}", e);
-                *state_arc.write().await = ConnectionState::Failed {
-                    error: err_msg.clone(),
-                };
+                if !preserve_state_on_error {
+                    *state_arc.write().await = ConnectionState::Failed {
+                        error: err_msg.clone(),
+                    };
+                }
                 return Err(AppError::Connection(err_msg));
             }
             Err(_) => {
                 let err_msg = "SSH connection timed out".to_string();
-                *state_arc.write().await = ConnectionState::Failed {
-                    error: err_msg.clone(),
-                };
+                if !preserve_state_on_error {
+                    *state_arc.write().await = ConnectionState::Failed {
+                        error: err_msg.clone(),
+                    };
+                }
                 return Err(AppError::Connection(err_msg));
             }
         };
@@ -298,16 +316,25 @@ impl ConnectionManager {
                 fingerprint: String::new(),
             });
 
-        let auth_res = Self::authenticate_handle(&mut handle, server, secret, &state_arc).await?;
+        let auth_res = Self::authenticate_handle(
+            &mut handle,
+            server,
+            secret,
+            &state_arc,
+            preserve_state_on_error,
+        )
+        .await?;
         match auth_res {
             russh::client::AuthResult::Success => Ok((handle, verified_info)),
             other => {
                 let err_msg = format!("SSH authentication rejected: {:?}", other);
                 warn!("{}", err_msg);
                 let _ = handle.disconnect(russh::Disconnect::ByApplication, "", "").await;
-                *state_arc.write().await = ConnectionState::Failed {
-                    error: err_msg.clone(),
-                };
+                if !preserve_state_on_error {
+                    *state_arc.write().await = ConnectionState::Failed {
+                        error: err_msg.clone(),
+                    };
+                }
                 Err(AppError::Connection(err_msg))
             }
         }
@@ -318,6 +345,7 @@ impl ConnectionManager {
         server: &ServerConfig,
         secret: Option<&str>,
         session_state_arc: &Arc<RwLock<ConnectionState>>,
+        preserve_state_on_error: bool,
     ) -> Result<russh::client::AuthResult> {
         let auth_res = match server.auth_type {
             AuthType::Password => {
@@ -332,9 +360,11 @@ impl ConnectionManager {
                             Err(e) => {
                                 let err_msg = format!("Failed to decode private key: {}", e);
                                 warn!("{}", err_msg);
-                                *session_state_arc.write().await = ConnectionState::Failed {
-                                    error: err_msg.clone(),
-                                };
+                                if !preserve_state_on_error {
+                                    *session_state_arc.write().await = ConnectionState::Failed {
+                                        error: err_msg.clone(),
+                                    };
+                                }
                                 return Err(AppError::Security(err_msg));
                             }
                         }
@@ -349,9 +379,11 @@ impl ConnectionManager {
                                     e
                                 );
                                 warn!("{}", err_msg);
-                                *session_state_arc.write().await = ConnectionState::Failed {
-                                    error: err_msg.clone(),
-                                };
+                                if !preserve_state_on_error {
+                                    *session_state_arc.write().await = ConnectionState::Failed {
+                                        error: err_msg.clone(),
+                                    };
+                                }
                                 return Err(AppError::Security(err_msg));
                             }
                         }
@@ -362,9 +394,11 @@ impl ConnectionManager {
                         .await
                 } else {
                     let err_msg = "Private key path or content not specified".to_string();
-                    *session_state_arc.write().await = ConnectionState::Failed {
-                        error: err_msg.clone(),
-                    };
+                    if !preserve_state_on_error {
+                        *session_state_arc.write().await = ConnectionState::Failed {
+                            error: err_msg.clone(),
+                        };
+                    }
                     return Err(AppError::Security(err_msg));
                 }
             }
@@ -469,6 +503,55 @@ impl ConnectionManager {
         })
     }
 
+    async fn open_jump_tunnel(
+        jump_spec: &JumpServerSpec,
+        target_name: &str,
+        target_host: &str,
+        target_port: u16,
+    ) -> Result<(Arc<Handle<ClientHandler>>, russh::ChannelStream<russh::client::Msg>)> {
+        info!(
+            "Connecting through ProxyJump host {}:{} for target {}",
+            jump_spec.server.host, jump_spec.server.port, target_name
+        );
+        let jump_state = Arc::new(RwLock::new(ConnectionState::Connecting));
+        let jump_hdl_slot = Arc::new(RwLock::new(None));
+        let jump_gen_arc = Arc::new(AtomicU64::new(1));
+        let (jh, _) = Self::connect_and_auth_raw(
+            &jump_spec.server,
+            jump_spec.secret.as_deref(),
+            jump_spec.policy.clone(),
+            jump_state,
+            jump_hdl_slot,
+            1,
+            jump_gen_arc,
+            None,
+            None,
+            true,
+        )
+        .await
+        .map_err(|e| AppError::Connection(format!("ProxyJump ({}) failed: {}", jump_spec.server.host, e)))?;
+
+        let channel = tokio::time::timeout(
+            Duration::from_secs(12),
+            jh.channel_open_direct_tcpip(
+                target_host.to_string(),
+                target_port as u32,
+                "127.0.0.1",
+                0,
+            ),
+        )
+        .await
+        .map_err(|_| AppError::Connection("ProxyJump direct-tcpip channel timed out".into()))?
+        .map_err(|e| {
+            AppError::Connection(format!(
+                "ProxyJump failed to forward to {}:{}: {}",
+                target_host, target_port, e
+            ))
+        })?;
+
+        Ok((Arc::new(jh), channel.into_stream()))
+    }
+
     pub async fn connect_with_jump_opts(
         &self,
         server: &ServerConfig,
@@ -488,11 +571,11 @@ impl ConnectionManager {
                 let mut existing = existing_lock.write().await;
                 let is_connected = *existing.state.read().await == ConnectionState::Connected;
                 let has_live_handle = existing
-                    .handle
+                    .handles
                     .read()
                     .await
-                    .as_ref()
-                    .is_some_and(|h| !h.is_closed());
+                    .iter()
+                    .any(|p| !p.handle.is_closed());
                 let same_endpoint = existing.server.host == server.host
                     && existing.server.port == server.port
                     && existing.server.username == server.username
@@ -529,7 +612,7 @@ impl ConnectionManager {
         let jump_handle_arc: Arc<RwLock<Option<Arc<Handle<ClientHandler>>>>> =
             Arc::new(RwLock::new(None));
 
-        // Preserve any active handle while attempting new connect so a failed connect
+        // Preserve any active handles while attempting new connect so a failed connect
         // does not destroy an active session prematurely; register session if missing.
         {
             let mut sessions = self.sessions.write().await;
@@ -550,6 +633,8 @@ impl ConnectionManager {
                     state: state_arc.clone(),
                     handle: handle_arc.clone(),
                     jump_handle: jump_handle_arc.clone(),
+                    handles: Arc::new(RwLock::new(Vec::new())),
+                    overflow_lock: Arc::new(Mutex::new(())),
                     active_generation: Arc::new(AtomicU64::new(0)),
                     next_generation: Arc::new(AtomicU64::new(0)),
                 }));
@@ -557,13 +642,14 @@ impl ConnectionManager {
             }
         }
 
-        let (session_state_arc, session_handle_arc, active_gen_arc, conn_gen) = {
+        let (session_state_arc, session_handle_arc, session_handles_arc, active_gen_arc, conn_gen) = {
             let sessions = self.sessions.read().await;
             let session = sessions.get(&server.id).unwrap().read().await;
             let gen = session.next_generation.fetch_add(1, Ordering::SeqCst) + 1;
             (
                 session.state.clone(),
                 session.handle.clone(),
+                session.handles.clone(),
                 session.active_generation.clone(),
                 gen,
             )
@@ -574,46 +660,10 @@ impl ConnectionManager {
         let mut jump_stream: Option<russh::ChannelStream<russh::client::Msg>> = None;
 
         if let Some(ref jump_spec) = jump {
-            info!(
-                "Connecting through ProxyJump host {}:{} for target {}",
-                jump_spec.server.host, jump_spec.server.port, server.name
-            );
-            let jump_state = Arc::new(RwLock::new(ConnectionState::Connecting));
-            let jump_hdl_slot = Arc::new(RwLock::new(None));
-            let jump_gen_arc = Arc::new(AtomicU64::new(1));
-            let (jh, _) = Self::connect_and_auth_raw(
-                &jump_spec.server,
-                jump_spec.secret.as_deref(),
-                jump_spec.policy.clone(),
-                jump_state.clone(),
-                jump_hdl_slot,
-                1,
-                jump_gen_arc,
-                None,
-            )
-            .await
-            .map_err(|e| {
-                let err_msg = format!("ProxyJump ({}) failed: {}", jump_spec.server.host, e);
-                AppError::Connection(err_msg)
-            })?;
-
-            let channel = tokio::time::timeout(
-                Duration::from_secs(12),
-                jh.channel_open_direct_tcpip(
-                    server.host.clone(),
-                    server.port as u32,
-                    "127.0.0.1",
-                    0,
-                ),
-            )
-            .await
-            .map_err(|_| AppError::Connection("ProxyJump direct-tcpip channel timed out".into()))?
-            .map_err(|e| {
-                AppError::Connection(format!("ProxyJump failed to forward to {}:{}: {}", server.host, server.port, e))
-            })?;
-
-            jump_stream = Some(channel.into_stream());
-            new_jump_handle = Some(Arc::new(jh));
+            let (jh, stream) =
+                Self::open_jump_tunnel(jump_spec, &server.name, &server.host, server.port).await?;
+            jump_stream = Some(stream);
+            new_jump_handle = Some(jh);
         }
 
         info!("Connecting to SSH server {} at {}:{}", server.name, server.host, server.port);
@@ -626,6 +676,8 @@ impl ConnectionManager {
             conn_gen,
             active_gen_arc,
             jump_stream,
+            Some(session_handles_arc),
+            false,
         )
         .await
         {
@@ -647,22 +699,43 @@ impl ConnectionManager {
             updated_server.host_key_fingerprint = Some(verified_info.fingerprint.clone());
         }
 
-        let (old_handle, old_jump_handle) = {
+        let primary_arc = Arc::new(handle);
+        let pooled_entry = PooledHandle {
+            id: conn_gen,
+            handle: primary_arc.clone(),
+            jump_handle: new_jump_handle.clone(),
+        };
+
+        let (old_handles, old_handle, old_jump_handle) = {
             let sessions = self.sessions.read().await;
             let session_lock = sessions.get(&server.id).unwrap();
             let mut session = session_lock.write().await;
             session.server = updated_server;
             session.active_generation.store(conn_gen, Ordering::SeqCst);
             *session.state.write().await = ConnectionState::Connected;
-            let prev_h = session.handle.write().await.replace(Arc::new(handle));
+            let prev_handles = std::mem::replace(
+                &mut *session.handles.write().await,
+                vec![pooled_entry],
+            );
+            let prev_h = session.handle.write().await.replace(primary_arc);
             let mut jg = session.jump_handle.write().await;
             let prev_jh = match new_jump_handle {
                 Some(nj) => jg.replace(nj),
                 None => jg.take(),
             };
-            (prev_h, prev_jh)
+            (prev_handles, prev_h, prev_jh)
         };
 
+        for prev in old_handles {
+            if !prev.handle.is_closed() {
+                let _ = prev.handle.disconnect(russh::Disconnect::ByApplication, "", "").await;
+            }
+            if let Some(jh) = prev.jump_handle {
+                if !jh.is_closed() {
+                    let _ = jh.disconnect(russh::Disconnect::ByApplication, "", "").await;
+                }
+            }
+        }
         if let Some(prev) = old_handle {
             if !prev.is_closed() {
                 let _ = prev.disconnect(russh::Disconnect::ByApplication, "", "").await;
@@ -678,25 +751,40 @@ impl ConnectionManager {
     }
 
     pub async fn disconnect(&self, server_id: &str) -> Result<()> {
-        let (old_handle, old_jump) = {
+        let (old_handles, old_handle, old_jump) = {
             let mut sessions = self.sessions.write().await;
             if let Some(session_lock) = sessions.remove(server_id) {
                 let session = session_lock.read().await;
                 session.active_generation.store(0, Ordering::SeqCst);
                 *session.state.write().await = ConnectionState::Disconnected;
+                let pooled = std::mem::take(&mut *session.handles.write().await);
                 let h = session.handle.write().await.take();
                 let jh = session.jump_handle.write().await.take();
-                (h, jh)
+                (pooled, h, jh)
             } else {
-                (None, None)
+                (Vec::new(), None, None)
             }
         };
 
+        for entry in old_handles {
+            if !entry.handle.is_closed() {
+                let _ = entry.handle.disconnect(russh::Disconnect::ByApplication, "", "").await;
+            }
+            if let Some(jh) = entry.jump_handle {
+                if !jh.is_closed() {
+                    let _ = jh.disconnect(russh::Disconnect::ByApplication, "", "").await;
+                }
+            }
+        }
         if let Some(handle) = old_handle {
-            let _ = handle.disconnect(russh::Disconnect::ByApplication, "", "").await;
+            if !handle.is_closed() {
+                let _ = handle.disconnect(russh::Disconnect::ByApplication, "", "").await;
+            }
         }
         if let Some(jh) = old_jump {
-            let _ = jh.disconnect(russh::Disconnect::ByApplication, "", "").await;
+            if !jh.is_closed() {
+                let _ = jh.disconnect(russh::Disconnect::ByApplication, "", "").await;
+            }
         }
         Ok(())
     }
@@ -710,106 +798,346 @@ impl ConnectionManager {
         Ok(rtt.max(1))
     }
 
-    pub async fn get_active_handle(&self, server_id: &str) -> Result<Arc<Handle<ClientHandler>>> {
-        let handle_opt = {
+    async fn prune_closed_handles(&self, server_id: &str) -> Result<Vec<PooledHandle>> {
+        let (handles_arc, handle_arc, state_arc) = {
             let sessions = self.sessions.read().await;
             let session_lock = sessions.get(server_id).ok_or_else(|| {
                 AppError::Connection(format!("Server {} not connected", server_id))
             })?;
             let session = session_lock.read().await;
-            let guard = session.handle.read().await;
-            guard.clone()
+            (session.handles.clone(), session.handle.clone(), session.state.clone())
         };
 
-        let handle = handle_opt.ok_or_else(|| {
-            AppError::Connection(format!("Server {} handle is not active", server_id))
-        })?;
+        let has_closed = {
+            let list = handles_arc.read().await;
+            list.iter().any(|p| p.handle.is_closed())
+        };
 
-        if handle.is_closed() {
-            self.clear_closed_handle(server_id).await;
-            return Err(AppError::Connection(format!(
-                "SSH connection for {} has terminated",
-                server_id
-            )));
+        if !has_closed {
+            return Ok(handles_arc.read().await.clone());
         }
 
-        Ok(handle)
+        let (surviving, removed_jumps) = {
+            let mut list = handles_arc.write().await;
+            let mut jumps = Vec::new();
+            let mut kept = Vec::with_capacity(list.len());
+            for entry in list.drain(..) {
+                if entry.handle.is_closed() {
+                    if let Some(jh) = entry.jump_handle {
+                        jumps.push(jh);
+                    }
+                } else {
+                    kept.push(entry);
+                }
+            }
+            *list = kept.clone();
+            (kept, jumps)
+        };
+
+        for jh in removed_jumps {
+            if !jh.is_closed() {
+                let _ = jh.disconnect(russh::Disconnect::ByApplication, "", "").await;
+            }
+        }
+
+        if surviving.is_empty() {
+            *handle_arc.write().await = None;
+            *state_arc.write().await = ConnectionState::Disconnected;
+        } else {
+            *handle_arc.write().await = surviving.first().map(|p| p.handle.clone());
+        }
+
+        Ok(surviving)
     }
 
-    async fn clear_closed_handle(&self, server_id: &str) {
-        let sessions = self.sessions.read().await;
-        if let Some(session_lock) = sessions.get(server_id) {
+    pub async fn has_live_handle(&self, server_id: &str) -> bool {
+        self.prune_closed_handles(server_id)
+            .await
+            .is_ok_and(|list| !list.is_empty())
+    }
+
+    pub async fn get_active_handle(&self, server_id: &str) -> Result<Arc<Handle<ClientHandler>>> {
+        let live = self.prune_closed_handles(server_id).await?;
+        live.first().map(|p| p.handle.clone()).ok_or_else(|| {
+            AppError::Connection(format!("SSH connection for {} has terminated", server_id))
+        })
+    }
+
+    async fn remove_handle_by_id(&self, server_id: &str, handle_id: u64) {
+        let (handles_arc, handle_arc, state_arc) = {
+            let sessions = self.sessions.read().await;
+            let Some(session_lock) = sessions.get(server_id) else {
+                return;
+            };
             let session = session_lock.read().await;
-            let mut guard = session.handle.write().await;
-            if guard.as_ref().is_some_and(|h| h.is_closed()) {
-                *guard = None;
-                *session.state.write().await = ConnectionState::Disconnected;
+            (session.handles.clone(), session.handle.clone(), session.state.clone())
+        };
+
+        let (removed_entry, primary_opt, pool_empty) = {
+            let mut list = handles_arc.write().await;
+            let removed = list
+                .iter()
+                .position(|p| p.id == handle_id)
+                .map(|idx| list.remove(idx));
+            (removed, list.first().map(|p| p.handle.clone()), list.is_empty())
+        };
+
+        if let Some(entry) = removed_entry {
+            if !entry.handle.is_closed() {
+                let _ = entry.handle.disconnect(russh::Disconnect::ByApplication, "", "").await;
             }
+            if let Some(jh) = entry.jump_handle {
+                if !jh.is_closed() {
+                    let _ = jh.disconnect(russh::Disconnect::ByApplication, "", "").await;
+                }
+            }
+        }
+
+        *handle_arc.write().await = primary_opt;
+        if pool_empty {
+            *state_arc.write().await = ConnectionState::Disconnected;
         }
     }
 
     /// Clears a wedged or broken handle even if `handle.is_closed()` has not flipped yet,
-    /// ensuring the next reconnect attempt creates a fresh SSH session.
+    /// without tearing down other healthy pooled handles for the same server.
     pub async fn invalidate_handle_if_same(
         &self,
         server_id: &str,
         dead_handle: &Arc<Handle<ClientHandler>>,
     ) {
-        let sessions = self.sessions.read().await;
-        if let Some(session_lock) = sessions.get(server_id) {
+        let target_id = {
+            let sessions = self.sessions.read().await;
+            let Some(session_lock) = sessions.get(server_id) else {
+                return;
+            };
             let session = session_lock.read().await;
-            let mut guard = session.handle.write().await;
-            if guard.as_ref().is_some_and(|h| Arc::ptr_eq(h, dead_handle)) {
-                *guard = None;
-                *session.state.write().await = ConnectionState::Disconnected;
-            }
+            let list = session.handles.read().await;
+            list.iter()
+                .find(|p| Arc::ptr_eq(&p.handle, dead_handle))
+                .map(|p| p.id)
+        };
+
+        if let Some(id) = target_id {
+            self.remove_handle_by_id(server_id, id).await;
         }
     }
 
-    pub async fn open_channel(&self, server_id: &str) -> Result<russh::Channel<russh::client::Msg>> {
-        // Retrieve Arc<Handle> and immediately release all locks BEFORE awaiting channel_open_session.
-        // This guarantees channel multiplexing is lock-free across SFTP, Terminal, and Git commands.
-        let handle = self.get_active_handle(server_id).await?;
-        let retry_delays_ms = [120u64, 300u64];
+    async fn get_or_open_overflow_handle(
+        &self,
+        server_id: &str,
+        tried_ids: &[u64],
+    ) -> Result<PooledHandle> {
+        let overflow_lock = {
+            let sessions = self.sessions.read().await;
+            let session_lock = sessions.get(server_id).ok_or_else(|| {
+                AppError::Connection(format!("Server {} not connected", server_id))
+            })?;
+            let session = session_lock.read().await;
+            session.overflow_lock.clone()
+        };
+        let _guard = overflow_lock.lock().await;
 
-        for attempt in 0..=retry_delays_ms.len() {
-            match tokio::time::timeout(Duration::from_secs(15), handle.channel_open_session()).await
-            {
+        let live = self.prune_closed_handles(server_id).await?;
+        if let Some(existing_untried) = live.iter().find(|p| !tried_ids.contains(&p.id)) {
+            return Ok(existing_untried.clone());
+        }
+        if live.len() >= MAX_POOLED_HANDLES_PER_SERVER {
+            return Err(AppError::Internal(format!(
+                "Reached maximum pooled SSH connections ({}) for server {}",
+                MAX_POOLED_HANDLES_PER_SERVER, server_id
+            )));
+        }
+
+        let (
+            server,
+            secret,
+            jump,
+            state_arc,
+            handle_arc,
+            handles_arc,
+            active_gen_arc,
+            conn_gen,
+        ) = {
+            let sessions = self.sessions.read().await;
+            let session_lock = sessions.get(server_id).ok_or_else(|| {
+                AppError::Connection(format!("Server {} not connected", server_id))
+            })?;
+            let session = session_lock.read().await;
+            let gen = session.next_generation.fetch_add(1, Ordering::SeqCst) + 1;
+            (
+                session.server.clone(),
+                session.secret.clone(),
+                session.jump.clone(),
+                session.state.clone(),
+                session.handle.clone(),
+                session.handles.clone(),
+                session.active_generation.clone(),
+                gen,
+            )
+        };
+
+        let policy = match server.host_key_fingerprint {
+            Some(ref fp) => HostKeyPolicy::Strict {
+                expected_fingerprint: Some(fp.clone()),
+            },
+            None => HostKeyPolicy::TrustOnFirstUse {
+                expected_fingerprint: None,
+            },
+        };
+
+        let mut new_jump_handle: Option<Arc<Handle<ClientHandler>>> = None;
+        let mut jump_stream: Option<russh::ChannelStream<russh::client::Msg>> = None;
+        if let Some(ref jump_spec) = jump {
+            let (jh, stream) =
+                Self::open_jump_tunnel(jump_spec, &server.name, &server.host, server.port).await?;
+            jump_stream = Some(stream);
+            new_jump_handle = Some(jh);
+        }
+
+        info!(
+            "Opening overflow SSH connection #{} for server {} (existing handles saturated)",
+            conn_gen, server.name
+        );
+
+        let (handle, _) = match Self::connect_and_auth_raw(
+            &server,
+            secret.as_deref(),
+            policy,
+            state_arc,
+            handle_arc,
+            conn_gen,
+            active_gen_arc,
+            jump_stream,
+            Some(handles_arc.clone()),
+            true,
+        )
+        .await
+        {
+            Ok(pair) => pair,
+            Err(e) => {
+                if let Some(jh) = new_jump_handle {
+                    let _ = jh.disconnect(russh::Disconnect::ByApplication, "", "").await;
+                }
+                return Err(e);
+            }
+        };
+
+        let pooled = PooledHandle {
+            id: conn_gen,
+            handle: Arc::new(handle),
+            jump_handle: new_jump_handle,
+        };
+        handles_arc.write().await.push(pooled.clone());
+        Ok(pooled)
+    }
+
+    pub async fn open_channel(&self, server_id: &str) -> Result<russh::Channel<russh::client::Msg>> {
+        // Retrieve live pooled handles and release all locks BEFORE awaiting channel_open_session.
+        // If an existing handle hits OpenSSH MaxSessions (ChannelOpenFailure), preserve it so
+        // earlier windows/terminals stay alive, and route new channels to an overflow connection.
+        let live_handles = self.prune_closed_handles(server_id).await?;
+        if live_handles.is_empty() {
+            return Err(AppError::Connection(format!(
+                "Server {} handle is not active",
+                server_id
+            )));
+        }
+
+        let mut tried_ids = Vec::with_capacity(live_handles.len());
+        let mut saw_channel_open_failure = false;
+        let mut last_err: Option<AppError> = None;
+
+        for pooled in &live_handles {
+            tried_ids.push(pooled.id);
+            match tokio::time::timeout(Duration::from_secs(15), pooled.handle.channel_open_session()).await {
                 Ok(Ok(ch)) => return Ok(ch),
-                Ok(Err(e)) => {
-                    let is_transient_open_failure = matches!(e, russh::Error::ChannelOpenFailure(_));
-                    if !handle.is_closed()
-                        && is_transient_open_failure
-                        && attempt < retry_delays_ms.len()
-                    {
+                Ok(Err(russh::Error::ChannelOpenFailure(reason))) => {
+                    if pooled.handle.is_closed() {
+                        self.remove_handle_by_id(server_id, pooled.id).await;
+                        last_err = Some(AppError::Connection(format!(
+                            "SSH connection closed while opening channel: {:?}",
+                            reason
+                        )));
+                    } else {
                         warn!(
-                            "Transient SSH channel open failure for {} (attempt {}): {}. Retrying...",
-                            server_id,
-                            attempt + 1,
-                            e
+                            "SSH handle #{} for {} reached channel capacity ({:?}); preserving existing sessions and trying overflow",
+                            pooled.id, server_id, reason
                         );
-                        tokio::time::sleep(Duration::from_millis(retry_delays_ms[attempt])).await;
-                        continue;
+                        saw_channel_open_failure = true;
+                        last_err = Some(AppError::Internal(format!(
+                            "SSH channel capacity reached ({:?})",
+                            reason
+                        )));
                     }
-                    self.invalidate_handle_if_same(server_id, &handle).await;
-                    return Err(AppError::Connection(format!(
+                }
+                Ok(Err(e)) => {
+                    self.remove_handle_by_id(server_id, pooled.id).await;
+                    last_err = Some(AppError::Connection(format!(
                         "Failed to open SSH channel: {}",
                         e
                     )));
                 }
                 Err(_) => {
-                    self.invalidate_handle_if_same(server_id, &handle).await;
-                    return Err(AppError::Connection(
+                    self.remove_handle_by_id(server_id, pooled.id).await;
+                    last_err = Some(AppError::Connection(
                         "SSH channel open timed out after 15s. Remote host or connection may be temporarily busy.".to_string(),
                     ));
                 }
             }
         }
 
-        self.invalidate_handle_if_same(server_id, &handle).await;
-        Err(AppError::Connection(
-            "Failed to open SSH channel after retries".to_string(),
-        ))
+        if saw_channel_open_failure {
+            match self.get_or_open_overflow_handle(server_id, &tried_ids).await {
+                Ok(overflow) => {
+                    match tokio::time::timeout(
+                        Duration::from_secs(15),
+                        overflow.handle.channel_open_session(),
+                    )
+                    .await
+                    {
+                        Ok(Ok(ch)) => return Ok(ch),
+                        Ok(Err(e)) => {
+                            if !matches!(e, russh::Error::ChannelOpenFailure(_))
+                                || overflow.handle.is_closed()
+                            {
+                                self.remove_handle_by_id(server_id, overflow.id).await;
+                            }
+                            let msg = format!("Failed to open SSH channel on overflow connection: {}", e);
+                            return Err(if self.has_live_handle(server_id).await {
+                                AppError::Internal(msg)
+                            } else {
+                                AppError::Connection(msg)
+                            });
+                        }
+                        Err(_) => {
+                            self.remove_handle_by_id(server_id, overflow.id).await;
+                            let msg = "Overflow SSH channel open timed out after 15s".to_string();
+                            return Err(if self.has_live_handle(server_id).await {
+                                AppError::Internal(msg)
+                            } else {
+                                AppError::Connection(msg)
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    let msg = format!(
+                        "SSH channel limit reached on existing connection and overflow connection failed: {}",
+                        e
+                    );
+                    return Err(if self.has_live_handle(server_id).await {
+                        AppError::Internal(msg)
+                    } else {
+                        AppError::Connection(msg)
+                    });
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| {
+            AppError::Connection("Failed to open SSH channel".to_string())
+        }))
     }
 
     pub async fn reconnect(

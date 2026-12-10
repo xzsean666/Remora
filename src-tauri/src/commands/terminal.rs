@@ -49,22 +49,30 @@ pub async fn terminal_open(
     match first_try {
         Ok(backend_id) => Ok(backend_id),
         Err(e) => {
-            tracing::warn!(
-                "First attempt to open terminal failed for {}: {}, attempting to reconnect SSH server and retry...",
-                server_id, e
-            );
-            do_connect_server_with_opts(&server_id, None, true, &state, Some(&app)).await?;
-            let retry_cfg = TerminalOpenConfig {
-                cols,
-                rows,
-                initial_dir,
-                remote_proxy: proxy,
-                remote_no_proxy: no_proxy,
-            };
-            state
-                .terminal
-                .open(&server_id, retry_cfg, on_data, Some(app))
-                .await
+            if !state.connection.has_live_handle(&server_id).await {
+                tracing::warn!(
+                    "First attempt to open terminal failed for {} with no live SSH handle ({}), reconnecting SSH server and retrying...",
+                    server_id, e
+                );
+                do_connect_server_with_opts(&server_id, None, false, &state, Some(&app)).await?;
+                let retry_cfg = TerminalOpenConfig {
+                    cols,
+                    rows,
+                    initial_dir,
+                    remote_proxy: proxy,
+                    remote_no_proxy: no_proxy,
+                };
+                state
+                    .terminal
+                    .open(&server_id, retry_cfg, on_data, Some(app))
+                    .await
+            } else {
+                tracing::warn!(
+                    "Terminal open failed for {} while existing SSH connections remain active: {}",
+                    server_id, e
+                );
+                Err(e)
+            }
         }
     }
 }
