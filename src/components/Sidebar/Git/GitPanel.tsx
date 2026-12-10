@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useState, useRef } from "react";
 import {
   GitBranch,
+  GitPullRequest,
   RefreshCw,
   FileCode,
   Eye,
@@ -40,6 +41,7 @@ import { useEditorStore } from "../../../stores/editorStore";
 import { useLayoutStore } from "../../../stores/layoutStore";
 import { BranchSwitchModal } from "./BranchSwitchModal";
 import { AiConfigModal } from "./AiConfigModal";
+import { CreatePrModal } from "./CreatePrModal";
 import { copyTextToClipboard } from "../../../utils/clipboard";
 import { getGitFileHead, safeInvoke } from "../../../utils/tauriBridge";
 
@@ -102,6 +104,7 @@ export const GitPanel: React.FC = () => {
   const { isMobile, setMobileTab, setTerminalOpen } = useLayoutStore();
 
   const [isBranchModalOpen, setIsBranchModalOpen] = useState(false);
+  const [isPrModalOpen, setIsPrModalOpen] = useState(false);
   const [isAiModalOpen, setIsAiModalOpen] = useState(false);
   const [isGhMenuOpen, setIsGhMenuOpen] = useState(false);
   const [actionSuccessMsg, setActionSuccessMsg] = useState<string | null>(null);
@@ -442,6 +445,17 @@ export const GitPanel: React.FC = () => {
                     <ChevronDown className="w-3 h-3" />
                   </div>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsPrModalOpen(true)}
+                  disabled={!currentBranch || currentBranch === "HEAD"}
+                  className="px-2 py-1 rounded bg-emerald-950/50 hover:bg-emerald-900/70 border border-emerald-700/60 hover:border-emerald-500 text-xs font-medium text-emerald-200 flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex-shrink-0 shadow-2xs"
+                  title="发起 Pull Request、AI 生成 PR 描述并检测已合入提交"
+                >
+                  <GitPullRequest className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>PR</span>
+                </button>
               </div>
 
               {/* Remote Upstream & Sync Status Card */}
@@ -655,15 +669,20 @@ export const GitPanel: React.FC = () => {
 
             {/* Error Banner */}
             {error && (
-              <div className="p-2 m-2 rounded bg-red-950/40 border border-red-800/60 text-red-300 text-[11px] flex items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1.5 truncate">
-                  <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-red-400" />
-                  <span className="truncate">{error}</span>
+              <div
+                className="p-2 m-2 rounded bg-red-950/40 border border-red-800/60 text-red-300 text-[11px] flex items-start justify-between gap-1.5"
+                title={error}
+              >
+                <div className="flex items-start gap-1.5 min-w-0">
+                  <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-red-400 mt-0.5" />
+                  <span className="break-words line-clamp-3 leading-relaxed select-text">
+                    {error}
+                  </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => useGitStore.setState({ error: null })}
-                  className="text-red-400 hover:text-white"
+                  className="text-red-400 hover:text-white flex-shrink-0 mt-0.5 cursor-pointer"
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -1468,6 +1487,13 @@ export const GitPanel: React.FC = () => {
       <BranchSwitchModal
         isOpen={isBranchModalOpen}
         onClose={() => setIsBranchModalOpen(false)}
+      />
+
+      {/* Create Pull Request Modal */}
+      <CreatePrModal
+        isOpen={isPrModalOpen}
+        onClose={() => setIsPrModalOpen(false)}
+        onOpenAiConfig={() => setIsAiModalOpen(true)}
       />
 
       {/* AI Config Modal */}

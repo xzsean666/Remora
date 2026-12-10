@@ -94,6 +94,7 @@
 | **TASK-083** | 跨平台系统剪贴板文件复制修复与复制成功反馈优化 (Cross-Platform OS Clipboard File Copy Fix & Toast Feedback) | TASK-079, TASK-082 | **DONE** | `docs/AI/tasks/TASK-083.md` |
 | **TASK-084** | 升级 AI Commit 引擎支持 NVIDIA AI API (NIM) 与 Nemotron 3.5 模型预设并消除 WebView CORS 阻塞 | TASK-060, TASK-063, TASK-082 | **DONE** | `docs/AI/tasks/TASK-084.md` |
 | **TASK-085** | 全面工程审计加固与成熟 Remote IDE 核心能力全量升级（ProxyJump/端口转发/SSH导入/Merge Diff/大纲/命令面板/跨文件替换/终端分屏搜索/Vitest单测） | TASK-082 ~ TASK-084 | **DONE** | `docs/AI/tasks/TASK-085.md` |
+| **TASK-086** | Git 分支 PR 工作流、AI PR 内容生成、已合入 Commit 检测及 SSH 通道断连自愈修复 | TASK-045, TASK-060, TASK-084, TASK-085 | **DONE** | `docs/AI/tasks/TASK-086.md` |
 
 ---
 
@@ -108,6 +109,8 @@
 ---
 
 ## 3. 项目执行总结
+
+- **TASK-086** 圆满完成：Git 分支 PR 工作流、AI PR 内容生成、已合入 Commit 检测及 SSH 通道断连自愈修复。核心落地：1) 抽离共享远端代理导出工具 (`core/shell.rs`)，新增 `commands/git_pr.rs` 提供 `git_get_pr_preview` 与 `gh_create_or_update_pr`（支持自动识别默认分支、目标分支切换、Base64 安全传参、自动 Push + 创建/更新 Draft PR）；2) 结合 `git cherry` 补丁等价检测与 `gh pr list --state all --json ...commits`，精准区分待 PR 提交与通过 Merge/Rebase/Squash 已合入目标分支的提交及关联 PR 编号；3) 新增 `aiPrService.ts` 与 `CreatePrModal.tsx`，支持 AI 一键生成 PR 标题与 Markdown 描述、PR 模板感知及编辑/预览切换；4) 在 `ConnectionManager` 增加每服务器 `exec` 并发信号量限流、`open_channel` 瞬态 `ChannelOpenFailure` 退避重试、失效句柄强制清理 (`invalidate_handle_if_same`) 与 Git 命令自动重连恢复，彻底解决 `Failed to open SSH channel` 持续报错且刷新无法恢复的缺陷。
 
 - **TASK-085** 圆满完成：全面工程审计加固与成熟 Remote IDE 核心能力全量升级。核心落地五大模块：1) **SSH 网络与配置生态**：新增 `~/.ssh/config` 解析与一键批量导入、`ProxyJump` (`-J`) 跳板机隧道直连、`PortForwardManager` 端口转发与远端监听端口探测、`ssh_ping` RTT 延迟显示与 `auto_start`；2) **底层可靠性与传输原子化**：SFTP/Transfer 增加单飞会话锁、`sftp_read_binary_raw` 原生二进制 IPC 流、`.remora.part` 原子下载与 `transfer_retry` 重试、全后台命令 `ensure_server_connected` 自动续连及 PTY 前导空格防历史污染；3) **IDE 编辑器与导航升级**：`@codemirror/merge` Diff 视图接入 Git 与冲突弹窗、模块级 `Compartment` 配置、编辑器分屏、Breadcrumb 面包屑、Explorer `OutlineSection` 符号大纲、`QuickOpenModal`（文件 / `>` 命令面板 / `@` 符号跳转）、`LF/CRLF` 切换、保存修剪行尾空格、`settingsStore` 设置面板以及跨文件搜索替换；4) **终端增强**：集成 `@xterm/addon-search` 历史搜索与零 PTY 重建的原生终端分屏；5) **测试与验证全通过**：`cargo test` 68 项单元测试 + 1 项 E2E 测试全绿、`vitest` 2 文件 16 项前端单元测试全通过、`tsc --noEmit` 与 `pnpm build` 0 报错且 `dist/` 零密钥泄露。
 

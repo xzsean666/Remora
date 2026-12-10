@@ -7,7 +7,7 @@ use tauri::ipc::Channel as TauriChannel;
 use tauri::Emitter;
 use tracing::{info, warn};
 use crate::connection::ConnectionManager;
-use crate::core::{shell_quote, shell_quote_path, AppError, Result};
+use crate::core::{build_proxy_export_cmd, shell_quote_path, AppError, Result};
 
 pub struct TerminalOpenConfig {
     pub cols: u32,
@@ -24,9 +24,6 @@ pub struct TerminalSession {
     write_half: Arc<Mutex<russh::ChannelWriteHalf<Msg>>>,
 }
 
-pub const DEFAULT_NO_PROXY: &str =
-    "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,172.17.0.0/16,172.18.0.0/16,172.19.0.0/16,172.20.0.0/16,192.168.0.0/16,*.local,.internal,host.docker.internal";
-
 impl TerminalSession {
     /// Builds the shell startup command sequence for directory switching and remote proxy injection.
     pub fn build_startup_cmd(
@@ -37,31 +34,9 @@ impl TerminalSession {
         let mut parts = Vec::new();
         let mut proxy_display = None;
 
-        if let Some(proxy) = remote_proxy {
-            let trimmed = proxy.replace(['\r', '\n', '\0'], "");
-            let trimmed = trimmed.trim();
-            if !trimmed.is_empty() {
-                let proxy_url = if !trimmed.contains("://") {
-                    format!("http://{}", trimmed)
-                } else {
-                    trimmed.to_string()
-                };
-                let quoted_url = shell_quote(&proxy_url);
-                proxy_display = Some(quoted_url.clone());
-
-                let no_proxy_raw = remote_no_proxy
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(DEFAULT_NO_PROXY);
-                let clean_no_proxy = no_proxy_raw.replace(['\r', '\n', '\0'], "");
-                let quoted_no_proxy = shell_quote(clean_no_proxy.trim());
-
-                parts.push(format!(
-                    "export http_proxy={url} https_proxy={url} all_proxy={url} HTTP_PROXY={url} HTTPS_PROXY={url} ALL_PROXY={url} no_proxy={no_proxy} NO_PROXY={no_proxy}",
-                    url = quoted_url,
-                    no_proxy = quoted_no_proxy
-                ));
-            }
+        if let Some((export_cmd, quoted_url)) = build_proxy_export_cmd(remote_proxy, remote_no_proxy) {
+            proxy_display = Some(quoted_url);
+            parts.push(export_cmd);
         }
 
         if let Some(dir) = initial_dir {

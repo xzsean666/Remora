@@ -1,9 +1,41 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use tauri::State;
-use crate::commands::ssh::ensure_server_connected;
+use crate::commands::ssh::{do_connect_server_with_opts, ensure_server_connected};
 use crate::core::{shell_quote, shell_quote_path, validate_git_ref, AppError, Result};
 use crate::AppState;
+
+/// Executes a remote Git/GitHub CLI command and automatically performs one forced SSH
+/// reconnect + retry when the underlying SSH channel/session fails.
+pub(crate) async fn exec_git_command_with_reconnect(
+    server_id: &str,
+    cmd: &str,
+    timeout: std::time::Duration,
+    state: &AppState,
+    app: Option<&tauri::AppHandle>,
+) -> Result<String> {
+    ensure_server_connected(server_id, state, app).await?;
+    match state
+        .connection
+        .exec_command_with_timeout(server_id, cmd, timeout)
+        .await
+    {
+        Ok(out) => Ok(out),
+        Err(AppError::Connection(first_err)) => {
+            tracing::warn!(
+                "Git SSH exec failed for server {} ({}), attempting forced reconnect and retry",
+                server_id,
+                first_err
+            );
+            do_connect_server_with_opts(server_id, None, true, state, app).await?;
+            state
+                .connection
+                .exec_command_with_timeout(server_id, cmd, timeout)
+                .await
+        }
+        Err(other) => Err(other),
+    }
+}
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct GitFileChange {
@@ -300,9 +332,6 @@ pub async fn git_get_status(
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<GitStatusResult> {
-    if let Err(e) = ensure_server_connected(&server_id, &state, Some(&app)).await {
-        return Ok(empty_git_status_result(Some(e.to_string())));
-    }
     let quoted_path = shell_quote_path(&repo_path);
     // Prefer --ignored=matching so large ignored directories (node_modules, target, etc.)
     // emit a single directory line instead of tens of thousands of child paths, while
@@ -373,10 +402,14 @@ fi"#,
         path = quoted_path
     );
 
-    let output = match state
-        .connection
-        .exec_command_with_timeout(&server_id, &cmd, std::time::Duration::from_secs(20))
-        .await
+    let output = match exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(20),
+        &state,
+        Some(&app),
+    )
+    .await
     {
         Ok(out) => out,
         Err(e) => {
@@ -435,7 +468,6 @@ pub async fn git_checkout(
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<String> {
-    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let cmd = build_git_checkout_command(
         &repo_path,
         &branch,
@@ -443,7 +475,14 @@ pub async fn git_checkout(
         is_remote.unwrap_or(false),
     )?;
 
-    state.connection.exec_command(&server_id, &cmd).await
+    exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(10),
+        &state,
+        Some(&app),
+    )
+    .await
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -518,22 +557,14 @@ pub async fn gh_get_auth_status(
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<GhAuthStatus> {
-    if let Err(e) = ensure_server_connected(&server_id, &state, Some(&app)).await {
-        return Ok(GhAuthStatus {
-            is_installed: false,
-            active_account: None,
-            accounts: Vec::new(),
-            error: Some(e.to_string()),
-        });
-    }
-    let output = match state
-        .connection
-        .exec_command_with_timeout(
-            &server_id,
-            "gh auth status 2>&1",
-            std::time::Duration::from_secs(10),
-        )
-        .await
+    let output = match exec_git_command_with_reconnect(
+        &server_id,
+        "gh auth status 2>&1",
+        std::time::Duration::from_secs(10),
+        &state,
+        Some(&app),
+    )
+    .await
     {
         Ok(out) => out,
         Err(e) => {
@@ -556,7 +587,6 @@ pub async fn gh_switch_account(
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<GhAuthStatus> {
-    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let safe_username: String = username
         .chars()
         .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
@@ -568,10 +598,14 @@ pub async fn gh_switch_account(
     }
 
     let cmd = format!("gh auth switch --user {} 2>&1", shell_quote(&safe_username));
-    let _ = state
-        .connection
-        .exec_command_with_timeout(&server_id, &cmd, std::time::Duration::from_secs(10))
-        .await?;
+    let _ = exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(10),
+        &state,
+        Some(&app),
+    )
+    .await?;
 
     gh_get_auth_status(server_id, state, app).await
 }
@@ -584,7 +618,6 @@ pub async fn git_get_diff(
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<String> {
-    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let safe_file = sanitize_git_file_arg(&file_path)?;
     let quoted_file = shell_quote(&safe_file);
@@ -594,7 +627,14 @@ pub async fn git_get_diff(
         file = quoted_file
     );
 
-    state.connection.exec_command(&server_id, &cmd).await
+    exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(10),
+        &state,
+        Some(&app),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -605,7 +645,6 @@ pub async fn git_get_file_head(
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<String> {
-    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let safe_file = sanitize_git_file_arg(&file_path)?;
     let spec = format!("HEAD:{}", safe_file.trim_start_matches("./"));
@@ -614,7 +653,14 @@ pub async fn git_get_file_head(
         quoted_path,
         shell_quote(&spec)
     );
-    state.connection.exec_command(&server_id, &cmd).await
+    exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(10),
+        &state,
+        Some(&app),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -625,7 +671,6 @@ pub async fn git_stage(
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<()> {
-    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let cmd = match file_path {
         Some(ref fp) if fp.trim() != "." => {
@@ -634,10 +679,14 @@ pub async fn git_stage(
         }
         _ => format!("git -C {} add -A", quoted_path),
     };
-    state
-        .connection
-        .exec_command_with_timeout(&server_id, &cmd, std::time::Duration::from_secs(10))
-        .await?;
+    exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(10),
+        &state,
+        Some(&app),
+    )
+    .await?;
     Ok(())
 }
 
@@ -649,7 +698,6 @@ pub async fn git_unstage(
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<()> {
-    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let cmd = match file_path {
         Some(ref fp) if fp.trim() != "." => {
@@ -666,10 +714,14 @@ pub async fn git_unstage(
             p = quoted_path
         ),
     };
-    state
-        .connection
-        .exec_command_with_timeout(&server_id, &cmd, std::time::Duration::from_secs(10))
-        .await?;
+    exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(10),
+        &state,
+        Some(&app),
+    )
+    .await?;
     Ok(())
 }
 
@@ -682,7 +734,6 @@ pub async fn git_discard(
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<()> {
-    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let safe_file = sanitize_git_file_arg(&file_path)?;
     let quoted_file = shell_quote(&safe_file);
@@ -699,10 +750,14 @@ pub async fn git_discard(
             f = quoted_file
         )
     };
-    state
-        .connection
-        .exec_command_with_timeout(&server_id, &cmd, std::time::Duration::from_secs(10))
-        .await?;
+    exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(10),
+        &state,
+        Some(&app),
+    )
+    .await?;
     Ok(())
 }
 
@@ -715,7 +770,6 @@ pub async fn git_commit(
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<String> {
-    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     if message.trim().is_empty() {
         return Err(AppError::InvalidArgument(
             "Commit message cannot be empty".to_string(),
@@ -762,10 +816,14 @@ fi
         b64 = b64_msg
     );
 
-    let output = state
-        .connection
-        .exec_command_with_timeout(&server_id, &cmd, std::time::Duration::from_secs(15))
-        .await?;
+    let output = exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(15),
+        &state,
+        Some(&app),
+    )
+    .await?;
 
     if let Some(pos) = output.find("===REMORA_GIT_ERR:") {
         let err_detail = output[..pos].trim();
@@ -786,7 +844,6 @@ pub async fn git_push(
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<String> {
-    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let cmd = format!(
         r#"
@@ -803,10 +860,14 @@ fi
 "#,
         path = quoted_path
     );
-    let output = state
-        .connection
-        .exec_command_with_timeout(&server_id, &cmd, std::time::Duration::from_secs(35))
-        .await?;
+    let output = exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(35),
+        &state,
+        Some(&app),
+    )
+    .await?;
 
     if let Some(pos) = output.find("===REMORA_GIT_ERR:") {
         let err_detail = output[..pos].trim();
@@ -827,7 +888,6 @@ pub async fn git_pull(
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<String> {
-    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let cmd = format!(
         r#"
@@ -839,10 +899,14 @@ fi
 "#,
         path = quoted_path
     );
-    let output = state
-        .connection
-        .exec_command_with_timeout(&server_id, &cmd, std::time::Duration::from_secs(35))
-        .await?;
+    let output = exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(35),
+        &state,
+        Some(&app),
+    )
+    .await?;
 
     if let Some(pos) = output.find("===REMORA_GIT_ERR:") {
         let err_detail = output[..pos].trim();
@@ -863,7 +927,6 @@ pub async fn git_sync(
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<String> {
-    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let cmd = format!(
         r#"
@@ -886,10 +949,14 @@ fi
 "#,
         path = quoted_path
     );
-    let output = state
-        .connection
-        .exec_command_with_timeout(&server_id, &cmd, std::time::Duration::from_secs(45))
-        .await?;
+    let output = exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(45),
+        &state,
+        Some(&app),
+    )
+    .await?;
 
     if let Some(pos) = output.find("===REMORA_GIT_ERR:") {
         let err_detail = output[..pos].trim();
@@ -910,7 +977,6 @@ pub async fn git_get_summary_diff(
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<String> {
-    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let cmd = format!(
         r#"echo "===STATUS==="
@@ -935,10 +1001,14 @@ else
 fi"#,
         path = quoted_path
     );
-    state
-        .connection
-        .exec_command_with_timeout(&server_id, &cmd, std::time::Duration::from_secs(10))
-        .await
+    exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(10),
+        &state,
+        Some(&app),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -948,7 +1018,6 @@ pub async fn git_fetch(
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<String> {
-    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let cmd = format!(
         r#"
@@ -960,10 +1029,14 @@ fi
 "#,
         path = quoted_path
     );
-    let output = state
-        .connection
-        .exec_command_with_timeout(&server_id, &cmd, std::time::Duration::from_secs(20))
-        .await?;
+    let output = exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(20),
+        &state,
+        Some(&app),
+    )
+    .await?;
 
     if let Some(pos) = output.find("===REMORA_GIT_ERR:") {
         let err_detail = output[..pos].trim();
@@ -985,7 +1058,6 @@ pub async fn git_show_commit(
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<String> {
-    ensure_server_connected(&server_id, &state, Some(&app)).await?;
     let quoted_path = shell_quote_path(&repo_path);
     let valid_hash = validate_git_ref(&commit_hash)?;
     let cmd = format!(
@@ -993,10 +1065,14 @@ pub async fn git_show_commit(
         path = quoted_path,
         hash = shell_quote(&valid_hash)
     );
-    state
-        .connection
-        .exec_command_with_timeout(&server_id, &cmd, std::time::Duration::from_secs(10))
-        .await
+    exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(10),
+        &state,
+        Some(&app),
+    )
+    .await
 }
 
 #[cfg(test)]

@@ -15,6 +15,10 @@ import {
   gitStage,
   gitUnstage,
   gitDiscard,
+  GitPrPreviewResult,
+  GitPrActionResult,
+  gitGetPrPreview,
+  ghCreateOrUpdatePr,
 } from "../utils/tauriBridge";
 import { useFileTreeStore } from "./fileTreeStore";
 import { useConnectionStore } from "./connectionStore";
@@ -99,6 +103,12 @@ interface GitState {
   operatingAction: GitOperationType;
   aiGenerating: boolean;
 
+  // Pull Request workflow
+  prPreview: GitPrPreviewResult | null;
+  prPreviewLoading: boolean;
+  prPreviewError: string | null;
+  prSubmitting: boolean;
+
   setCommitMessage: (msg: string) => void;
   setCommitLang: (lang: "en" | "zh") => void;
   resetStatus: () => void;
@@ -128,6 +138,25 @@ interface GitState {
   pullChanges: (serverId: string, repoPath: string) => Promise<void>;
   syncChanges: (serverId: string, repoPath: string) => Promise<void>;
   generateAiCommit: (serverId: string, repoPath: string) => Promise<void>;
+
+  // PR actions
+  fetchPrPreview: (
+    serverId: string,
+    repoPath: string,
+    baseBranch?: string,
+    doFetch?: boolean
+  ) => Promise<GitPrPreviewResult | null>;
+  submitPr: (params: {
+    serverId: string;
+    repoPath: string;
+    baseBranch: string;
+    title: string;
+    body: string;
+    draft?: boolean;
+    autoPush?: boolean;
+    existingPrNumber?: number | null;
+  }) => Promise<GitPrActionResult>;
+  clearPrPreview: () => void;
 }
 
 function areGitChangesEqual(a: GitFileChange[], b: GitFileChange[]): boolean {
@@ -157,6 +186,7 @@ function areStringArraysEqual(a: string[], b: string[]): boolean {
 }
 
 let fetchStatusSeq = 0;
+let prPreviewSeq = 0;
 
 function buildGitLookupMaps(changes: GitFileChange[], ignored: string[]) {
   const changeMap: Record<string, GitFileChange> = {};
@@ -222,6 +252,11 @@ export const useGitStore = create<GitState>((set, get) => ({
   operatingAction: null,
   aiGenerating: false,
 
+  prPreview: null,
+  prPreviewLoading: false,
+  prPreviewError: null,
+  prSubmitting: false,
+
   setCommitMessage: (msg: string) => set({ commitMessage: msg }),
 
   setCommitLang: (lang: "en" | "zh") => {
@@ -231,6 +266,7 @@ export const useGitStore = create<GitState>((set, get) => ({
 
   resetStatus: () => {
     fetchStatusSeq += 1;
+    prPreviewSeq += 1;
     set({
       isRepo: false,
       activeRepoKey: null,
@@ -250,6 +286,10 @@ export const useGitStore = create<GitState>((set, get) => ({
       recentCommits: [],
       loading: false,
       error: null,
+      prPreview: null,
+      prPreviewLoading: false,
+      prPreviewError: null,
+      prSubmitting: false,
     });
   },
 
@@ -270,6 +310,7 @@ export const useGitStore = create<GitState>((set, get) => ({
     const isSameRepo = get().activeRepoKey === repoKey;
 
     if (!isSameRepo) {
+      prPreviewSeq += 1;
       set({
         isRepo: false,
         activeRepoKey: repoKey,
@@ -289,6 +330,8 @@ export const useGitStore = create<GitState>((set, get) => ({
         recentCommits: [],
         loading: true,
         error: null,
+        prPreview: null,
+        prPreviewError: null,
       });
     } else {
       set({ loading: true, error: null });
@@ -672,5 +715,77 @@ export const useGitStore = create<GitState>((set, get) => ({
         aiGenerating: false,
       });
     }
+  },
+
+  fetchPrPreview: async (
+    serverId: string,
+    repoPath: string,
+    baseBranch?: string,
+    doFetch: boolean = true
+  ) => {
+    const seq = ++prPreviewSeq;
+    const expectedRepoKey = `${serverId}::${repoPath}`;
+    set({ prPreviewLoading: true, prPreviewError: null });
+    try {
+      const preview = await gitGetPrPreview(serverId, repoPath, baseBranch, doFetch);
+      if (seq !== prPreviewSeq || get().activeRepoKey !== expectedRepoKey) {
+        return null;
+      }
+      if (preview.error) {
+        set({
+          prPreview: preview,
+          prPreviewLoading: false,
+          prPreviewError: preview.error,
+        });
+        return preview;
+      }
+      set({
+        prPreview: preview,
+        prPreviewLoading: false,
+        prPreviewError: null,
+      });
+      return preview;
+    } catch (err: any) {
+      if (seq !== prPreviewSeq || get().activeRepoKey !== expectedRepoKey) {
+        return null;
+      }
+      set({
+        prPreviewLoading: false,
+        prPreviewError: formatErrorMessage(err) || "加载 PR 预览失败",
+      });
+      return null;
+    }
+  },
+
+  submitPr: async (params) => {
+    set({ prSubmitting: true, prPreviewError: null });
+    try {
+      const result = await ghCreateOrUpdatePr(params);
+      set({ prSubmitting: false });
+      await get().fetchStatus(params.serverId, params.repoPath);
+      await get().fetchPrPreview(
+        params.serverId,
+        params.repoPath,
+        params.baseBranch,
+        false
+      );
+      return result;
+    } catch (err: any) {
+      set({
+        prSubmitting: false,
+        prPreviewError: formatErrorMessage(err) || "创建/更新 PR 失败",
+      });
+      throw err;
+    }
+  },
+
+  clearPrPreview: () => {
+    prPreviewSeq += 1;
+    set({
+      prPreview: null,
+      prPreviewLoading: false,
+      prPreviewError: null,
+      prSubmitting: false,
+    });
   },
 }));

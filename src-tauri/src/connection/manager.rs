@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::Emitter;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, Semaphore};
 use tracing::{error, info, warn};
 use russh::client::Handle;
 use crate::connection::client_handler::{verify_host_key, ClientHandler, HostKeyInfo, HostKeyPolicy};
@@ -79,10 +79,13 @@ pub fn parse_jump_host_spec(raw: &str, default_username: &str) -> Result<(String
     Ok((user.to_string(), host, port))
 }
 
+const MAX_CONCURRENT_EXEC_PER_SERVER: usize = 3;
+
 #[derive(Clone)]
 pub struct ConnectionManager {
     sessions: Arc<RwLock<HashMap<String, Arc<RwLock<ConnectionSession>>>>>,
     connect_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
+    exec_semaphores: Arc<RwLock<HashMap<String, Arc<Semaphore>>>>,
     reconnecting: Arc<RwLock<HashSet<String>>>,
 }
 
@@ -105,8 +108,23 @@ impl ConnectionManager {
         Self {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             connect_locks: Arc::new(RwLock::new(HashMap::new())),
+            exec_semaphores: Arc::new(RwLock::new(HashMap::new())),
             reconnecting: Arc::new(RwLock::new(HashSet::new())),
         }
+    }
+
+    async fn get_exec_semaphore(&self, server_id: &str) -> Arc<Semaphore> {
+        {
+            let semaphores = self.exec_semaphores.read().await;
+            if let Some(sem) = semaphores.get(server_id) {
+                return sem.clone();
+            }
+        }
+        let mut semaphores = self.exec_semaphores.write().await;
+        semaphores
+            .entry(server_id.to_string())
+            .or_insert_with(|| Arc::new(Semaphore::new(MAX_CONCURRENT_EXEC_PER_SERVER)))
+            .clone()
     }
 
     async fn get_connect_lock(&self, server_id: &str) -> Arc<Mutex<()>> {
@@ -730,27 +748,68 @@ impl ConnectionManager {
         }
     }
 
+    /// Clears a wedged or broken handle even if `handle.is_closed()` has not flipped yet,
+    /// ensuring the next reconnect attempt creates a fresh SSH session.
+    pub async fn invalidate_handle_if_same(
+        &self,
+        server_id: &str,
+        dead_handle: &Arc<Handle<ClientHandler>>,
+    ) {
+        let sessions = self.sessions.read().await;
+        if let Some(session_lock) = sessions.get(server_id) {
+            let session = session_lock.read().await;
+            let mut guard = session.handle.write().await;
+            if guard.as_ref().is_some_and(|h| Arc::ptr_eq(h, dead_handle)) {
+                *guard = None;
+                *session.state.write().await = ConnectionState::Disconnected;
+            }
+        }
+    }
+
     pub async fn open_channel(&self, server_id: &str) -> Result<russh::Channel<russh::client::Msg>> {
         // Retrieve Arc<Handle> and immediately release all locks BEFORE awaiting channel_open_session.
         // This guarantees channel multiplexing is lock-free across SFTP, Terminal, and Git commands.
         let handle = self.get_active_handle(server_id).await?;
-        match tokio::time::timeout(Duration::from_secs(15), handle.channel_open_session()).await {
-            Ok(Ok(ch)) => Ok(ch),
-            Ok(Err(e)) => {
-                if handle.is_closed() {
-                    self.clear_closed_handle(server_id).await;
+        let retry_delays_ms = [120u64, 300u64];
+
+        for attempt in 0..=retry_delays_ms.len() {
+            match tokio::time::timeout(Duration::from_secs(15), handle.channel_open_session()).await
+            {
+                Ok(Ok(ch)) => return Ok(ch),
+                Ok(Err(e)) => {
+                    let is_transient_open_failure = matches!(e, russh::Error::ChannelOpenFailure(_));
+                    if !handle.is_closed()
+                        && is_transient_open_failure
+                        && attempt < retry_delays_ms.len()
+                    {
+                        warn!(
+                            "Transient SSH channel open failure for {} (attempt {}): {}. Retrying...",
+                            server_id,
+                            attempt + 1,
+                            e
+                        );
+                        tokio::time::sleep(Duration::from_millis(retry_delays_ms[attempt])).await;
+                        continue;
+                    }
+                    self.invalidate_handle_if_same(server_id, &handle).await;
+                    return Err(AppError::Connection(format!(
+                        "Failed to open SSH channel: {}",
+                        e
+                    )));
                 }
-                Err(AppError::Connection(format!("Failed to open SSH channel: {}", e)))
-            }
-            Err(_) => {
-                if handle.is_closed() {
-                    self.clear_closed_handle(server_id).await;
+                Err(_) => {
+                    self.invalidate_handle_if_same(server_id, &handle).await;
+                    return Err(AppError::Connection(
+                        "SSH channel open timed out after 15s. Remote host or connection may be temporarily busy.".to_string(),
+                    ));
                 }
-                Err(AppError::Connection(
-                    "SSH channel open timed out after 15s. Remote host or connection may be temporarily busy.".to_string(),
-                ))
             }
         }
+
+        self.invalidate_handle_if_same(server_id, &handle).await;
+        Err(AppError::Connection(
+            "Failed to open SSH channel after retries".to_string(),
+        ))
     }
 
     pub async fn reconnect(
@@ -895,6 +954,14 @@ impl ConnectionManager {
         command: &str,
         timeout_dur: Duration,
     ) -> Result<String> {
+        // Limit concurrent short-lived exec channels per server so polling + Git queries
+        // do not burst-saturate OpenSSH MaxSessions.
+        let _permit = self
+            .get_exec_semaphore(server_id)
+            .await
+            .acquire_owned()
+            .await
+            .map_err(|_| AppError::Connection("SSH exec semaphore closed".to_string()))?;
         let mut channel = self.open_channel(server_id).await?;
         channel
             .exec(true, command)

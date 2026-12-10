@@ -1,5 +1,43 @@
 use crate::core::{AppError, Result};
 
+pub const DEFAULT_NO_PROXY: &str =
+    "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,172.17.0.0/16,172.18.0.0/16,172.19.0.0/16,172.20.0.0/16,192.168.0.0/16,*.local,.internal,host.docker.internal";
+
+/// Builds a POSIX-safe `export http_proxy=... https_proxy=... no_proxy=...` snippet
+/// along with the quoted proxy URL for optional display.
+pub fn build_proxy_export_cmd(
+    remote_proxy: Option<&str>,
+    remote_no_proxy: Option<&str>,
+) -> Option<(String, String)> {
+    let proxy = remote_proxy?;
+    let trimmed = proxy.replace(['\r', '\n', '\0'], "");
+    let trimmed = trimmed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let proxy_url = if !trimmed.contains("://") {
+        format!("http://{}", trimmed)
+    } else {
+        trimmed.to_string()
+    };
+    let quoted_url = shell_quote(&proxy_url);
+
+    let no_proxy_raw = remote_no_proxy
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_NO_PROXY);
+    let clean_no_proxy = no_proxy_raw.replace(['\r', '\n', '\0'], "");
+    let quoted_no_proxy = shell_quote(clean_no_proxy.trim());
+
+    let export_cmd = format!(
+        "export http_proxy={url} https_proxy={url} all_proxy={url} HTTP_PROXY={url} HTTPS_PROXY={url} ALL_PROXY={url} no_proxy={no_proxy} NO_PROXY={no_proxy}",
+        url = quoted_url,
+        no_proxy = quoted_no_proxy
+    );
+    Some((export_cmd, quoted_url))
+}
+
 /// Escapes an arbitrary string safely for POSIX shells (`/bin/sh`, `bash`, `zsh`)
 /// using single-quote wrapping (`'...'`, replacing `'` with `'\''`).
 /// Null bytes are stripped so arguments cannot truncate C strings.

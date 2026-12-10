@@ -269,7 +269,7 @@ export function sanitizeAiCommitMessage(rawContent: string): string {
   return normalizedLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-function extractAiCommitContent(contentType: string, bodyText: string): string {
+export function extractRawAiResponseText(contentType: string, bodyText: string): string {
   let rawContent = "";
   let reasoningFallback = "";
   const isEventStream =
@@ -308,12 +308,88 @@ function extractAiCommitContent(contentType: string, bodyText: string): string {
     }
   }
 
+  return rawContent;
+}
+
+function extractAiCommitContent(contentType: string, bodyText: string): string {
+  const rawContent = extractRawAiResponseText(contentType, bodyText);
   const sanitized = rawContent ? sanitizeAiCommitMessage(rawContent) : "";
   if (!sanitized) {
     throw new Error("AI 未返回有效的 Commit 描述信息");
   }
 
   return sanitized;
+}
+
+export interface AiCompletionRequestOptions {
+  apiKey?: string;
+  baseUrl?: string;
+  model?: string;
+  maxTokens?: number;
+  temperature?: number;
+}
+
+/**
+ * Shared OpenAI-compatible chat completion helper with Keyring secret resolution,
+ * provider detection, and 400/422 reasoning parameter fallback.
+ */
+export async function requestAiChatCompletion(
+  messages: { role: string; content: string }[],
+  options: AiCompletionRequestOptions = {}
+): Promise<{ contentType: string; body: string; rawText: string }> {
+  const config = await loadAiConfigAsync();
+  const apiKey = (options.apiKey || config.apiKey).trim();
+  const rawBaseUrl = options.baseUrl || config.baseUrl || SELF_HOSTED_DEFAULT_BASE_URL;
+  const baseUrl = normalizeAiBaseUrl(rawBaseUrl);
+  const model = (options.model || config.model || SELF_HOSTED_DEFAULT_MODEL).trim();
+
+  if (!apiKey) {
+    throw new Error(
+      "未检测到 AI API Key。请点击 Source Control 面板的设置按钮填入 API Key（将安全保存在系统凭据库中）。"
+    );
+  }
+
+  const endpoint = `${baseUrl}/chat/completions`;
+  const provider = detectAiProvider(baseUrl);
+
+  const extraHeaders: Record<string, string> = {};
+  if (provider === "openrouter") {
+    extraHeaders["HTTP-Referer"] = "https://github.com/xzsean666/Remora";
+    extraHeaders["X-Title"] = "Remora Git Assistant";
+  }
+
+  const baseBody: Record<string, any> = {
+    model,
+    messages,
+    temperature: options.temperature ?? 0.2,
+    max_tokens: options.maxTokens ?? 1000,
+    stream: false,
+  };
+
+  const tunedBody: Record<string, any> = { ...baseBody };
+  if (provider === "openrouter") {
+    tunedBody.reasoning = { max_tokens: 0 };
+  } else {
+    tunedBody.reasoning_effort = "none";
+  }
+
+  let res = await sendAiHttpRequest(endpoint, apiKey, extraHeaders, tunedBody);
+
+  // Some NVIDIA NIM or strict OpenAI-compatible models reject reasoning suppression fields with 400/422.
+  if (res.status === 400 || res.status === 422) {
+    res = await sendAiHttpRequest(endpoint, apiKey, extraHeaders, baseBody);
+  }
+
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(formatAiHttpError(res.status, res.body));
+  }
+
+  const rawText = extractRawAiResponseText(res.contentType, res.body);
+  return {
+    contentType: res.contentType,
+    body: res.body,
+    rawText,
+  };
 }
 
 /**
@@ -377,21 +453,18 @@ export async function generateCommitMessage(
   summaryDiff: string,
   options: GenerateCommitOptions = {}
 ): Promise<string> {
-  const config = await loadAiConfigAsync();
-  const apiKey = (options.apiKey || config.apiKey).trim();
-  const rawBaseUrl = options.baseUrl || config.baseUrl || SELF_HOSTED_DEFAULT_BASE_URL;
-  const baseUrl = normalizeAiBaseUrl(rawBaseUrl);
-  const model = (options.model || config.model || SELF_HOSTED_DEFAULT_MODEL).trim();
   const language = options.language || getSavedCommitLang();
 
+  if (!summaryDiff || summaryDiff.trim() === "") {
+    throw new Error("当前工作区没有可提交的修改内容 (No changes to commit)");
+  }
+
+  const config = await loadAiConfigAsync();
+  const apiKey = (options.apiKey || config.apiKey).trim();
   if (!apiKey) {
     throw new Error(
       "未检测到 AI API Key。请点击 Source Control 面板的设置按钮填入 API Key（将安全保存在系统凭据库中）。"
     );
-  }
-
-  if (!summaryDiff || summaryDiff.trim() === "") {
-    throw new Error("当前工作区没有可提交的修改内容 (No changes to commit)");
   }
 
   const changedFiles = extractChangedFilesFromSummaryDiff(summaryDiff);
@@ -447,42 +520,14 @@ ${bodyRule}
 
   const userPrompt = `Here is the current git status, diff stat, and diff:${fileListNote}${multiLineReminder}\n\n${summaryDiff.slice(0, 18000)}\n\nPlease generate the commit message now:`;
 
-  const endpoint = `${baseUrl}/chat/completions`;
-  const provider = detectAiProvider(baseUrl);
-
-  const extraHeaders: Record<string, string> = {};
-  if (provider === "openrouter") {
-    extraHeaders["HTTP-Referer"] = "https://github.com/xzsean666/Remora";
-    extraHeaders["X-Title"] = "Remora Git Assistant";
-  }
-
   const requestWithBody = async (messages: { role: string; content: string }[]) => {
-    const baseBody: Record<string, any> = {
-      model,
-      messages,
+    const res = await requestAiChatCompletion(messages, {
+      apiKey: options.apiKey,
+      baseUrl: options.baseUrl,
+      model: options.model,
+      maxTokens: 1000,
       temperature: 0.2,
-      max_tokens: 1000,
-      stream: false,
-    };
-
-    const tunedBody: Record<string, any> = { ...baseBody };
-    if (provider === "openrouter") {
-      tunedBody.reasoning = { max_tokens: 0 };
-    } else {
-      tunedBody.reasoning_effort = "none";
-    }
-
-    let res = await sendAiHttpRequest(endpoint, apiKey, extraHeaders, tunedBody);
-
-    // Some NVIDIA NIM or strict OpenAI-compatible models reject reasoning suppression fields with 400/422.
-    if (res.status === 400 || res.status === 422) {
-      res = await sendAiHttpRequest(endpoint, apiKey, extraHeaders, baseBody);
-    }
-
-    if (res.status < 200 || res.status >= 300) {
-      throw new Error(formatAiHttpError(res.status, res.body));
-    }
-
+    });
     return extractAiCommitContent(res.contentType, res.body);
   };
 

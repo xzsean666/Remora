@@ -682,6 +682,76 @@ export async function safeInvoke<T = any>(cmd: string, args?: Record<string, any
     case "git_get_summary_diff": {
       return "===STATUS===\n M src/components/Sidebar/Git/GitPanel.tsx\n===DIFF===\n+ // git panel updated" as unknown as T;
     }
+    case "git_get_pr_preview": {
+      const targetBase = (args?.baseBranch as string) || "main";
+      const mockPreview: GitPrPreviewResult = {
+        current_branch: "feat/demo-pr",
+        target_base_branch: targetBase,
+        default_base_branch: "main",
+        available_base_branches: ["main", "develop", "feat/demo-pr"],
+        is_github_repo: true,
+        remote_url: "https://github.com/xzsean666/Remora.git",
+        gh_installed: true,
+        gh_active_account: "demo-user",
+        has_uncommitted_changes: false,
+        has_remote_head_branch: true,
+        unpushed_count: 1,
+        has_net_diff: true,
+        fetch_warning: null,
+        commits: [
+          {
+            hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            short_hash: "aaaaaaa",
+            subject: "feat(git): add PR modal",
+            author: "demo-user",
+            date_relative: "10 mins ago",
+            cherry_status: "pending",
+            is_pushed: false,
+            merged_pr_number: null,
+            merged_pr_url: null,
+          },
+          {
+            hash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            short_hash: "bbbbbbb",
+            subject: "fix(ssh): recover closed channel",
+            author: "demo-user",
+            date_relative: "1 hour ago",
+            cherry_status: "pr_merged",
+            is_pushed: true,
+            merged_pr_number: 42,
+            merged_pr_url: "https://github.com/xzsean666/Remora/pull/42",
+          },
+        ],
+        open_pr: null,
+        merged_prs: [],
+        pr_template: null,
+        diff_stat: " src/components/Sidebar/Git/CreatePrModal.tsx | 120 +++",
+        diff_patch: "+export const CreatePrModal = () => null;",
+        commit_log: "aaaaaaa feat(git): add PR modal",
+        error: null,
+      };
+      return mockPreview as unknown as T;
+    }
+    case "gh_create_or_update_pr": {
+      const num = (args?.existingPrNumber as number) || 88;
+      const mockResult: GitPrActionResult = {
+        action: args?.existingPrNumber ? "updated" : "created",
+        pushed: Boolean(args?.autoPush),
+        pr: {
+          number: num,
+          title: (args?.title as string) || "feat: demo PR",
+          body: (args?.body as string) || "",
+          url: `https://github.com/xzsean666/Remora/pull/${num}`,
+          state: "OPEN",
+          is_draft: Boolean(args?.draft),
+          base_ref: (args?.baseBranch as string) || "main",
+          head_ref: "feat/demo-pr",
+          merged_at: null,
+          commit_shas: [],
+        },
+      };
+      return mockResult as unknown as T;
+    }
     case "ssh_ping": {
       return 18 as unknown as T;
     }
@@ -1034,6 +1104,97 @@ export async function gitShowCommit(
   commitHash: string
 ): Promise<string> {
   return await safeInvoke<string>("git_show_commit", { serverId, repoPath, commitHash });
+}
+
+export interface GitPrCommitStatus {
+  hash: string;
+  short_hash: string;
+  subject: string;
+  author: string;
+  date_relative: string;
+  cherry_status: "pending" | "patch_merged" | "pr_merged" | string;
+  is_pushed: boolean;
+  merged_pr_number?: number | null;
+  merged_pr_url?: string | null;
+}
+
+export interface GitPrInfo {
+  number: number;
+  title: string;
+  body: string;
+  url: string;
+  state: string;
+  is_draft: boolean;
+  base_ref: string;
+  head_ref: string;
+  merged_at?: string | null;
+  commit_shas: string[];
+}
+
+export interface GitPrPreviewResult {
+  current_branch: string;
+  target_base_branch: string;
+  default_base_branch: string;
+  available_base_branches: string[];
+  is_github_repo: boolean;
+  remote_url?: string | null;
+  gh_installed: boolean;
+  gh_active_account?: string | null;
+  has_uncommitted_changes: boolean;
+  has_remote_head_branch: boolean;
+  unpushed_count: number;
+  has_net_diff: boolean;
+  fetch_warning?: string | null;
+  commits: GitPrCommitStatus[];
+  open_pr?: GitPrInfo | null;
+  merged_prs: GitPrInfo[];
+  pr_template?: string | null;
+  diff_stat: string;
+  diff_patch: string;
+  commit_log: string;
+  error?: string | null;
+}
+
+export interface GitPrActionResult {
+  action: "created" | "updated" | string;
+  pushed: boolean;
+  pr: GitPrInfo;
+}
+
+export async function gitGetPrPreview(
+  serverId: string,
+  repoPath: string,
+  baseBranch?: string,
+  doFetch: boolean = true
+): Promise<GitPrPreviewResult> {
+  return await safeInvoke<GitPrPreviewResult>("git_get_pr_preview", {
+    serverId,
+    repoPath,
+    baseBranch: baseBranch || null,
+    doFetch,
+  });
+}
+
+export async function ghCreateOrUpdatePr(params: {
+  serverId: string;
+  repoPath: string;
+  baseBranch: string;
+  title: string;
+  body: string;
+  draft?: boolean;
+  autoPush?: boolean;
+  existingPrNumber?: number | null;
+}): Promise<GitPrActionResult> {
+  return await safeInvoke<GitPrActionResult>("gh_create_or_update_pr", {
+    serverId: params.serverId,
+    repoPath: params.repoPath,
+    baseBranch: params.baseBranch,
+    title: params.title,
+    body: params.body,
+    draft: Boolean(params.draft),
+    autoPush: params.autoPush ?? true,
+    existingPrNumber: params.existingPrNumber ?? null,
+  });
 }
 
 export async function gitStage(

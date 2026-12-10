@@ -224,6 +224,8 @@ pub fn run() {
             commands::git::git_get_summary_diff,
             commands::git::gh_get_auth_status,
             commands::git::gh_switch_account,
+            commands::git_pr::git_get_pr_preview,
+            commands::git_pr::gh_create_or_update_pr,
             commands::system::get_server_overview,
             commands::system::search_in_files,
             commands::system::list_workspace_files,
