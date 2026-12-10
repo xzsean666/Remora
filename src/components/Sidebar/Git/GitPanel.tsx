@@ -33,6 +33,7 @@ import {
   Columns2,
   Rows3,
   ExternalLink,
+  Zap,
 } from "lucide-react";
 import { useGitStore, GitFileChange, GitCommitInfo } from "../../../stores/gitStore";
 import { useFileTreeStore } from "../../../stores/fileTreeStore";
@@ -42,6 +43,7 @@ import { useLayoutStore } from "../../../stores/layoutStore";
 import { BranchSwitchModal } from "./BranchSwitchModal";
 import { AiConfigModal } from "./AiConfigModal";
 import { CreatePrModal } from "./CreatePrModal";
+import { ActionsModal } from "./ActionsModal";
 import { copyTextToClipboard } from "../../../utils/clipboard";
 import { getGitFileHead, safeInvoke } from "../../../utils/tauriBridge";
 
@@ -105,6 +107,7 @@ export const GitPanel: React.FC = () => {
 
   const [isBranchModalOpen, setIsBranchModalOpen] = useState(false);
   const [isPrModalOpen, setIsPrModalOpen] = useState(false);
+  const [isActionsModalOpen, setIsActionsModalOpen] = useState(false);
   const [isAiModalOpen, setIsAiModalOpen] = useState(false);
   const [isGhMenuOpen, setIsGhMenuOpen] = useState(false);
   const [actionSuccessMsg, setActionSuccessMsg] = useState<string | null>(null);
@@ -455,6 +458,16 @@ export const GitPanel: React.FC = () => {
                 >
                   <GitPullRequest className="w-3.5 h-3.5 text-emerald-400" />
                   <span>PR</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsActionsModalOpen(true)}
+                  className="px-2 py-1 rounded bg-amber-950/50 hover:bg-amber-900/70 border border-amber-700/60 hover:border-amber-500 text-xs font-medium text-amber-200 flex items-center gap-1 transition-colors cursor-pointer flex-shrink-0 shadow-2xs"
+                  title="查看并手动触发 GitHub Actions (workflow_dispatch)"
+                >
+                  <Zap className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Actions</span>
                 </button>
               </div>
 
@@ -1494,6 +1507,12 @@ export const GitPanel: React.FC = () => {
         isOpen={isPrModalOpen}
         onClose={() => setIsPrModalOpen(false)}
         onOpenAiConfig={() => setIsAiModalOpen(true)}
+      />
+
+      {/* GitHub Actions Dispatch Modal */}
+      <ActionsModal
+        isOpen={isActionsModalOpen}
+        onClose={() => setIsActionsModalOpen(false)}
       />
 
       {/* AI Config Modal */}

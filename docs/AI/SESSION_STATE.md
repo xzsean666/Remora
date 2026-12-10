@@ -5,42 +5,49 @@
 ---
 
 ## 1. 当前目标与任务
-- **当前 Goal**: 修复新窗口初始左侧边栏默认视图为 Explorer，以及排查并根治 PR / Draft PR 创建不生效且误报 `已创建 PR #0` 的缺陷
-- **当前 Task**: **TASK-088 — 修复新窗口侧边栏默认视图及 PR 创建引号截断与假成功缺陷** [DONE]
+- **当前 Goal**: 在 Source Control 面板 PR 按钮旁新增 GitHub Actions 手动触发 (`workflow_dispatch`) 弹窗与通用动态参数表单
+- **当前 Task**: **TASK-089 — Source Control 集成 GitHub Actions 手动触发 (workflow_dispatch) 弹窗与通用动态参数表单** [DONE]
 - **当前状态**: DONE（`cargo test --manifest-path src-tauri/Cargo.toml`、`pnpm test`、`pnpm exec tsc --noEmit` 与 `pnpm build` 全部通过）
 
 ---
 
 ## 2. 本次会话完成内容
 
-1. **新窗口初始左侧边栏默认打开 Explorer (`src/stores/layoutStore.ts`, `src/App.tsx`)**:
-   - `useLayoutStore.initFromPreferences` 新增 `{ isAuxiliary?: boolean }` 参数；当新窗口（`isAuxiliaryWindowAsync() === true`）初始化时，保留窗口尺寸等通用偏好，但强制设置 `activeSidebarTab: "explorer"`、`isSidebarOpen: true`、`isTerminalOpen: false`，且不再调用 `persistPreferences()` 覆写主窗口的布局配置。
-   - `src/App.tsx` 中 `setupWindowAndWorkspace` 改为先异步判定 `isAuxiliaryWindowAsync()`，再将其传入 `initFromPreferences({ isAuxiliary })`，消除主窗口记住 `git` 标签时新窗口初始显示 `git` 或闪烁的问题。
-2. **排查并根治 PR / Draft PR 创建不生效且假成功 `已创建 PR #0` (`src-tauri/src/commands/git_pr.rs`)**:
-   - 核查目标仓库 `/ssd0/ems/soneium-portal/soneium-portal` 与本机 `gh` 状态：`0xcube-666` 登录有效且拥有 `WRITE` 权限，`Early-Summer-Studio/soneium-portal` 无任何 PR，`gh pr create --base main --head dev --dry-run` 正常通过。
-   - 定位代码根因：`gh_create_or_update_pr` 中 `push_block` 的 `r#"echo "===REMORA_PUSHED=1==="#` 与 `r#"echo "===REMORA_PUSHED=0==="#` 因 `"#` 提前终止了 Rust 原始字符串字面量，导致生成的 Bash 脚本中 `echo "..."` 缺少闭合双引号，Bash 在执行 `gh pr create` 前即因引号未闭合语法错误中止，且未输出 `===REMORA_PR_ERR===`；随后后端未检查输出标记和 `pr.number == 0` 便直接返回 `Ok(created)`，引发前端绿色提示 `已创建 PR #0`。
-   - 修复：改用 `r##"..."##` 保留完整双引号，抽离 `build_create_or_update_pr_cmd` 与 `parse_pr_action_output`；当缺少 `===REMORA_PR_URL===` / `===REMORA_PR_JSON===` 标记或未解析到有效 PR 编号/URL 时直接返回明确 `AppError::Internal` 错误，杜绝假成功 `PR #0`。
-3. **补全单元测试 (`src-tauri/src/commands/git_pr.rs`, `src/stores/__tests__/stores.test.ts`)**:
-   - Rust 新增 `test_build_create_or_update_pr_cmd_quotes_and_flags`（使用 `bash -n` 校验 `auto_push` 与 `draft` 全组合脚本语法）与 `test_parse_pr_action_output_rejects_unconfirmed_or_zero_pr`。
-   - 前端新增 `layoutStore new window initialization` 单测验证辅助窗口在已保存 `git` 偏好时仍初始化为 `explorer`。
+1. **Rust 后端 GitHub Actions 探测与安全触发命令 (`src-tauri/src/commands/git_actions.rs`, `commands/mod.rs`, `lib.rs`)**:
+   - 新增 `gh_get_workflows_overview`：单次 SSH 复合脚本（`r##"..."##` + 随机段标记 + `build_remote_proxy_prefix`）获取当前/可用分支、未提交与未推送状态、`gh workflow list --all --json`、`gh run list --limit 15 --json`，以及目标分支 `--ref` 下的 `.github/workflows/*.yml|*.yaml`（按工作区 -> `refs/heads/<ref>` -> `refs/remotes/origin/<ref>` 优先级 Base64 读取），并增加 `gh auth status` 兜底识别活跃账号。
+   - 新增 `gh_trigger_workflow`：校验分支引用与输入 JSON，支持可选自动 Push，并通过 Base64 解码经 stdin 管道传入 `gh workflow run ... --ref ... --json`（无参数时直接触发），严格要求 `===REMORA_WF_DISPATCH_OK===` 确认标记且禁止假成功，并在触发后拉取最新 Run 记录。
+   - 新增 `gh_list_workflow_runs`：轻量刷新工作流运行状态与结论。
+   - 补充 Rust 单元测试（含全组合 `bash -n` 语法校验、Base64 YAML 解析与 local-only 工作流、错误/缺标记拦截及参数归一化）。
+2. **前端通用 Workflow YAML 解析器 (`src/utils/workflowParser.ts`, `src/utils/__tests__/workflowParser.test.ts`, `package.json`)**:
+   - 引入 `js-yaml` 与 `@types/js-yaml`，实现 `parseWorkflowDispatch`、`createInitialInputValues` 与 `buildWorkflowDispatchPayload`，兼容 `'on'` / `on` / `true`、字符串/数组/对象触发格式及 `string` / `choice` / `boolean` / `number` / `environment` 输入类型与必填校验。
+   - 新增 Vitest 单元测试并直接解析校验仓库真实的 `.github/workflows/release.yml`。
+3. **Source Control UI 与 Store 集成 (`src/utils/tauriBridge.ts`, `src/stores/gitStore.ts`, `src/components/Sidebar/Git/ActionsModal.tsx`, `src/components/Sidebar/Git/GitPanel.tsx`)**:
+   - 在 `GitPanel.tsx` 的 `PR` 按钮旁新增 `Actions` 按钮；新建 `ActionsModal.tsx`，支持分支 `--ref` 切换与按分支重解析 YAML、弹窗内 `gh` 账号切换、未提交/未推送提示与自动 Push 勾选、Workflow 列表（区分手动/仅自动/分支缺失/未注册）、动态参数表单与重置、最近运行状态列表（`queued`/`in_progress`/`success`/`failure`/`cancelled`）及浏览器跳转查看详情。
 
 ---
 
 ## 3. 修改与创建的文件
 - **创建文件**:
-  - `docs/AI/tasks/TASK-088.md`
+  - `docs/AI/tasks/TASK-089.md`
+  - `src-tauri/src/commands/git_actions.rs`
+  - `src/utils/workflowParser.ts`
+  - `src/utils/__tests__/workflowParser.test.ts`
+  - `src/components/Sidebar/Git/ActionsModal.tsx`
 - **修改文件**:
   - `docs/AI/TASK_INDEX.md`
   - `docs/AI/SESSION_STATE.md`
-  - `src/stores/layoutStore.ts`
-  - `src/App.tsx`
-  - `src/stores/__tests__/stores.test.ts`
-  - `src-tauri/src/commands/git_pr.rs`
+  - `package.json`
+  - `pnpm-lock.yaml`
+  - `src-tauri/src/commands/mod.rs`
+  - `src-tauri/src/lib.rs`
+  - `src/utils/tauriBridge.ts`
+  - `src/stores/gitStore.ts`
+  - `src/components/Sidebar/Git/GitPanel.tsx`
 
 ---
 
 ## 4. 已运行的验证命令及结果
-- `cargo test --manifest-path src-tauri/Cargo.toml`: 通过（77 个单元测试 + 1 个 E2E 集成测试全部通过）。
-- `pnpm test`: 通过（4 个测试文件，32 个测试用例全部通过）。
+- `cargo test --manifest-path src-tauri/Cargo.toml`: 通过（82 个单元测试 + 1 个 E2E 集成测试全部通过）。
+- `pnpm test`: 通过（5 个测试文件，36 个测试用例全部通过）。
 - `pnpm exec tsc --noEmit`: 通过（退出码 0）。
 - `pnpm build`: 通过（`tsc && vite build` 生产构建成功，退出码 0）。

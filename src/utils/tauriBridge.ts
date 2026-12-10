@@ -1201,6 +1201,106 @@ export async function ghCreateOrUpdatePr(params: {
   });
 }
 
+export interface GitWorkflowSummary {
+  id: number;
+  name: string;
+  path: string;
+  state: string;
+  yaml_content: string;
+  yaml_source: "working_tree" | "local_ref" | "remote_ref" | "missing" | string;
+}
+
+export interface GitWorkflowRunInfo {
+  database_id: number;
+  workflow_database_id: number;
+  workflow_name: string;
+  display_title: string;
+  event: string;
+  head_branch: string;
+  status: string;
+  conclusion?: string | null;
+  created_at: string;
+  url: string;
+}
+
+export interface GitWorkflowsOverviewResult {
+  current_branch: string;
+  target_ref: string;
+  available_refs: string[];
+  is_github_repo: boolean;
+  remote_url?: string | null;
+  gh_installed: boolean;
+  gh_active_account?: string | null;
+  has_uncommitted_changes: boolean;
+  has_remote_ref: boolean;
+  unpushed_count: number;
+  workflows: GitWorkflowSummary[];
+  recent_runs: GitWorkflowRunInfo[];
+  fetch_warning?: string | null;
+  error?: string | null;
+}
+
+export interface GitTriggerWorkflowResult {
+  workflow_id: number;
+  workflow_path: string;
+  ref_branch: string;
+  pushed: boolean;
+  dispatched: boolean;
+  message: string;
+  latest_run?: GitWorkflowRunInfo | null;
+  recent_runs: GitWorkflowRunInfo[];
+}
+
+export async function ghGetWorkflowsOverview(
+  serverId: string,
+  repoPath: string,
+  targetRef?: string,
+  doFetch: boolean = false
+): Promise<GitWorkflowsOverviewResult> {
+  return await safeInvoke<GitWorkflowsOverviewResult>("gh_get_workflows_overview", {
+    serverId,
+    repoPath,
+    targetRef: targetRef || null,
+    doFetch,
+  });
+}
+
+export async function ghTriggerWorkflow(params: {
+  serverId: string;
+  repoPath: string;
+  workflowId: number;
+  workflowPath: string;
+  refBranch: string;
+  inputsJson: string;
+  autoPush?: boolean;
+}): Promise<GitTriggerWorkflowResult> {
+  return await safeInvoke<GitTriggerWorkflowResult>("gh_trigger_workflow", {
+    serverId: params.serverId,
+    repoPath: params.repoPath,
+    workflowId: params.workflowId,
+    workflowPath: params.workflowPath,
+    refBranch: params.refBranch,
+    inputsJson: params.inputsJson,
+    autoPush: Boolean(params.autoPush),
+  });
+}
+
+export async function ghListWorkflowRuns(
+  serverId: string,
+  repoPath: string,
+  workflowId?: number | null,
+  workflowPath?: string | null,
+  refBranch?: string | null
+): Promise<GitWorkflowRunInfo[]> {
+  return await safeInvoke<GitWorkflowRunInfo[]>("gh_list_workflow_runs", {
+    serverId,
+    repoPath,
+    workflowId: workflowId ?? null,
+    workflowPath: workflowPath || null,
+    refBranch: refBranch || null,
+  });
+}
+
 export async function gitStage(
   serverId: string,
   repoPath: string,

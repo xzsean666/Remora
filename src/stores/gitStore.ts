@@ -19,6 +19,12 @@ import {
   GitPrActionResult,
   gitGetPrPreview,
   ghCreateOrUpdatePr,
+  GitWorkflowsOverviewResult,
+  GitWorkflowRunInfo,
+  GitTriggerWorkflowResult,
+  ghGetWorkflowsOverview,
+  ghTriggerWorkflow,
+  ghListWorkflowRuns,
 } from "../utils/tauriBridge";
 import { useFileTreeStore } from "./fileTreeStore";
 import { useConnectionStore } from "./connectionStore";
@@ -109,6 +115,13 @@ interface GitState {
   prPreviewError: string | null;
   prSubmitting: boolean;
 
+  // GitHub Actions workflows
+  workflowsOverview: GitWorkflowsOverviewResult | null;
+  workflowsLoading: boolean;
+  workflowsError: string | null;
+  workflowTriggering: boolean;
+  runsRefreshing: boolean;
+
   setCommitMessage: (msg: string) => void;
   setCommitLang: (lang: "en" | "zh") => void;
   resetStatus: () => void;
@@ -158,6 +171,31 @@ interface GitState {
     existingPrNumber?: number | null;
   }) => Promise<GitPrActionResult>;
   clearPrPreview: () => void;
+
+  // GitHub Actions
+  fetchWorkflowsOverview: (
+    serverId: string,
+    repoPath: string,
+    targetRef?: string,
+    doFetch?: boolean
+  ) => Promise<GitWorkflowsOverviewResult | null>;
+  triggerWorkflow: (params: {
+    serverId: string;
+    repoPath: string;
+    workflowId: number;
+    workflowPath: string;
+    refBranch: string;
+    inputsJson: string;
+    autoPush?: boolean;
+  }) => Promise<GitTriggerWorkflowResult>;
+  refreshWorkflowRuns: (
+    serverId: string,
+    repoPath: string,
+    workflowId?: number | null,
+    workflowPath?: string | null,
+    refBranch?: string | null
+  ) => Promise<GitWorkflowRunInfo[]>;
+  clearWorkflowsOverview: () => void;
 }
 
 function areGitChangesEqual(a: GitFileChange[], b: GitFileChange[]): boolean {
@@ -258,6 +296,7 @@ export function savePrTargetBase(
 
 let fetchStatusSeq = 0;
 let prPreviewSeq = 0;
+let actionsOverviewSeq = 0;
 
 function buildGitLookupMaps(changes: GitFileChange[], ignored: string[]) {
   const changeMap: Record<string, GitFileChange> = {};
@@ -328,6 +367,12 @@ export const useGitStore = create<GitState>((set, get) => ({
   prPreviewError: null,
   prSubmitting: false,
 
+  workflowsOverview: null,
+  workflowsLoading: false,
+  workflowsError: null,
+  workflowTriggering: false,
+  runsRefreshing: false,
+
   setCommitMessage: (msg: string) => set({ commitMessage: msg }),
 
   setCommitLang: (lang: "en" | "zh") => {
@@ -338,6 +383,7 @@ export const useGitStore = create<GitState>((set, get) => ({
   resetStatus: () => {
     fetchStatusSeq += 1;
     prPreviewSeq += 1;
+    actionsOverviewSeq += 1;
     set({
       isRepo: false,
       activeRepoKey: null,
@@ -361,6 +407,11 @@ export const useGitStore = create<GitState>((set, get) => ({
       prPreviewLoading: false,
       prPreviewError: null,
       prSubmitting: false,
+      workflowsOverview: null,
+      workflowsLoading: false,
+      workflowsError: null,
+      workflowTriggering: false,
+      runsRefreshing: false,
     });
   },
 
@@ -870,4 +921,170 @@ export const useGitStore = create<GitState>((set, get) => ({
       prSubmitting: false,
     });
   },
+
+  fetchWorkflowsOverview: async (
+    serverId: string,
+    repoPath: string,
+    targetRef?: string,
+    doFetch: boolean = false
+  ) => {
+    const seq = ++actionsOverviewSeq;
+    const expectedRepoKey = `${serverId}::${repoPath}`;
+    set({ workflowsLoading: true, workflowsError: null });
+    try {
+      const overview = await ghGetWorkflowsOverview(
+        serverId,
+        repoPath,
+        targetRef,
+        doFetch
+      );
+      const curRepoKey = get().activeRepoKey;
+      const ft = useFileTreeStore.getState();
+      const repoStillMatches = curRepoKey
+        ? curRepoKey === expectedRepoKey
+        : !ft.rootPath ||
+          (ft.currentServerId === serverId && ft.rootPath === repoPath);
+      if (seq !== actionsOverviewSeq || !repoStillMatches) {
+        return null;
+      }
+      if (overview.error) {
+        set({
+          workflowsOverview: overview,
+          workflowsLoading: false,
+          workflowsError: overview.error,
+        });
+        return overview;
+      }
+      set({
+        workflowsOverview: overview,
+        workflowsLoading: false,
+        workflowsError: null,
+      });
+      return overview;
+    } catch (err: any) {
+      const curRepoKey = get().activeRepoKey;
+      const ft = useFileTreeStore.getState();
+      const repoStillMatches = curRepoKey
+        ? curRepoKey === expectedRepoKey
+        : !ft.rootPath ||
+          (ft.currentServerId === serverId && ft.rootPath === repoPath);
+      if (seq !== actionsOverviewSeq || !repoStillMatches) {
+        return null;
+      }
+      set({
+        workflowsLoading: false,
+        workflowsError: formatErrorMessage(err) || "加载 GitHub Actions 失败",
+      });
+      return null;
+    }
+  },
+
+  triggerWorkflow: async (params) => {
+    set({ workflowTriggering: true, workflowsError: null });
+    try {
+      const result = await ghTriggerWorkflow(params);
+      set((state) => {
+        if (!state.workflowsOverview) {
+          return { workflowTriggering: false };
+        }
+        const mergedRuns = mergeWorkflowRuns(
+          result.recent_runs,
+          state.workflowsOverview.recent_runs
+        );
+        return {
+          workflowTriggering: false,
+          workflowsOverview: {
+            ...state.workflowsOverview,
+            unpushed_count: result.pushed
+              ? 0
+              : state.workflowsOverview.unpushed_count,
+            has_remote_ref: result.pushed
+              ? true
+              : state.workflowsOverview.has_remote_ref,
+            recent_runs: mergedRuns,
+          },
+        };
+      });
+      if (result.pushed) {
+        void get().fetchStatus(params.serverId, params.repoPath);
+      }
+      return result;
+    } catch (err: any) {
+      set({
+        workflowTriggering: false,
+        workflowsError: formatErrorMessage(err) || "触发工作流失败",
+      });
+      throw err;
+    }
+  },
+
+  refreshWorkflowRuns: async (
+    serverId: string,
+    repoPath: string,
+    workflowId?: number | null,
+    workflowPath?: string | null,
+    refBranch?: string | null
+  ) => {
+    set({ runsRefreshing: true });
+    try {
+      const runs = await ghListWorkflowRuns(
+        serverId,
+        repoPath,
+        workflowId,
+        workflowPath,
+        refBranch
+      );
+      set((state) => {
+        if (!state.workflowsOverview) {
+          return { runsRefreshing: false };
+        }
+        const merged = workflowId || workflowPath
+          ? mergeWorkflowRuns(runs, state.workflowsOverview.recent_runs)
+          : runs;
+        return {
+          runsRefreshing: false,
+          workflowsOverview: {
+            ...state.workflowsOverview,
+            recent_runs: merged,
+          },
+        };
+      });
+      return runs;
+    } catch (err) {
+      set({ runsRefreshing: false });
+      throw err;
+    }
+  },
+
+  clearWorkflowsOverview: () => {
+    actionsOverviewSeq += 1;
+    set({
+      workflowsOverview: null,
+      workflowsLoading: false,
+      workflowsError: null,
+      workflowTriggering: false,
+      runsRefreshing: false,
+    });
+  },
 }));
+
+function mergeWorkflowRuns(
+  incoming: GitWorkflowRunInfo[],
+  existing: GitWorkflowRunInfo[]
+): GitWorkflowRunInfo[] {
+  const map = new Map<number, GitWorkflowRunInfo>();
+  for (const r of existing) {
+    map.set(r.database_id, r);
+  }
+  for (const r of incoming) {
+    map.set(r.database_id, r);
+  }
+  return Array.from(map.values())
+    .sort((a, b) => {
+      const ta = Date.parse(a.created_at) || 0;
+      const tb = Date.parse(b.created_at) || 0;
+      if (tb !== ta) return tb - ta;
+      return b.database_id - a.database_id;
+    })
+    .slice(0, 20);
+}

@@ -97,20 +97,23 @@
 | **TASK-086** | Git 分支 PR 工作流、AI PR 内容生成、已合入 Commit 检测及 SSH 通道断连自愈修复 | TASK-045, TASK-060, TASK-084, TASK-085 | **DONE** | `docs/AI/tasks/TASK-086.md` |
 | **TASK-087** | 多实例 SSH 连接池防互踢修复、全量审计加固及 PR 工作流与目标分支持久化优化 | TASK-086 | **DONE** | `docs/AI/tasks/TASK-087.md` |
 | **TASK-088** | 修复新窗口侧边栏默认视图及 PR 创建引号截断与假成功缺陷 | TASK-087 | **DONE** | `docs/AI/tasks/TASK-088.md` |
+| **TASK-089** | Source Control 集成 GitHub Actions 手动触发 (workflow_dispatch) 弹窗与通用动态参数表单 | TASK-045, TASK-060, TASK-086, TASK-087, TASK-088 | **DONE** | `docs/AI/tasks/TASK-089.md` |
 
 ---
 
 ## 2. 任务状态统计
 
-- **已完成 (DONE)**: 88
+- **已完成 (DONE)**: 89
 - **进行中 (IN_PROGRESS)**: 0
 - **待处理 (TODO)**: 0
 - **阻塞中 (BLOCKED)**: 0
-- **总任务数**: 88
+- **总任务数**: 89
 
 ---
 
 ## 3. 项目执行总结
+
+- **TASK-089** 圆满完成：Source Control 集成 GitHub Actions 手动触发 (`workflow_dispatch`) 弹窗与通用动态参数表单。核心落地：1) 后端新增 `src-tauri/src/commands/git_actions.rs`（注册 `gh_get_workflows_overview`、`gh_trigger_workflow`、`gh_list_workflow_runs`），使用 `r##"..."##`、随机段标记及 Base64 安全传输读取目标分支 `.github/workflows/*.yml|*.yaml`（兼容工作区、`refs/heads`、`refs/remotes/origin`）与 `gh workflow list` / `gh run list`，触发时通过 Base64 + `gh workflow run --json` stdin 传参并严格校验回执标记；2) 前端安装 `js-yaml` 与 `@types/js-yaml`，新增 `src/utils/workflowParser.ts` 解析各类 `workflow_dispatch` 与 `inputs`（`string` / `choice` / `boolean` / `number` / `environment`、`default`、`required`、`description`）；3) 在 `GitPanel.tsx` 的 `PR` 按钮旁新增 `Actions` 按钮并创建 `ActionsModal.tsx`，支持分支 `--ref` 切换、弹窗内 `gh` 账号切换、未提交/未推送提示及自动 Push 后触发、动态参数表单与最近运行状态追踪和外链跳转；4) `cargo test`（82 单元 + 1 E2E）、`pnpm test`（5 文件 36 用例）、`pnpm exec tsc --noEmit` 与 `pnpm build` 全量通过。
 
 - **TASK-088** 圆满完成：修复新窗口侧边栏默认视图及 PR 创建引号截断与假成功缺陷。核心落地：1) 在 `layoutStore.initFromPreferences` 增加 `{ isAuxiliary }` 选项并在 `App.tsx` 先行探测 `isAuxiliaryWindowAsync()`，确保新窗口左侧边栏始终初始打开 `explorer` 且终端收起，而不受主窗口 `git` 持久化状态影响、亦不覆盖主窗口偏好；2) 修复 `src-tauri/src/commands/git_pr.rs` 中 `push_block` 因 `r#"echo "===REMORA_PUSHED=...==="#` 导致 Bash 引号未闭合的语法错误（改用 `r##"..."##`），彻底解决无论普通 PR 还是 Draft PR 均未调用 `gh pr create` 的根因；3) 抽离 `build_create_or_update_pr_cmd` 与 `parse_pr_action_output`，禁止在缺少输出标记或未解析到有效 PR 编号时回退为 `PR #0` 假成功，并补全 `bash -n` 与前端单测。
 
