@@ -753,6 +753,26 @@ export async function safeInvoke<T = any>(cmd: string, args?: Record<string, any
       };
       return mockResult as unknown as T;
     }
+    case "gh_close_pr": {
+      const num = (args?.prNumber as number) || 88;
+      const mockResult: GitPrActionResult = {
+        action: "closed",
+        pushed: false,
+        pr: {
+          number: num,
+          title: "feat: demo PR",
+          body: "",
+          url: `https://github.com/xzsean666/Remora/pull/${num}`,
+          state: "CLOSED",
+          is_draft: false,
+          base_ref: "main",
+          head_ref: "feat/demo-pr",
+          merged_at: null,
+          commit_shas: [],
+        },
+      };
+      return mockResult as unknown as T;
+    }
     case "ssh_ping": {
       return 18 as unknown as T;
     }
@@ -1158,7 +1178,7 @@ export interface GitPrPreviewResult {
 }
 
 export interface GitPrActionResult {
-  action: "created" | "updated" | string;
+  action: "created" | "updated" | "closed" | string;
   pushed: boolean;
   pr: GitPrInfo;
 }
@@ -1198,6 +1218,18 @@ export async function ghCreateOrUpdatePr(params: {
     draft: Boolean(params.draft),
     autoPush: params.autoPush ?? true,
     existingPrNumber: params.existingPrNumber ?? null,
+  });
+}
+
+export async function ghClosePr(params: {
+  serverId: string;
+  repoPath: string;
+  prNumber: number;
+}): Promise<GitPrActionResult> {
+  return await safeInvoke<GitPrActionResult>("gh_close_pr", {
+    serverId: params.serverId,
+    repoPath: params.repoPath,
+    prNumber: params.prNumber,
   });
 }
 

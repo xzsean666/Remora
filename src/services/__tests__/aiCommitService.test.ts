@@ -88,6 +88,7 @@ describe("generateCommitMessage", () => {
     expect(parsedBody.max_tokens).toBe(1000);
     expect(parsedBody.messages[0].content).toContain("bulleted list");
     expect(parsedBody.messages[0].content).toContain("简体中文");
+    expect(parsedBody.messages[0].content).not.toContain("优化 AI Commit 生成与多文件变更展示");
     expect(parsedBody.messages[1].content).toContain("Changed files (2): a.ts, b.ts");
     expect(parsedBody.messages[1].content).toContain("===STAT===");
   });
@@ -122,6 +123,7 @@ describe("generateCommitMessage", () => {
     const [, init] = fetchMock.mock.calls[0];
     const parsedBody = JSON.parse(String((init as RequestInit).body));
     expect(parsedBody.messages[0].content).toContain("imperative mood");
+    expect(parsedBody.messages[0].content).not.toContain("support multi-line bulleted AI commit generation");
   });
 
   it("retries once to expand single-line reply into bulleted list when multiple files changed", async () => {

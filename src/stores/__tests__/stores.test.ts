@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSearchRegex, applyTextReplacement } from "../searchStore";
 import { useEditorStore } from "../editorStore";
 import { DEFAULT_USER_SETTINGS, useSettingsStore } from "../settingsStore";
-import { getSavedPrTargetBase, savePrTargetBase } from "../gitStore";
+import { getSavedPrTargetBase, savePrTargetBase, useGitStore } from "../gitStore";
 import { useLayoutStore } from "../layoutStore";
 import { getVisibleTreePaths } from "../../components/Sidebar/ProjectExplorer/ProjectExplorer";
 
@@ -343,5 +343,88 @@ describe("layoutStore new window initialization", () => {
     expect(mainState.isTerminalOpen).toBe(true);
 
     customInvokeOverride.fn = null;
+  });
+});
+
+describe("gitStore PR submit/close lifecycle locks", () => {
+  it("keeps prSubmitting true until status and preview refreshes complete, and tracks prClosing for closePr", async () => {
+    const originalFetchStatus = useGitStore.getState().fetchStatus;
+    const originalFetchPrPreview = useGitStore.getState().fetchPrPreview;
+
+    let resolveStatus!: () => void;
+    let resolvePreview!: () => void;
+    const statusGate = new Promise<void>((r) => {
+      resolveStatus = r;
+    });
+    const previewGate = new Promise<void>((r) => {
+      resolvePreview = r;
+    });
+
+    useGitStore.setState({
+      fetchStatus: async () => {
+        await statusGate;
+      },
+      fetchPrPreview: async () => {
+        await previewGate;
+        return null;
+      },
+      prSubmitting: false,
+      prClosing: false,
+    });
+
+    const submitPromise = useGitStore.getState().submitPr({
+      serverId: "srv-1",
+      repoPath: "/repo",
+      baseBranch: "main",
+      title: "feat: test",
+      body: "body",
+    });
+
+    // Wait a tick for mock ghCreateOrUpdatePr to finish and enter fetchStatus
+    await new Promise((r) => setTimeout(r, 10));
+    expect(useGitStore.getState().prSubmitting).toBe(true);
+
+    resolveStatus();
+    await new Promise((r) => setTimeout(r, 10));
+    // Must STILL be true while fetchPrPreview is running
+    expect(useGitStore.getState().prSubmitting).toBe(true);
+
+    resolvePreview();
+    const submitRes = await submitPromise;
+    expect(submitRes.action).toBe("created");
+    expect(useGitStore.getState().prSubmitting).toBe(false);
+
+    // Test closePr lock lifecycle as well
+    let resolveCloseStatus!: () => void;
+    const closeStatusGate = new Promise<void>((r) => {
+      resolveCloseStatus = r;
+    });
+    useGitStore.setState({
+      fetchStatus: async () => {
+        await closeStatusGate;
+      },
+      fetchPrPreview: async () => null,
+    });
+
+    const closePromise = useGitStore.getState().closePr({
+      serverId: "srv-1",
+      repoPath: "/repo",
+      prNumber: 8,
+      baseBranch: "main",
+    });
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(useGitStore.getState().prClosing).toBe(true);
+
+    resolveCloseStatus();
+    const closeRes = await closePromise;
+    expect(closeRes.action).toBe("closed");
+    expect(closeRes.pr.number).toBe(8);
+    expect(useGitStore.getState().prClosing).toBe(false);
+
+    useGitStore.setState({
+      fetchStatus: originalFetchStatus,
+      fetchPrPreview: originalFetchPrPreview,
+    });
   });
 });

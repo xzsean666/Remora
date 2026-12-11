@@ -101,47 +101,48 @@ export async function generatePrContent(
   const langRule =
     language === "zh"
       ? `Language: Both PR title and Markdown body MUST be written in Chinese (简体中文).
-Format example:
+Required output structure (replace EVERY <...> placeholder with real content derived strictly from Diff Stat and Diff Patch; NEVER copy placeholder text):
 ===TITLE===
-feat(git): 支持分支 PR 工作流与 AI 描述生成
+<type>(<scope>): <用一句话准确概括本次真实代码改动>
 
 ===BODY===
 ## 变更摘要
-- 说明本次 PR 的核心目的与解决的问题
+- <简明说明本次 PR 的核心目的与解决的问题>
 
 ## 主要改动
-- 模块/文件维度梳理关键实现变化
+- <按模块/文件维度梳理 Diff 中的关键实现变化>
 
 ## 测试与验证
-- 列出已执行或建议执行的验证项`
+- <列出已执行或建议执行的验证项，禁止编造未运行的测试结果>`
       : `Language: Both PR title and Markdown body MUST be written in English.
-Format example:
+Required output structure (replace EVERY <...> placeholder with real content derived strictly from Diff Stat and Diff Patch; NEVER copy placeholder text):
 ===TITLE===
-feat(git): add branch PR workflow and AI description generator
+<type>(<scope>): <concise summary of the actual code changes>
 
 ===BODY===
 ## Summary
-- Briefly describe the purpose of this pull request
+- <Briefly describe the core purpose of this pull request based on the diff>
 
 ## Key Changes
-- Group concrete code changes logically by module or feature
+- <Group concrete code changes logically by module or file from the diff>
 
 ## Verification
-- List executed checks or recommended verification steps`;
+- <List executed checks from the input or recommended verification steps; never invent test runs>`;
 
   const templateRule = preview.pr_template
     ? `\nRepository PR Template (follow its sections/structure closely when writing ===BODY===):\n${preview.pr_template.slice(0, 2500)}`
     : "";
 
   const systemPrompt = `You are a senior software engineer writing a clear, accurate GitHub Pull Request title and description.
-Analyze the source/target branches, commit history, diff stat, and code diff, then output strictly using the ===TITLE=== and ===BODY=== markers.
+Analyze the net branch diff (${preview.target_base_branch}...${preview.current_branch}), changed files, and commit history, then output strictly using the ===TITLE=== and ===BODY=== markers.
 
 Rules:
-1. ===TITLE=== must be a single concise line (under 72 chars, Conventional Commits style preferred like feat(scope): ... or fix(scope): ...).
-2. ===BODY=== must be clean GitHub-flavored Markdown summarizing the net changes accurately without inventing unverified test results.
-3. Focus primarily on pending (unmerged) commits and the net branch diff (${preview.target_base_branch}...${preview.current_branch}).
-4. ${langRule}
-5. Output ONLY ===TITLE=== and ===BODY=== sections. Do NOT wrap the entire output in markdown code fences.${templateRule}`;
+1. ===TITLE=== must be a single concise line (under 72 chars, Conventional Commits style: <type>(<scope>): <summary> or <type>: <summary>) that accurately describes the PRIMARY change shown in Diff Stat and Diff Patch.
+2. Source-of-truth priority: Ground both ===TITLE=== and ===BODY=== primarily in the actual changed files (Diff Stat) and code changes (Diff Patch). Treat commit subjects as secondary context ONLY—if any commit message is generic, stale, or contradicts the actual files in Diff Stat/Diff Patch, IGNORE that commit message.
+3. Title-Body consistency: ===TITLE=== and ===BODY=== MUST describe the exact same real changes. Never invent unrelated features, and never copy placeholder/template wording.
+4. ===BODY=== must be clean GitHub-flavored Markdown summarizing the net changes accurately without inventing unverified test results.
+5. ${langRule}
+6. Output ONLY ===TITLE=== and ===BODY=== sections. Do NOT wrap the entire output in markdown code fences.${templateRule}`;
 
   const pendingSection =
     pendingCommits.length > 0
@@ -158,19 +159,19 @@ Rules:
 
   const userPrompt = `Branch: ${preview.current_branch} -> ${preview.target_base_branch}
 
-Pending Commits (${pendingCommits.length}):
-${pendingSection}${mergedNote}
-
-Commit Log:
-${(preview.commit_log || "(none)").slice(0, 3500)}
-
-Diff Stat:
+Diff Stat (Primary source of truth — changed files):
 ${(preview.diff_stat || "(none)").slice(0, 3500)}
 
-Diff Patch:
+Diff Patch (Primary source of truth — actual code changes):
 ${(preview.diff_patch || "(no diff patch)").slice(0, 16000)}
 
-Generate ===TITLE=== and ===BODY=== now:`;
+Pending Commits (${pendingCommits.length}) [Secondary context — ignore any subject that does not match Diff Stat/Patch]:
+${pendingSection}${mergedNote}
+
+Commit Log [Secondary context]:
+${(preview.commit_log || "(none)").slice(0, 3500)}
+
+Generate an accurate, diff-grounded ===TITLE=== and ===BODY=== now:`;
 
   const res = await requestAiChatCompletion(
     [

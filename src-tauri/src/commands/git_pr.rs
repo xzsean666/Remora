@@ -681,7 +681,16 @@ git -c core.quotepath=false diff --stat=120 "$BASE_REF...HEAD" 2>/dev/null | hea
 echo ""
 
 echo "==={m}DIFF_PATCH==="
-(git -c core.quotepath=false diff "$BASE_REF...HEAD" -- . ':!pnpm-lock.yaml' ':!package-lock.json' ':!Cargo.lock' ':!yarn.lock' ':!bun.lockb' ':!*.lock' 2>/dev/null || git -c core.quotepath=false diff "$BASE_REF...HEAD" 2>/dev/null) | head -c 18000 || true
+CODE_DIFF=$(git -c core.quotepath=false diff "$BASE_REF...HEAD" -- . ':!pnpm-lock.yaml' ':!package-lock.json' ':!Cargo.lock' ':!yarn.lock' ':!bun.lockb' ':!*.lock' ':!*.md' ':!*.mdx' 2>/dev/null | head -c 16000 || true)
+DOC_DIFF=$(git -c core.quotepath=false diff "$BASE_REF...HEAD" -- '*.md' '*.mdx' 2>/dev/null | head -c 4000 || true)
+if [ -n "$CODE_DIFF" ] || [ -n "$DOC_DIFF" ]; then
+    {{
+        if [ -n "$CODE_DIFF" ]; then printf "%s\n" "$CODE_DIFF"; fi
+        if [ -n "$DOC_DIFF" ]; then printf "%s\n" "$DOC_DIFF"; fi
+    }} | head -c 18000 || true
+else
+    (git -c core.quotepath=false diff "$BASE_REF...HEAD" -- . ':!pnpm-lock.yaml' ':!package-lock.json' ':!Cargo.lock' ':!yarn.lock' ':!bun.lockb' ':!*.lock' 2>/dev/null || git -c core.quotepath=false diff "$BASE_REF...HEAD" 2>/dev/null) | head -c 18000 || true
+fi
 echo ""
 
 echo "==={m}COMMIT_LOG==="
@@ -970,6 +979,111 @@ pub async fn gh_create_or_update_pr(
     )
 }
 
+pub fn build_close_pr_cmd(
+    proxy_prefix: &str,
+    repo_path: &str,
+    pr_number: u64,
+) -> String {
+    let quoted_path = shell_quote_path(repo_path);
+    format!(
+        r##"PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"
+export PATH
+{proxy_prefix}cd {path} 2>/dev/null || {{ echo "===REMORA_PR_ERR==="; echo "无法进入项目目录"; exit 0; }}
+if ! command -v gh >/dev/null 2>&1; then
+    echo "===REMORA_PR_ERR==="
+    echo "远端服务器未安装 GitHub CLI (gh)"
+    exit 0
+fi
+CLOSE_OUT=$(gh pr close {pr_num} 2>&1)
+CLOSE_CODE=$?
+if [ $CLOSE_CODE -ne 0 ]; then
+    echo "===REMORA_PR_ERR==="
+    printf "%s\n" "$CLOSE_OUT"
+    exit 0
+fi
+echo "===REMORA_PR_CLOSED=1==="
+echo "===REMORA_PR_JSON==="
+gh pr view {pr_num} --json number,title,body,url,state,isDraft,baseRefName,headRefName,mergedAt 2>/dev/null || echo "{{}}"
+"##,
+        proxy_prefix = proxy_prefix,
+        path = quoted_path,
+        pr_num = pr_number,
+    )
+}
+
+pub fn parse_close_pr_output(output: &str, pr_number: u64) -> Result<GitPrActionResult> {
+    if let Some(pos) = output.find("===REMORA_PR_ERR===") {
+        let err_detail = output[pos + "===REMORA_PR_ERR===".len()..].trim();
+        return Err(AppError::Internal(if err_detail.is_empty() {
+            format!("关闭 PR #{} 失败", pr_number)
+        } else {
+            err_detail.to_string()
+        }));
+    }
+
+    let raw_trimmed = output.trim();
+    if !output.contains("===REMORA_PR_CLOSED=1===") || !output.contains("===REMORA_PR_JSON===") {
+        let msg = if raw_trimmed.is_empty() {
+            format!("关闭 PR #{} 命令未正常完成，未收到远端输出", pr_number)
+        } else {
+            format!("关闭 PR #{} 命令未正常完成:\n{}", pr_number, raw_trimmed)
+        };
+        return Err(AppError::Internal(msg));
+    }
+
+    let pr_json = output
+        .split("===REMORA_PR_JSON===")
+        .nth(1)
+        .unwrap_or("")
+        .trim();
+
+    let pr = parse_gh_single_pr_json(pr_json).unwrap_or_else(|| GitPrInfo {
+        number: pr_number,
+        title: String::new(),
+        body: String::new(),
+        url: String::new(),
+        state: "CLOSED".to_string(),
+        is_draft: false,
+        base_ref: String::new(),
+        head_ref: String::new(),
+        merged_at: None,
+        commit_shas: Vec::new(),
+    });
+
+    Ok(GitPrActionResult {
+        action: "closed".to_string(),
+        pushed: false,
+        pr,
+    })
+}
+
+#[tauri::command]
+pub async fn gh_close_pr(
+    server_id: String,
+    repo_path: String,
+    pr_number: u64,
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> Result<GitPrActionResult> {
+    if pr_number == 0 {
+        return Err(AppError::InvalidArgument("无效的 PR 编号".to_string()));
+    }
+
+    let proxy_prefix = build_remote_proxy_prefix(&state, &server_id);
+    let cmd = build_close_pr_cmd(&proxy_prefix, &repo_path, pr_number);
+
+    let output = exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(30),
+        &state,
+        Some(&app),
+    )
+    .await?;
+
+    parse_close_pr_output(&output, pr_number)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1214,5 +1328,42 @@ main
         assert!(ok_fallback.pushed);
         assert_eq!(ok_fallback.pr.number, 18);
         assert_eq!(ok_fallback.pr.url, "https://github.com/org/repo/pull/18");
+    }
+
+    #[test]
+    fn test_build_and_parse_close_pr_cmd() {
+        let cmd = build_close_pr_cmd(
+            "export http_proxy='http://127.0.0.1:1080'\n",
+            "/ssd0/ems/soneium-portal/soneium-portal",
+            8,
+        );
+        assert!(cmd.contains("gh pr close 8"));
+        assert!(cmd.contains("===REMORA_PR_CLOSED=1==="));
+        if cfg!(unix) {
+            let status = std::process::Command::new("bash")
+                .arg("-n")
+                .arg("-c")
+                .arg(&cmd)
+                .status()
+                .expect("failed to run bash -n");
+            assert!(status.success(), "bash -n failed for close_pr cmd");
+        }
+
+        let err = parse_close_pr_output("===REMORA_PR_ERR===\nPull request #8 is already closed", 8)
+            .unwrap_err();
+        assert!(err.to_string().contains("already closed"));
+
+        let unconfirmed = parse_close_pr_output("unexpected exit", 8).unwrap_err();
+        assert!(unconfirmed.to_string().contains("关闭 PR #8 命令未正常完成"));
+
+        let ok = parse_close_pr_output(
+            "===REMORA_PR_CLOSED=1===\n===REMORA_PR_JSON===\n{\"number\":8,\"title\":\"feat: wallet\",\"body\":\"b\",\"url\":\"https://github.com/org/repo/pull/8\",\"state\":\"CLOSED\",\"isDraft\":false,\"baseRefName\":\"main\",\"headRefName\":\"dev\",\"mergedAt\":null}\n",
+            8,
+        )
+        .unwrap();
+        assert_eq!(ok.action, "closed");
+        assert!(!ok.pushed);
+        assert_eq!(ok.pr.number, 8);
+        assert_eq!(ok.pr.state, "CLOSED");
     }
 }

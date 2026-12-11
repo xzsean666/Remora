@@ -226,6 +226,7 @@ pub fn run() {
             commands::git::gh_switch_account,
             commands::git_pr::git_get_pr_preview,
             commands::git_pr::gh_create_or_update_pr,
+            commands::git_pr::gh_close_pr,
             commands::git_actions::gh_get_workflows_overview,
             commands::git_actions::gh_trigger_workflow,
             commands::git_actions::gh_list_workflow_runs,

@@ -73,8 +73,10 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
     prPreviewLoading,
     prPreviewError,
     prSubmitting,
+    prClosing,
     fetchPrPreview,
     submitPr,
+    closePr,
     clearPrPreview,
   } = useGitStore();
 
@@ -98,6 +100,7 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
   const [localError, setLocalError] = useState<string | null>(null);
   const [actionResult, setActionResult] = useState<GitPrActionResult | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [confirmClosePr, setConfirmClosePr] = useState(false);
 
   const baseDropdownRef = useRef<HTMLDivElement>(null);
   const ghDropdownRef = useRef<HTMLDivElement>(null);
@@ -109,6 +112,7 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
     userEditedFormRef.current = false;
     setLocalError(null);
     setActionResult(null);
+    setConfirmClosePr(false);
     setPreviewMode("edit");
     setBaseDropdownOpen(false);
     setGhDropdownOpen(false);
@@ -218,6 +222,7 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
     }
     setLocalError(null);
     setActionResult(null);
+    setConfirmClosePr(false);
     const preview = await fetchPrPreview(effectiveServerId, rootPath, nextBase, false, true);
     if (preview && !preview.error && !userEditedFormRef.current) {
       if (preview.open_pr) {
@@ -233,8 +238,9 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
   };
 
   const handleRefreshPreview = async () => {
-    if (!effectiveServerId || !rootPath || prPreviewLoading) return;
+    if (!effectiveServerId || !rootPath || prPreviewLoading || prSubmitting || prClosing) return;
     setLocalError(null);
+    setConfirmClosePr(false);
     const preview = await fetchPrPreview(
       effectiveServerId,
       rootPath,
@@ -250,8 +256,9 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
 
   const handleSwitchGhAccount = async (username: string) => {
     setGhDropdownOpen(false);
-    if (!effectiveServerId || !rootPath || ghLoading) return;
+    if (!effectiveServerId || !rootPath || ghLoading || prSubmitting || prClosing) return;
     setLocalError(null);
+    setConfirmClosePr(false);
     try {
       await switchGhAccount(effectiveServerId, username);
       await fetchPrPreview(
@@ -285,7 +292,17 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
   };
 
   const handleSubmit = async () => {
-    if (!effectiveServerId || !rootPath || !prPreview || prPreview.error) return;
+    if (
+      !effectiveServerId ||
+      !rootPath ||
+      !prPreview ||
+      prPreview.error ||
+      prSubmitting ||
+      prClosing ||
+      prPreviewLoading
+    ) {
+      return;
+    }
     if (!title.trim()) {
       setLocalError("请输入 PR 标题，或点击「AI 生成 PR 内容」自动填充");
       return;
@@ -302,6 +319,7 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
     }
 
     setLocalError(null);
+    setConfirmClosePr(false);
     try {
       const result = await submitPr({
         serverId: effectiveServerId,
@@ -319,6 +337,35 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
     }
   };
 
+  const handleClosePr = async () => {
+    if (
+      !effectiveServerId ||
+      !rootPath ||
+      !prPreview ||
+      prPreview.error ||
+      !openPr ||
+      prSubmitting ||
+      prClosing ||
+      prPreviewLoading
+    ) {
+      return;
+    }
+
+    setLocalError(null);
+    try {
+      const result = await closePr({
+        serverId: effectiveServerId,
+        repoPath: rootPath,
+        prNumber: openPr.number,
+        baseBranch: selectedBase || prPreview.target_base_branch,
+      });
+      setConfirmClosePr(false);
+      setActionResult(result);
+    } catch (err: any) {
+      setLocalError(formatErrorMessage(err) || "关闭 PR 失败");
+    }
+  };
+
   const needsPush = Boolean(
     prPreview && (!prPreview.has_remote_head_branch || prPreview.unpushed_count > 0)
   );
@@ -332,6 +379,15 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
       selectedBase &&
       selectedBase !== activeBranch &&
       (Boolean(openPr) || prPreview.has_net_diff)
+  );
+
+  const canCloseOpenPr = Boolean(
+    openPr &&
+      prPreview &&
+      !prPreview.error &&
+      prPreview.gh_installed &&
+      prPreview.gh_active_account &&
+      prPreview.is_github_repo
   );
 
   const combinedError = localError || prPreviewError;
@@ -358,7 +414,7 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
             <button
               type="button"
               onClick={handleRefreshPreview}
-              disabled={prPreviewLoading || prSubmitting}
+              disabled={prPreviewLoading || prSubmitting || prClosing}
               className="px-2 py-1 rounded hover:bg-vscode-hover text-[11px] text-sky-400 hover:text-sky-300 flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
               title="执行 git fetch 并重新检测目标分支与已合入提交"
             >
@@ -394,7 +450,7 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
             <button
               type="button"
               onClick={() => setBaseDropdownOpen((v) => !v)}
-              disabled={prPreviewLoading || availableBases.length === 0}
+              disabled={prPreviewLoading || prSubmitting || prClosing || availableBases.length === 0}
               className="px-2.5 py-1 rounded bg-[#141414] hover:bg-[#1a1a1c] border border-vscode-border/80 hover:border-emerald-500/70 font-mono text-[11px] text-emerald-300 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
               title="选择目标 Base 分支"
             >
@@ -486,7 +542,7 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setGhDropdownOpen((v) => !v)}
-                    disabled={ghLoading || prPreviewLoading}
+                    disabled={ghLoading || prPreviewLoading || prSubmitting || prClosing}
                     className="text-[10px] font-mono text-purple-300 bg-purple-950/40 hover:bg-purple-900/50 border border-purple-700/40 px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer disabled:opacity-50"
                     title="点击切换当前 GitHub CLI (gh) 登录账号"
                   >
@@ -541,7 +597,9 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
                     <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
                     <div className="min-w-0">
                       <div className="font-semibold text-xs">
-                        {actionResult.action === "updated"
+                        {actionResult.action === "closed"
+                          ? `已关闭 PR #${actionResult.pr.number}`
+                          : actionResult.action === "updated"
                           ? `已更新 PR #${actionResult.pr.number}`
                           : `已创建 PR #${actionResult.pr.number}`}
                         {actionResult.pushed ? "（已自动推送分支）" : ""}
@@ -955,6 +1013,8 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
                       disabled={
                         aiGenerating ||
                         prPreviewLoading ||
+                        prSubmitting ||
+                        prClosing ||
                         !prPreview ||
                         Boolean(prPreview.error)
                       }
@@ -992,8 +1052,8 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
                   }}
                   placeholder={
                     commitLang === "zh"
-                      ? "输入 PR 标题 (例如: feat(git): 支持分支 PR 工作流)..."
-                      : "PR title (e.g. feat(git): add branch PR workflow)..."
+                      ? "输入 PR 标题 (例如: feat(scope): 简明描述本次改动)..."
+                      : "PR title (e.g. feat(scope): concise summary of changes)..."
                   }
                   className="w-full bg-[#141414] border border-vscode-border/80 focus:border-emerald-500 rounded px-3 py-2 text-xs font-medium text-white placeholder-vscode-textMuted/60 outline-hidden"
                 />
@@ -1059,6 +1119,47 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
           )}
         </div>
 
+        {/* Close PR Confirmation Bar */}
+        {confirmClosePr && openPr && (
+          <div className="px-4 py-2.5 bg-red-950/45 border-t border-red-800/60 flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
+            <div className="flex items-center gap-2 text-[11px] text-red-200">
+              <AlertTriangle className="w-4 h-4 text-red-400 flex-shrink-0" />
+              <span>
+                确认关闭{" "}
+                <span className="font-mono font-semibold text-red-100">
+                  PR #{openPr.number}
+                </span>
+                ？（仅关闭该 PR，不会删除本地或远程分支）
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 flex-shrink-0">
+              <button
+                type="button"
+                onClick={() => setConfirmClosePr(false)}
+                disabled={prClosing}
+                className="px-2.5 py-1 rounded bg-[#333333] hover:bg-[#3f3f42] text-vscode-textBright text-[11px] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleClosePr}
+                disabled={prClosing || prSubmitting || prPreviewLoading}
+                className="px-2.5 py-1 rounded bg-red-600 hover:bg-red-500 text-white text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {prClosing ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <X className="w-3 h-3" />
+                )}
+                <span>
+                  {prClosing ? "关闭中..." : `确认关闭 PR #${openPr.number}`}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Footer */}
         <div className="px-4 py-3 bg-[#252526] border-t border-vscode-border flex items-center justify-between gap-2 flex-shrink-0">
           <span className="text-[11px] text-vscode-textMuted truncate">
@@ -1073,13 +1174,38 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
               onClick={onClose}
               className="px-3 py-1.5 rounded bg-[#333333] hover:bg-[#3f3f42] text-vscode-textBright text-xs font-medium transition-colors cursor-pointer"
             >
-              关闭
+              取消
             </button>
+
+            {canCloseOpenPr && openPr && (
+              <button
+                type="button"
+                onClick={() => setConfirmClosePr(true)}
+                disabled={prClosing || prSubmitting || prPreviewLoading || confirmClosePr}
+                className="px-3 py-1.5 rounded bg-red-950/60 hover:bg-red-900/80 border border-red-700/60 text-red-200 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                title={`关闭当前开启中的 PR #${openPr.number}`}
+              >
+                {prClosing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <X className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {prClosing ? "关闭 PR 中..." : `关闭 PR #${openPr.number}`}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"
               onClick={handleSubmit}
-              disabled={!canCreateOrUpdate || prSubmitting || !title.trim()}
+              disabled={
+                !canCreateOrUpdate ||
+                prSubmitting ||
+                prClosing ||
+                prPreviewLoading ||
+                !title.trim()
+              }
               className="px-4 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shadow-2xs"
             >
               {prSubmitting ? (

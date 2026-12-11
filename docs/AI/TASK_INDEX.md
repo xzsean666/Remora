@@ -98,20 +98,23 @@
 | **TASK-087** | 多实例 SSH 连接池防互踢修复、全量审计加固及 PR 工作流与目标分支持久化优化 | TASK-086 | **DONE** | `docs/AI/tasks/TASK-087.md` |
 | **TASK-088** | 修复新窗口侧边栏默认视图及 PR 创建引号截断与假成功缺陷 | TASK-087 | **DONE** | `docs/AI/tasks/TASK-088.md` |
 | **TASK-089** | Source Control 集成 GitHub Actions 手动触发 (workflow_dispatch) 弹窗与通用动态参数表单 | TASK-045, TASK-060, TASK-086, TASK-087, TASK-088 | **DONE** | `docs/AI/tasks/TASK-089.md` |
+| **TASK-090** | 修复 PR 提交状态锁、支持关闭当前 PR 并优化 AI 标题与描述生成 Prompt | TASK-086, TASK-087, TASK-088 | **DONE** | `docs/AI/tasks/TASK-090.md` |
 
 ---
 
 ## 2. 任务状态统计
 
-- **已完成 (DONE)**: 89
+- **已完成 (DONE)**: 90
 - **进行中 (IN_PROGRESS)**: 0
 - **待处理 (TODO)**: 0
 - **阻塞中 (BLOCKED)**: 0
-- **总任务数**: 89
+- **总任务数**: 90
 
 ---
 
 ## 3. 项目执行总结
+
+- **TASK-090** 圆满完成：修复 PR 提交状态锁、支持关闭当前 PR 并优化 AI 标题与描述生成 Prompt。核心落地：1) `gitStore.submitPr` / `closePr` 将 `prSubmitting` / `prClosing` 的重置移至 `fetchStatus` 与 `fetchPrPreview` 完成后的 `finally` 中，并在 `CreatePrModal.tsx` 同步锁定提交/关闭/刷新/切换控件，避免刷新完成前重复提交；2) 后端新增 `gh_close_pr`（`build_close_pr_cmd` / `parse_close_pr_output`）并在 `CreatePrModal.tsx` 增加「关闭 PR #N」按钮与内联二次确认条；3) 移除 `aiPrService.ts` 与 `aiCommitService.ts` 中的具体领域示例标题改用抽象占位符，强调以真实 `Diff Stat` / `Diff Patch` 为第一依据并保证标题与正文一致，同时在 `git_pr.rs` 优先采集非 Markdown 源码 Diff 防止大文档截断代码 Diff；4) `cargo test`（83 单元 + 1 E2E）、`pnpm test`（5 文件 37 用例）、`pnpm exec tsc --noEmit` 与 `pnpm build` 全量通过。
 
 - **TASK-089** 圆满完成：Source Control 集成 GitHub Actions 手动触发 (`workflow_dispatch`) 弹窗与通用动态参数表单。核心落地：1) 后端新增 `src-tauri/src/commands/git_actions.rs`（注册 `gh_get_workflows_overview`、`gh_trigger_workflow`、`gh_list_workflow_runs`），使用 `r##"..."##`、随机段标记及 Base64 安全传输读取目标分支 `.github/workflows/*.yml|*.yaml`（兼容工作区、`refs/heads`、`refs/remotes/origin`）与 `gh workflow list` / `gh run list`，触发时通过 Base64 + `gh workflow run --json` stdin 传参并严格校验回执标记；2) 前端安装 `js-yaml` 与 `@types/js-yaml`，新增 `src/utils/workflowParser.ts` 解析各类 `workflow_dispatch` 与 `inputs`（`string` / `choice` / `boolean` / `number` / `environment`、`default`、`required`、`description`）；3) 在 `GitPanel.tsx` 的 `PR` 按钮旁新增 `Actions` 按钮并创建 `ActionsModal.tsx`，支持分支 `--ref` 切换、弹窗内 `gh` 账号切换、未提交/未推送提示及自动 Push 后触发、动态参数表单与最近运行状态追踪和外链跳转；4) `cargo test`（82 单元 + 1 E2E）、`pnpm test`（5 文件 36 用例）、`pnpm exec tsc --noEmit` 与 `pnpm build` 全量通过。
 

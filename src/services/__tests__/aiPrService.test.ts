@@ -122,8 +122,12 @@ describe("generatePrContent", () => {
     const [, init] = fetchMock.mock.calls[0];
     const body = JSON.parse(String((init as RequestInit).body));
     expect(body.messages[0].content).toContain("Repository PR Template");
+    expect(body.messages[0].content).toContain("NEVER copy placeholder text");
+    expect(body.messages[0].content).not.toContain("支持分支 PR 工作流与 AI 描述生成");
+    expect(body.messages[0].content).not.toContain("add branch PR workflow and AI description generator");
     expect(body.messages[1].content).toContain("feat/pr-workflow -> main");
-    expect(body.messages[1].content).toContain("Pending Commits (1):");
+    expect(body.messages[1].content).toContain("Diff Stat (Primary source of truth");
+    expect(body.messages[1].content).toContain("Pending Commits (1)");
     expect(body.messages[1].content).toContain("1 earlier commit(s) on this branch were already merged");
   });
 });

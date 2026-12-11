@@ -476,19 +476,17 @@ export async function generateCommitMessage(
   const langInstruction =
     language === "zh"
       ? `Language Requirement: Both the subject description and all bullet points MUST be written in Chinese (简体中文).
-   Example for multiple changes:
-   feat(git): 优化 AI Commit 生成与多文件变更展示
+   Required structure (replace EVERY <...> placeholder with real content from the diff; NEVER copy placeholder text):
+   <type>(<scope>): <一句话准确概括本次实际改动>
 
-   - 优化 Commit 生成 Prompt，支持将多项改动整理为分条列表
-   - 修复多行响应被截断的问题并扩展 Diff 上下文范围
-   - 调整提交输入框高度以完整展示多行提交信息`
+   - <按模块/文件说明关键改动 1>
+   - <按模块/文件说明关键改动 2>`
       : `Language Requirement: Both the subject description and all bullet points MUST be written in English in imperative mood.
-   Example for multiple changes:
-   feat(git): support multi-line bulleted AI commit generation
+   Required structure (replace EVERY <...> placeholder with real content from the diff; NEVER copy placeholder text):
+   <type>(<scope>): <imperative summary of the actual changes>
 
-   - Update prompt instructions to summarize multiple changes as bullet points
-   - Preserve multi-line commit bodies in response parsing and expand diff context
-   - Auto-resize commit textarea to display multi-line messages cleanly`;
+   - <Concrete change 1 derived from the diff>
+   - <Concrete change 2 derived from the diff>`;
 
   const bodyRule = requireMultiLine
     ? `2. Body bullet list (REQUIRED for this commit):
@@ -505,10 +503,11 @@ Rules:
 1. Subject line (Line 1): Strictly follow Conventional Commits format: <type>(<scope>): <subject> or <type>: <subject>.
    - Types: feat, fix, docs, style, refactor, perf, test, build, ci, chore.
    - Scope is optional (lowercase).
-   - Keep the subject line concise (under 72 characters) and summarize the overall theme of the changes.
+   - Keep the subject line concise (under 72 characters) and accurately summarize the overall theme of the ACTUAL diff.
 ${bodyRule}
 3. ${langInstruction}
-4. Output ONLY the raw commit message text. Do NOT add markdown code fences (no \`\`\`), no surrounding quotes, no explanations, no prefix like "git commit -m".`;
+4. Ground every detail strictly in ===STATUS===, ===STAT===, ===DIFF===, and ===UNTRACKED===. NEVER invent unrelated features or copy placeholder/template phrases.
+5. Output ONLY the raw commit message text. Do NOT add markdown code fences (no \`\`\`), no surrounding quotes, no explanations, no prefix like "git commit -m".`;
 
   const fileListNote =
     changedFiles.length > 0

@@ -19,6 +19,7 @@ import {
   GitPrActionResult,
   gitGetPrPreview,
   ghCreateOrUpdatePr,
+  ghClosePr,
   GitWorkflowsOverviewResult,
   GitWorkflowRunInfo,
   GitTriggerWorkflowResult,
@@ -114,6 +115,7 @@ interface GitState {
   prPreviewLoading: boolean;
   prPreviewError: string | null;
   prSubmitting: boolean;
+  prClosing: boolean;
 
   // GitHub Actions workflows
   workflowsOverview: GitWorkflowsOverviewResult | null;
@@ -169,6 +171,12 @@ interface GitState {
     draft?: boolean;
     autoPush?: boolean;
     existingPrNumber?: number | null;
+  }) => Promise<GitPrActionResult>;
+  closePr: (params: {
+    serverId: string;
+    repoPath: string;
+    prNumber: number;
+    baseBranch?: string;
   }) => Promise<GitPrActionResult>;
   clearPrPreview: () => void;
 
@@ -366,6 +374,7 @@ export const useGitStore = create<GitState>((set, get) => ({
   prPreviewLoading: false,
   prPreviewError: null,
   prSubmitting: false,
+  prClosing: false,
 
   workflowsOverview: null,
   workflowsLoading: false,
@@ -407,6 +416,7 @@ export const useGitStore = create<GitState>((set, get) => ({
       prPreviewLoading: false,
       prPreviewError: null,
       prSubmitting: false,
+      prClosing: false,
       workflowsOverview: null,
       workflowsLoading: false,
       workflowsError: null,
@@ -894,7 +904,6 @@ export const useGitStore = create<GitState>((set, get) => ({
     set({ prSubmitting: true, prPreviewError: null });
     try {
       const result = await ghCreateOrUpdatePr(params);
-      set({ prSubmitting: false });
       await get().fetchStatus(params.serverId, params.repoPath);
       await get().fetchPrPreview(
         params.serverId,
@@ -905,10 +914,37 @@ export const useGitStore = create<GitState>((set, get) => ({
       return result;
     } catch (err: any) {
       set({
-        prSubmitting: false,
         prPreviewError: formatErrorMessage(err) || "创建/更新 PR 失败",
       });
       throw err;
+    } finally {
+      set({ prSubmitting: false });
+    }
+  },
+
+  closePr: async (params) => {
+    set({ prClosing: true, prPreviewError: null });
+    try {
+      const result = await ghClosePr({
+        serverId: params.serverId,
+        repoPath: params.repoPath,
+        prNumber: params.prNumber,
+      });
+      await get().fetchStatus(params.serverId, params.repoPath);
+      await get().fetchPrPreview(
+        params.serverId,
+        params.repoPath,
+        params.baseBranch,
+        false
+      );
+      return result;
+    } catch (err: any) {
+      set({
+        prPreviewError: formatErrorMessage(err) || "关闭 PR 失败",
+      });
+      throw err;
+    } finally {
+      set({ prClosing: false });
     }
   },
 
@@ -919,6 +955,7 @@ export const useGitStore = create<GitState>((set, get) => ({
       prPreviewLoading: false,
       prPreviewError: null,
       prSubmitting: false,
+      prClosing: false,
     });
   },
 
