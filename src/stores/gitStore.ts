@@ -10,6 +10,8 @@ import {
   gitPull,
   gitSync,
   gitFetch,
+  gitSyncMergeBranch,
+  GitSyncMergeResult,
   gitShowCommit,
   gitGetSummaryDiff,
   gitStage,
@@ -124,6 +126,11 @@ interface GitState {
   workflowTriggering: boolean;
   runsRefreshing: boolean;
 
+  // Sync & Merge specified branch
+  isSyncMerging: boolean;
+  lastSyncMergeResult: GitSyncMergeResult | null;
+  syncMergeError: string | null;
+
   setCommitMessage: (msg: string) => void;
   setCommitLang: (lang: "en" | "zh") => void;
   resetStatus: () => void;
@@ -204,6 +211,14 @@ interface GitState {
     refBranch?: string | null
   ) => Promise<GitWorkflowRunInfo[]>;
   clearWorkflowsOverview: () => void;
+
+  // Sync & Merge actions
+  syncMergeBranch: (
+    serverId: string,
+    repoPath: string,
+    targetBranch: string
+  ) => Promise<GitSyncMergeResult>;
+  clearSyncMergeResult: () => void;
 }
 
 function areGitChangesEqual(a: GitFileChange[], b: GitFileChange[]): boolean {
@@ -233,18 +248,20 @@ function areStringArraysEqual(a: string[], b: string[]): boolean {
 }
 
 const PR_TARGET_BASE_STORAGE_KEY = "remora_pr_target_base_v1";
-const MAX_PR_TARGET_HISTORY = 100;
+const MERGE_TARGET_BRANCH_STORAGE_KEY = "remora_merge_target_branch_v1";
+const MAX_BRANCH_MEMORY_HISTORY = 100;
 
-interface PrTargetMemoryEntry {
+interface BranchMemoryEntry {
   base: string;
   updatedAt: number;
 }
 
-function buildPrTargetKey(serverId: string, repoPath: string, currentBranch: string): string {
+function buildBranchMemoryKey(serverId: string, repoPath: string, currentBranch: string): string {
   return `${serverId}::${repoPath}::${currentBranch}`;
 }
 
-export function getSavedPrTargetBase(
+function getSavedBranchMemory(
+  storageKey: string,
   serverId: string,
   repoPath: string,
   currentBranch: string
@@ -253,16 +270,62 @@ export function getSavedPrTargetBase(
     return null;
   }
   try {
-    const raw = localStorage.getItem(PR_TARGET_BASE_STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Record<string, PrTargetMemoryEntry | string>;
-    const entry = parsed[buildPrTargetKey(serverId, repoPath, currentBranch)];
-    const base = typeof entry === "string" ? entry : entry?.base;
-    if (!base || base === currentBranch) return null;
-    return base;
+    const parsed = JSON.parse(raw) as Record<string, BranchMemoryEntry | string>;
+    const entry = parsed[buildBranchMemoryKey(serverId, repoPath, currentBranch)];
+    const target = typeof entry === "string" ? entry : entry?.base;
+    if (!target || target === currentBranch) return null;
+    return target;
   } catch {
     return null;
   }
+}
+
+function saveBranchMemory(
+  storageKey: string,
+  serverId: string,
+  repoPath: string,
+  currentBranch: string,
+  targetBranch: string
+): void {
+  const cleanTarget = targetBranch.trim();
+  if (
+    !serverId ||
+    !repoPath ||
+    !currentBranch ||
+    !cleanTarget ||
+    cleanTarget === currentBranch ||
+    typeof localStorage === "undefined"
+  ) {
+    return;
+  }
+  try {
+    const raw = localStorage.getItem(storageKey);
+    const map: Record<string, BranchMemoryEntry> = raw ? JSON.parse(raw) : {};
+    const key = buildBranchMemoryKey(serverId, repoPath, currentBranch);
+    map[key] = { base: cleanTarget, updatedAt: Date.now() };
+
+    const entries = Object.entries(map);
+    if (entries.length > MAX_BRANCH_MEMORY_HISTORY) {
+      entries.sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
+      const trimmed: Record<string, BranchMemoryEntry> = {};
+      for (const [k, v] of entries.slice(0, MAX_BRANCH_MEMORY_HISTORY)) {
+        trimmed[k] = v;
+      }
+      localStorage.setItem(storageKey, JSON.stringify(trimmed));
+    } else {
+      localStorage.setItem(storageKey, JSON.stringify(map));
+    }
+  } catch {}
+}
+
+export function getSavedPrTargetBase(
+  serverId: string,
+  repoPath: string,
+  currentBranch: string
+): string | null {
+  return getSavedBranchMemory(PR_TARGET_BASE_STORAGE_KEY, serverId, repoPath, currentBranch);
 }
 
 export function savePrTargetBase(
@@ -271,35 +334,24 @@ export function savePrTargetBase(
   currentBranch: string,
   baseBranch: string
 ): void {
-  const cleanBase = baseBranch.trim();
-  if (
-    !serverId ||
-    !repoPath ||
-    !currentBranch ||
-    !cleanBase ||
-    cleanBase === currentBranch ||
-    typeof localStorage === "undefined"
-  ) {
-    return;
-  }
-  try {
-    const raw = localStorage.getItem(PR_TARGET_BASE_STORAGE_KEY);
-    const map: Record<string, PrTargetMemoryEntry> = raw ? JSON.parse(raw) : {};
-    const key = buildPrTargetKey(serverId, repoPath, currentBranch);
-    map[key] = { base: cleanBase, updatedAt: Date.now() };
+  saveBranchMemory(PR_TARGET_BASE_STORAGE_KEY, serverId, repoPath, currentBranch, baseBranch);
+}
 
-    const entries = Object.entries(map);
-    if (entries.length > MAX_PR_TARGET_HISTORY) {
-      entries.sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
-      const trimmed: Record<string, PrTargetMemoryEntry> = {};
-      for (const [k, v] of entries.slice(0, MAX_PR_TARGET_HISTORY)) {
-        trimmed[k] = v;
-      }
-      localStorage.setItem(PR_TARGET_BASE_STORAGE_KEY, JSON.stringify(trimmed));
-    } else {
-      localStorage.setItem(PR_TARGET_BASE_STORAGE_KEY, JSON.stringify(map));
-    }
-  } catch {}
+export function getSavedMergeTargetBranch(
+  serverId: string,
+  repoPath: string,
+  currentBranch: string
+): string | null {
+  return getSavedBranchMemory(MERGE_TARGET_BRANCH_STORAGE_KEY, serverId, repoPath, currentBranch);
+}
+
+export function saveMergeTargetBranch(
+  serverId: string,
+  repoPath: string,
+  currentBranch: string,
+  targetBranch: string
+): void {
+  saveBranchMemory(MERGE_TARGET_BRANCH_STORAGE_KEY, serverId, repoPath, currentBranch, targetBranch);
 }
 
 let fetchStatusSeq = 0;
@@ -382,6 +434,10 @@ export const useGitStore = create<GitState>((set, get) => ({
   workflowTriggering: false,
   runsRefreshing: false,
 
+  isSyncMerging: false,
+  lastSyncMergeResult: null,
+  syncMergeError: null,
+
   setCommitMessage: (msg: string) => set({ commitMessage: msg }),
 
   setCommitLang: (lang: "en" | "zh") => {
@@ -422,6 +478,9 @@ export const useGitStore = create<GitState>((set, get) => ({
       workflowsError: null,
       workflowTriggering: false,
       runsRefreshing: false,
+      isSyncMerging: false,
+      lastSyncMergeResult: null,
+      syncMergeError: null,
     });
   },
 
@@ -464,6 +523,8 @@ export const useGitStore = create<GitState>((set, get) => ({
         error: null,
         prPreview: null,
         prPreviewError: null,
+        lastSyncMergeResult: null,
+        syncMergeError: null,
       });
     } else {
       set({ loading: true, error: null });
@@ -1102,6 +1163,37 @@ export const useGitStore = create<GitState>((set, get) => ({
       workflowTriggering: false,
       runsRefreshing: false,
     });
+  },
+
+  syncMergeBranch: async (serverId: string, repoPath: string, targetBranch: string) => {
+    const cleanTarget = targetBranch.trim();
+    if (!cleanTarget) {
+      throw new Error("请先选择要合并的目标分支");
+    }
+    set({ isSyncMerging: true, syncMergeError: null });
+    try {
+      const result = await gitSyncMergeBranch(serverId, repoPath, cleanTarget);
+      const curBranch = result.current_branch || get().currentBranch;
+      if (curBranch && curBranch !== "HEAD") {
+        saveMergeTargetBranch(serverId, repoPath, curBranch, cleanTarget);
+      }
+      set({ lastSyncMergeResult: result });
+      await get().fetchStatus(serverId, repoPath);
+      if (result.success) {
+        void useEditorStore.getState().refreshAllCleanTabs(serverId);
+      }
+      return result;
+    } catch (err: any) {
+      const msg = formatErrorMessage(err) || "同步合并失败";
+      set({ syncMergeError: msg });
+      throw err;
+    } finally {
+      set({ isSyncMerging: false });
+    }
+  },
+
+  clearSyncMergeResult: () => {
+    set({ lastSyncMergeResult: null, syncMergeError: null });
   },
 }));
 

@@ -2,7 +2,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use tauri::State;
 use crate::commands::ssh::{do_connect_server_with_opts, ensure_server_connected};
-use crate::core::{shell_quote, shell_quote_path, validate_git_ref, AppError, Result};
+use crate::core::{
+    build_proxy_export_cmd, shell_quote, shell_quote_path, validate_git_ref, AppError, Result,
+};
 use crate::AppState;
 
 /// Executes a remote Git/GitHub CLI command and automatically performs one forced SSH
@@ -1083,6 +1085,520 @@ pub async fn git_show_commit(
     .await
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GitMergeConflictFile {
+    pub path: String,
+    pub code: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GitSyncMergeResult {
+    pub success: bool,
+    /// "merged" | "up_to_date" | "conflict_rolled_back" | "pull_conflict_rolled_back" | "aborted_precondition" | "error"
+    pub status: String,
+    pub current_branch: String,
+    pub target_branch: String,
+    pub resolved_target_ref: String,
+    pub pulled: bool,
+    pub pull_skipped_reason: Option<String>,
+    pub fetched: bool,
+    pub rolled_back: bool,
+    pub conflict_files: Vec<GitMergeConflictFile>,
+    pub conflict_details: String,
+    pub message: String,
+    pub output: String,
+}
+
+fn build_git_remote_proxy_prefix(state: &AppState, server_id: &str) -> String {
+    let server_cfg = state.storage.get_server(server_id).ok().flatten();
+    let proxy = server_cfg.as_ref().and_then(|s| s.remote_proxy.as_deref());
+    let no_proxy = server_cfg.as_ref().and_then(|s| s.remote_no_proxy.as_deref());
+    match build_proxy_export_cmd(proxy, no_proxy) {
+        Some((export_cmd, _)) => format!("{export_cmd}\n"),
+        None => String::new(),
+    }
+}
+
+pub fn build_git_sync_merge_command(
+    repo_path: &str,
+    target_branch: &str,
+    proxy_prefix: &str,
+    sec_marker: &str,
+) -> Result<String> {
+    let quoted_path = shell_quote_path(repo_path);
+    let valid_target = validate_git_ref(target_branch)?;
+    let quoted_target = shell_quote(&valid_target);
+
+    Ok(format!(
+        r##"PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"
+export PATH
+{proxy_prefix}cd {path} 2>/dev/null || {{
+    echo "===REMORA_MERGE_META:{m}==="
+    echo "STATUS=error"
+    echo "ROLLED_BACK=0"
+    echo "===REMORA_MERGE_MSG:{m}==="
+    echo "无法进入项目目录"
+    exit 0
+}}
+
+IS_WT=$(git rev-parse --is-inside-work-tree 2>/dev/null || echo "")
+if [ "$IS_WT" != "true" ]; then
+    echo "===REMORA_MERGE_META:{m}==="
+    echo "STATUS=error"
+    echo "ROLLED_BACK=0"
+    echo "===REMORA_MERGE_MSG:{m}==="
+    echo "当前目录不是有效的 Git 仓库"
+    exit 0
+fi
+
+CUR_B=$(git branch --show-current 2>/dev/null || echo "")
+if [ -z "$CUR_B" ] || [ "$CUR_B" = "HEAD" ]; then
+    echo "===REMORA_MERGE_META:{m}==="
+    echo "STATUS=aborted_precondition"
+    echo "CUR_B=HEAD"
+    echo "ROLLED_BACK=0"
+    echo "===REMORA_MERGE_MSG:{m}==="
+    echo "当前处于 detached HEAD 状态，请先切换到具体分支后再执行拉取与合并"
+    exit 0
+fi
+
+GIT_DIR=$(git rev-parse --git-dir 2>/dev/null || echo ".git")
+if [ -f "$GIT_DIR/MERGE_HEAD" ] || [ -d "$GIT_DIR/rebase-merge" ] || [ -d "$GIT_DIR/rebase-apply" ] || [ -f "$GIT_DIR/CHERRY_PICK_HEAD" ]; then
+    echo "===REMORA_MERGE_META:{m}==="
+    echo "STATUS=aborted_precondition"
+    echo "CUR_B=$CUR_B"
+    echo "ROLLED_BACK=0"
+    echo "===REMORA_MERGE_MSG:{m}==="
+    echo "工作区存在尚未完成的合并/变基/拣选操作，请先处理或中止后再试"
+    exit 0
+fi
+
+EXISTING_UNMERGED=$(git -c core.quotepath=false diff --name-only --diff-filter=U 2>/dev/null || true)
+if [ -n "$EXISTING_UNMERGED" ]; then
+    echo "===REMORA_MERGE_META:{m}==="
+    echo "STATUS=aborted_precondition"
+    echo "CUR_B=$CUR_B"
+    echo "ROLLED_BACK=0"
+    echo "===REMORA_MERGE_MSG:{m}==="
+    echo "工作区已有未解决的冲突文件，请先处理后再试"
+    exit 0
+fi
+
+PULLED=0
+PULL_SKIP_REASON=""
+FETCHED=0
+RESOLVED_REF=""
+STEP_LOG=""
+
+emit_conflict_and_rollback() {{
+    STAGE_STATUS="$1"
+    STAGE_MSG="$2"
+    CONFLICT_PORCELAIN=$(git -c core.quotepath=false status --porcelain=v1 2>/dev/null | grep -E '^(UU|AA|DD|AU|UA|DU|UD) ' || true)
+    CONFLICT_NAMES=$(git -c core.quotepath=false diff --name-only --diff-filter=U 2>/dev/null || true)
+    if [ -z "$CONFLICT_NAMES" ]; then
+        CONFLICT_NAMES=$(git -c core.quotepath=false ls-files -u 2>/dev/null | cut -f2- | sort -u || true)
+    fi
+
+    DETAILS=$(
+        (
+            printf "%s\n" "$CONFLICT_NAMES" | head -n 30 | while IFS= read -r cf; do
+                [ -n "$cf" ] || continue
+                echo "@@@ FILE: $cf @@@"
+                if [ -f "$cf" ]; then
+                    MARKERS=$(grep -n -C 2 -E '^(<<<<<<<|=======|>>>>>>>)' -- "$cf" 2>/dev/null | head -n 60 || true)
+                    if [ -n "$MARKERS" ]; then
+                        printf "%s\n" "$MARKERS"
+                    else
+                        git -c core.quotepath=false diff --no-color -- "$cf" 2>/dev/null | head -n 40 || true
+                    fi
+                else
+                    echo "(当前分支或目标分支已删除此文件，产生修改/删除冲突)"
+                    git -c core.quotepath=false diff --no-color -- "$cf" 2>/dev/null | head -n 40 || true
+                fi
+                echo ""
+            done
+        ) | head -c 16384
+    )
+
+    ABORT_OUT=""
+    ABORT_EC=1
+    if [ -d "$GIT_DIR/rebase-merge" ] || [ -d "$GIT_DIR/rebase-apply" ]; then
+        ABORT_OUT=$(git rebase --abort 2>&1)
+        ABORT_EC=$?
+    elif [ -f "$GIT_DIR/MERGE_HEAD" ]; then
+        ABORT_OUT=$(git merge --abort 2>&1)
+        ABORT_EC=$?
+    fi
+
+    STILL_U=$(git -c core.quotepath=false diff --name-only --diff-filter=U 2>/dev/null || true)
+    if [ $ABORT_EC -eq 0 ] && [ ! -f "$GIT_DIR/MERGE_HEAD" ] && [ ! -d "$GIT_DIR/rebase-merge" ] && [ ! -d "$GIT_DIR/rebase-apply" ] && [ -z "$STILL_U" ]; then
+        ROLLED_BACK=1
+    else
+        ROLLED_BACK=0
+        STAGE_MSG="$STAGE_MSG（自动回滚未完全成功: $ABORT_OUT）"
+    fi
+
+    echo "===REMORA_MERGE_META:{m}==="
+    echo "STATUS=$STAGE_STATUS"
+    echo "CUR_B=$CUR_B"
+    echo "RESOLVED_REF=$RESOLVED_REF"
+    echo "PULLED=$PULLED"
+    echo "PULL_SKIP_REASON=$PULL_SKIP_REASON"
+    echo "FETCHED=$FETCHED"
+    echo "ROLLED_BACK=$ROLLED_BACK"
+    echo "===REMORA_MERGE_MSG:{m}==="
+    printf "%s\n" "$STAGE_MSG"
+    echo "===REMORA_MERGE_CONFLICT_FILES:{m}==="
+    if [ -n "$CONFLICT_PORCELAIN" ]; then
+        printf "%s\n" "$CONFLICT_PORCELAIN"
+    fi
+    if [ -n "$CONFLICT_NAMES" ]; then
+        printf "%s\n" "$CONFLICT_NAMES" | while IFS= read -r fn; do
+            [ -n "$fn" ] && echo "NAME:$fn"
+        done
+    fi
+    echo "===REMORA_MERGE_CONFLICT_DETAILS:{m}==="
+    printf "%s\n" "$DETAILS"
+    echo "===REMORA_MERGE_OUTPUT:{m}==="
+    printf "%s\n" "$STEP_LOG"
+    if [ -n "$ABORT_OUT" ]; then
+        printf "[rollback] %s\n" "$ABORT_OUT"
+    fi
+    exit 0
+}}
+
+has_in_progress_conflict() {{
+    if [ -f "$GIT_DIR/MERGE_HEAD" ] || [ -d "$GIT_DIR/rebase-merge" ] || [ -d "$GIT_DIR/rebase-apply" ]; then
+        return 0
+    fi
+    U_CHK=$(git -c core.quotepath=false diff --name-only --diff-filter=U 2>/dev/null || true)
+    if [ -n "$U_CHK" ]; then
+        return 0
+    fi
+    return 1
+}}
+
+# Step 1: Pull latest for current branch (if upstream exists)
+UPSTREAM=$(git rev-parse --abbrev-ref "@{{upstream}}" 2>/dev/null || echo "")
+if [ -n "$UPSTREAM" ]; then
+    PULL_OUT=$(git pull --no-edit 2>&1)
+    PULL_EC=$?
+    STEP_LOG="[git pull --no-edit]
+$PULL_OUT"
+    if [ $PULL_EC -ne 0 ]; then
+        if has_in_progress_conflict; then
+            emit_conflict_and_rollback "pull_conflict_rolled_back" "拉取当前分支 ($CUR_B <- $UPSTREAM) 时发生冲突，已自动回滚到操作前状态"
+        fi
+        echo "===REMORA_MERGE_META:{m}==="
+        echo "STATUS=error"
+        echo "CUR_B=$CUR_B"
+        echo "PULLED=0"
+        echo "FETCHED=0"
+        echo "ROLLED_BACK=0"
+        echo "===REMORA_MERGE_MSG:{m}==="
+        printf "拉取当前分支最新代码失败: %s\n" "$PULL_OUT"
+        echo "===REMORA_MERGE_OUTPUT:{m}==="
+        printf "%s\n" "$STEP_LOG"
+        exit 0
+    fi
+    PULLED=1
+fi
+
+# Step 2: Fetch origin
+FETCH_OUT=$(git fetch origin --prune 2>&1)
+FETCH_EC=$?
+if [ -n "$STEP_LOG" ]; then
+    STEP_LOG="$STEP_LOG
+
+[git fetch origin --prune]
+$FETCH_OUT"
+else
+    STEP_LOG="[git fetch origin --prune]
+$FETCH_OUT"
+fi
+
+if [ $FETCH_EC -ne 0 ]; then
+    echo "===REMORA_MERGE_META:{m}==="
+    echo "STATUS=error"
+    echo "CUR_B=$CUR_B"
+    echo "PULLED=$PULLED"
+    echo "FETCHED=0"
+    echo "ROLLED_BACK=0"
+    echo "===REMORA_MERGE_MSG:{m}==="
+    printf "执行 git fetch origin 失败: %s\n" "$FETCH_OUT"
+    echo "===REMORA_MERGE_OUTPUT:{m}==="
+    printf "%s\n" "$STEP_LOG"
+    exit 0
+fi
+FETCHED=1
+
+# If current branch had no upstream configured, check whether origin/$CUR_B exists after fetch
+if [ -z "$UPSTREAM" ]; then
+    if git show-ref --verify --quiet "refs/remotes/origin/$CUR_B"; then
+        SELF_MERGE_OUT=$(git merge --no-edit "origin/$CUR_B" 2>&1)
+        SELF_MERGE_EC=$?
+        STEP_LOG="$STEP_LOG
+
+[git merge --no-edit origin/$CUR_B]
+$SELF_MERGE_OUT"
+        if [ $SELF_MERGE_EC -ne 0 ]; then
+            if has_in_progress_conflict; then
+                emit_conflict_and_rollback "pull_conflict_rolled_back" "同步当前分支远端 (origin/$CUR_B) 时发生冲突，已自动回滚到操作前状态"
+            fi
+            echo "===REMORA_MERGE_META:{m}==="
+            echo "STATUS=error"
+            echo "CUR_B=$CUR_B"
+            echo "PULLED=0"
+            echo "FETCHED=1"
+            echo "ROLLED_BACK=0"
+            echo "===REMORA_MERGE_MSG:{m}==="
+            printf "同步当前分支远端 (origin/%s) 失败: %s\n" "$CUR_B" "$SELF_MERGE_OUT"
+            echo "===REMORA_MERGE_OUTPUT:{m}==="
+            printf "%s\n" "$STEP_LOG"
+            exit 0
+        fi
+        PULLED=1
+    else
+        PULL_SKIP_REASON="当前分支尚未关联远程分支，已跳过拉取自身远端"
+    fi
+fi
+
+# Step 3: Resolve target branch and merge into current branch
+TARGET_INPUT={target}
+if printf "%s" "$TARGET_INPUT" | grep -q '^origin/'; then
+    if git rev-parse --verify "refs/remotes/$TARGET_INPUT^{{commit}}" >/dev/null 2>&1; then
+        RESOLVED_REF="$TARGET_INPUT"
+    fi
+else
+    if git rev-parse --verify "refs/heads/$TARGET_INPUT^{{commit}}" >/dev/null 2>&1; then
+        RESOLVED_REF="$TARGET_INPUT"
+    elif git rev-parse --verify "refs/remotes/origin/$TARGET_INPUT^{{commit}}" >/dev/null 2>&1; then
+        RESOLVED_REF="origin/$TARGET_INPUT"
+    elif git rev-parse --verify "$TARGET_INPUT^{{commit}}" >/dev/null 2>&1; then
+        RESOLVED_REF="$TARGET_INPUT"
+    fi
+fi
+
+if [ -z "$RESOLVED_REF" ]; then
+    echo "===REMORA_MERGE_META:{m}==="
+    echo "STATUS=error"
+    echo "CUR_B=$CUR_B"
+    echo "PULLED=$PULLED"
+    echo "PULL_SKIP_REASON=$PULL_SKIP_REASON"
+    echo "FETCHED=1"
+    echo "ROLLED_BACK=0"
+    echo "===REMORA_MERGE_MSG:{m}==="
+    printf "未找到目标分支或提交引用: %s\n" "$TARGET_INPUT"
+    echo "===REMORA_MERGE_OUTPUT:{m}==="
+    printf "%s\n" "$STEP_LOG"
+    exit 0
+fi
+
+MERGE_OUT=$(git merge --no-edit "$RESOLVED_REF" 2>&1)
+MERGE_EC=$?
+STEP_LOG="$STEP_LOG
+
+[git merge --no-edit $RESOLVED_REF]
+$MERGE_OUT"
+
+if [ $MERGE_EC -ne 0 ]; then
+    if has_in_progress_conflict; then
+        emit_conflict_and_rollback "conflict_rolled_back" "合并 $RESOLVED_REF 到 $CUR_B 时检测到代码冲突，已自动回滚到合并前状态"
+    fi
+    echo "===REMORA_MERGE_META:{m}==="
+    echo "STATUS=error"
+    echo "CUR_B=$CUR_B"
+    echo "RESOLVED_REF=$RESOLVED_REF"
+    echo "PULLED=$PULLED"
+    echo "PULL_SKIP_REASON=$PULL_SKIP_REASON"
+    echo "FETCHED=1"
+    echo "ROLLED_BACK=0"
+    echo "===REMORA_MERGE_MSG:{m}==="
+    printf "合并 %s 失败: %s\n" "$RESOLVED_REF" "$MERGE_OUT"
+    echo "===REMORA_MERGE_OUTPUT:{m}==="
+    printf "%s\n" "$STEP_LOG"
+    exit 0
+fi
+
+FINAL_STATUS="merged"
+FINAL_MSG="已将 $RESOLVED_REF 最新代码成功合入当前分支 $CUR_B"
+if printf "%s" "$MERGE_OUT" | grep -qiE "Already up to date|Already up-to-date"; then
+    FINAL_STATUS="up_to_date"
+    FINAL_MSG="当前分支 $CUR_B 已包含 $RESOLVED_REF 的最新代码（无需额外合并）"
+fi
+
+echo "===REMORA_MERGE_META:{m}==="
+echo "STATUS=$FINAL_STATUS"
+echo "CUR_B=$CUR_B"
+echo "RESOLVED_REF=$RESOLVED_REF"
+echo "PULLED=$PULLED"
+echo "PULL_SKIP_REASON=$PULL_SKIP_REASON"
+echo "FETCHED=1"
+echo "ROLLED_BACK=0"
+echo "===REMORA_MERGE_MSG:{m}==="
+printf "%s\n" "$FINAL_MSG"
+echo "===REMORA_MERGE_OUTPUT:{m}==="
+printf "%s\n" "$STEP_LOG"
+"##,
+        proxy_prefix = proxy_prefix,
+        path = quoted_path,
+        m = sec_marker,
+        target = quoted_target,
+    ))
+}
+
+fn extract_marked_section<'a>(output: &'a str, header: &str, marker: &str) -> &'a str {
+    let full_header = format!("==={header}:{marker}===");
+    let Some(start_idx) = output.find(&full_header) else {
+        return "";
+    };
+    let rest = &output[start_idx + full_header.len()..];
+    let rest = rest.strip_prefix('\n').unwrap_or(rest);
+    let end_pat = format!("===REMORA_MERGE_");
+    let mut search_from = 0usize;
+    while let Some(rel) = rest[search_from..].find(&end_pat) {
+        let abs = search_from + rel;
+        let at_line_start = abs == 0 || rest.as_bytes()[abs - 1] == b'\n';
+        if at_line_start {
+            let line_end = rest[abs..].find('\n').map(|n| abs + n).unwrap_or(rest.len());
+            let line = &rest[abs..line_end];
+            if line.ends_with(&format!(":{marker}===")) {
+                return rest[..abs].trim_end_matches('\n');
+            }
+        }
+        search_from = abs + end_pat.len();
+    }
+    rest.trim_end_matches('\n')
+}
+
+pub fn parse_git_sync_merge_output(
+    output: &str,
+    target_branch: &str,
+    sec_marker: &str,
+) -> Result<GitSyncMergeResult> {
+    let meta_header = format!("===REMORA_MERGE_META:{sec_marker}===");
+    if !output.contains(&meta_header) {
+        let trimmed = output.trim();
+        return Err(AppError::Internal(if trimmed.is_empty() {
+            "远端执行同步合并脚本未返回有效结果".to_string()
+        } else {
+            format!("远端同步合并命令异常退出: {trimmed}")
+        }));
+    }
+
+    let meta_sec = extract_marked_section(output, "REMORA_MERGE_META", sec_marker);
+    let msg_sec = extract_marked_section(output, "REMORA_MERGE_MSG", sec_marker).trim();
+    let files_sec = extract_marked_section(output, "REMORA_MERGE_CONFLICT_FILES", sec_marker);
+    let details_sec = extract_marked_section(output, "REMORA_MERGE_CONFLICT_DETAILS", sec_marker);
+    let log_sec = extract_marked_section(output, "REMORA_MERGE_OUTPUT", sec_marker);
+
+    let mut status = String::from("error");
+    let mut current_branch = String::new();
+    let mut resolved_target_ref = String::new();
+    let mut pulled = false;
+    let mut pull_skipped_reason: Option<String> = None;
+    let mut fetched = false;
+    let mut rolled_back = false;
+
+    for line in meta_sec.lines() {
+        let trimmed = line.trim();
+        if let Some(v) = trimmed.strip_prefix("STATUS=") {
+            status = v.to_string();
+        } else if let Some(v) = trimmed.strip_prefix("CUR_B=") {
+            current_branch = v.to_string();
+        } else if let Some(v) = trimmed.strip_prefix("RESOLVED_REF=") {
+            resolved_target_ref = v.to_string();
+        } else if let Some(v) = trimmed.strip_prefix("PULLED=") {
+            pulled = v == "1";
+        } else if let Some(v) = trimmed.strip_prefix("PULL_SKIP_REASON=") {
+            if !v.is_empty() {
+                pull_skipped_reason = Some(v.to_string());
+            }
+        } else if let Some(v) = trimmed.strip_prefix("FETCHED=") {
+            fetched = v == "1";
+        } else if let Some(v) = trimmed.strip_prefix("ROLLED_BACK=") {
+            rolled_back = v == "1";
+        }
+    }
+
+    let mut conflict_files: Vec<GitMergeConflictFile> = Vec::new();
+    let mut seen_paths = HashSet::new();
+
+    for line in files_sec.lines() {
+        if let Some(raw_name) = line.strip_prefix("NAME:") {
+            let p = raw_name.trim().trim_matches('"').to_string();
+            if !p.is_empty() && seen_paths.insert(p.clone()) {
+                conflict_files.push(GitMergeConflictFile {
+                    path: p,
+                    code: "UU".to_string(),
+                });
+            }
+            continue;
+        }
+        if line.len() >= 4 && line.as_bytes()[2] == b' ' {
+            let code = &line[0..2];
+            if matches!(code, "UU" | "AA" | "DD" | "AU" | "UA" | "DU" | "UD") {
+                let p = line[3..].trim().trim_matches('"').to_string();
+                if !p.is_empty() && seen_paths.insert(p.clone()) {
+                    conflict_files.push(GitMergeConflictFile {
+                        path: p,
+                        code: code.to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    let success = status == "merged" || status == "up_to_date";
+
+    Ok(GitSyncMergeResult {
+        success,
+        status,
+        current_branch,
+        target_branch: target_branch.to_string(),
+        resolved_target_ref,
+        pulled,
+        pull_skipped_reason,
+        fetched,
+        rolled_back,
+        conflict_files,
+        conflict_details: details_sec.trim().to_string(),
+        message: if msg_sec.is_empty() {
+            if success {
+                "同步合并完成".to_string()
+            } else {
+                "同步合并失败".to_string()
+            }
+        } else {
+            msg_sec.to_string()
+        },
+        output: log_sec.trim().to_string(),
+    })
+}
+
+#[tauri::command]
+pub async fn git_sync_merge_branch(
+    server_id: String,
+    repo_path: String,
+    target_branch: String,
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> Result<GitSyncMergeResult> {
+    let proxy_prefix = build_git_remote_proxy_prefix(&state, &server_id);
+    let sec_marker = format!("REMORA_MERGE_{}_", uuid::Uuid::new_v4().simple());
+    let cmd = build_git_sync_merge_command(&repo_path, &target_branch, &proxy_prefix, &sec_marker)?;
+    let output = exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(60),
+        &state,
+        Some(&app),
+    )
+    .await?;
+
+    parse_git_sync_merge_output(&output, &target_branch, &sec_marker)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1219,5 +1735,152 @@ fatal: detected dubious ownership in repository at '/ssd0/git/Remora'
         let res = parse_git_status_output("===NOT_REPO===\n");
         assert!(!res.is_repo);
         assert!(res.error.is_none());
+    }
+
+    #[test]
+    fn test_build_git_sync_merge_command_syntax_and_quoting() {
+        let m = "REMORA_MERGE_TEST_";
+        let cmd = build_git_sync_merge_command("/repo/my project", "origin/main", "", m).unwrap();
+        assert!(cmd.contains("cd '/repo/my project'"));
+        assert!(cmd.contains("TARGET_INPUT='origin/main'"));
+        assert!(cmd.contains("git pull --no-edit"));
+        assert!(cmd.contains("git fetch origin --prune"));
+        assert!(cmd.contains("git merge --no-edit"));
+        assert!(cmd.contains("git merge --abort"));
+
+        // Reject invalid git ref starting with '-'
+        assert!(build_git_sync_merge_command("/repo", "--exec=evil", "", m).is_err());
+
+        // Validate generated bash syntax using `bash -n` when bash is available
+        if let Ok(output) = std::process::Command::new("bash")
+            .arg("-n")
+            .arg("-c")
+            .arg(&cmd)
+            .output()
+        {
+            assert!(
+                output.status.success(),
+                "Generated bash script failed `bash -n`: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_git_sync_merge_output_merged_and_up_to_date() {
+        let m = "REMORA_MERGE_TEST_";
+        let merged_out = format!(
+            "\
+===REMORA_MERGE_META:{m}===
+STATUS=merged
+CUR_B=feat/login
+RESOLVED_REF=origin/main
+PULLED=1
+PULL_SKIP_REASON=
+FETCHED=1
+ROLLED_BACK=0
+===REMORA_MERGE_MSG:{m}===
+已将 origin/main 最新代码成功合入当前分支 feat/login
+===REMORA_MERGE_OUTPUT:{m}===
+[git pull --no-edit]
+Already up to date.
+[git merge --no-edit origin/main]
+Merge made by the 'ort' strategy.
+"
+        );
+        let res = parse_git_sync_merge_output(&merged_out, "origin/main", m).unwrap();
+        assert!(res.success);
+        assert_eq!(res.status, "merged");
+        assert_eq!(res.current_branch, "feat/login");
+        assert_eq!(res.resolved_target_ref, "origin/main");
+        assert!(res.pulled);
+        assert!(res.fetched);
+        assert!(!res.rolled_back);
+        assert!(res.conflict_files.is_empty());
+
+        let uptodate_out = format!(
+            "\
+===REMORA_MERGE_META:{m}===
+STATUS=up_to_date
+CUR_B=feat/login
+RESOLVED_REF=origin/main
+PULLED=0
+PULL_SKIP_REASON=当前分支尚未关联远程分支，已跳过拉取自身远端
+FETCHED=1
+ROLLED_BACK=0
+===REMORA_MERGE_MSG:{m}===
+当前分支 feat/login 已包含 origin/main 的最新代码（无需额外合并）
+===REMORA_MERGE_OUTPUT:{m}===
+Already up to date.
+"
+        );
+        let res2 = parse_git_sync_merge_output(&uptodate_out, "main", m).unwrap();
+        assert!(res2.success);
+        assert_eq!(res2.status, "up_to_date");
+        assert!(!res2.pulled);
+        assert_eq!(
+            res2.pull_skipped_reason.as_deref(),
+            Some("当前分支尚未关联远程分支，已跳过拉取自身远端")
+        );
+    }
+
+    #[test]
+    fn test_parse_git_sync_merge_output_conflict_rolled_back() {
+        let m = "REMORA_MERGE_TEST_";
+        let conflict_out = format!(
+            "\
+===REMORA_MERGE_META:{m}===
+STATUS=conflict_rolled_back
+CUR_B=feat/ui
+RESOLVED_REF=origin/main
+PULLED=1
+PULL_SKIP_REASON=
+FETCHED=1
+ROLLED_BACK=1
+===REMORA_MERGE_MSG:{m}===
+合并 origin/main 到 feat/ui 时检测到代码冲突，已自动回滚到合并前状态
+===REMORA_MERGE_CONFLICT_FILES:{m}===
+UU src/App.tsx
+DU \"docs/old guide.md\"
+NAME:src/App.tsx
+NAME:docs/old guide.md
+===REMORA_MERGE_CONFLICT_DETAILS:{m}===
+@@@ FILE: src/App.tsx @@@
+42:<<<<<<< HEAD
+43:const title = \"Local\";
+44:=======
+45:const title = \"Remote\";
+46:>>>>>>> origin/main
+===REMORA_MERGE_OUTPUT:{m}===
+CONFLICT (content): Merge conflict in src/App.tsx
+"
+        );
+        let res = parse_git_sync_merge_output(&conflict_out, "origin/main", m).unwrap();
+        assert!(!res.success);
+        assert_eq!(res.status, "conflict_rolled_back");
+        assert!(res.pulled);
+        assert!(res.fetched);
+        assert!(res.rolled_back);
+        assert_eq!(
+            res.conflict_files,
+            vec![
+                GitMergeConflictFile {
+                    path: "src/App.tsx".to_string(),
+                    code: "UU".to_string()
+                },
+                GitMergeConflictFile {
+                    path: "docs/old guide.md".to_string(),
+                    code: "DU".to_string()
+                },
+            ]
+        );
+        assert!(res.conflict_details.contains("42:<<<<<<< HEAD"));
+    }
+
+    #[test]
+    fn test_parse_git_sync_merge_output_missing_marker_errors() {
+        let err = parse_git_sync_merge_output("bash: unexpected EOF", "origin/main", "REMORA_MERGE_TEST_")
+            .unwrap_err();
+        assert!(err.to_string().contains("异常退出"));
     }
 }

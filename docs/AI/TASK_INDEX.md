@@ -99,20 +99,23 @@
 | **TASK-088** | 修复新窗口侧边栏默认视图及 PR 创建引号截断与假成功缺陷 | TASK-087 | **DONE** | `docs/AI/tasks/TASK-088.md` |
 | **TASK-089** | Source Control 集成 GitHub Actions 手动触发 (workflow_dispatch) 弹窗与通用动态参数表单 | TASK-045, TASK-060, TASK-086, TASK-087, TASK-088 | **DONE** | `docs/AI/tasks/TASK-089.md` |
 | **TASK-090** | 修复 PR 提交状态锁、支持关闭当前 PR 并优化 AI 标题与描述生成 Prompt | TASK-086, TASK-087, TASK-088 | **DONE** | `docs/AI/tasks/TASK-090.md` |
+| **TASK-091** | Source Control 新增当前分支拉取、Fetch Origin 与指定分支合并（冲突自动回滚及冲突定位提示） | TASK-045, TASK-060, TASK-073, TASK-086, TASK-087 | **DONE** | `docs/AI/tasks/TASK-091.md` |
 
 ---
 
 ## 2. 任务状态统计
 
-- **已完成 (DONE)**: 90
+- **已完成 (DONE)**: 91
 - **进行中 (IN_PROGRESS)**: 0
 - **待处理 (TODO)**: 0
 - **阻塞中 (BLOCKED)**: 0
-- **总任务数**: 90
+- **总任务数**: 91
 
 ---
 
 ## 3. 项目执行总结
+
+- **TASK-091** 圆满完成：Source Control 新增当前分支拉取、Fetch Origin 与指定分支合并（冲突自动回滚及冲突定位提示）。核心落地：1) Rust 后端新增 `git_sync_merge_branch` 命令（含 `build_git_sync_merge_command` 与 `parse_git_sync_merge_output`），按序执行当前分支 `git pull --no-edit`、`git fetch origin --prune` 与指定分支 `git merge --no-edit`，在 Pull 或 Merge 任一阶段遇冲突时先采集冲突文件状态码、文件路径与 `<<<<<<<`/`=======`/`>>>>>>>` 行号片段，再自动 `git merge --abort` / `git rebase --abort` 并校验工作区彻底回滚；2) 前端新增 `SyncMergeModal.tsx` 并在 `GitPanel.tsx` 的 `PR` 按钮旁添加 `Merge` 按钮及冲突回滚摘要提示条，支持远程/本地分支搜索与记忆、点击冲突文件直达编辑器及复制完整冲突报告；3) `cargo test`（87 单元 + 1 E2E）、`pnpm test`（5 文件 38 用例）、`pnpm exec tsc --noEmit` 与 `pnpm build` 全部通过。
 
 - **TASK-090** 圆满完成：修复 PR 提交状态锁、支持关闭当前 PR 并优化 AI 标题与描述生成 Prompt。核心落地：1) `gitStore.submitPr` / `closePr` 将 `prSubmitting` / `prClosing` 的重置移至 `fetchStatus` 与 `fetchPrPreview` 完成后的 `finally` 中，并在 `CreatePrModal.tsx` 同步锁定提交/关闭/刷新/切换控件，避免刷新完成前重复提交；2) 后端新增 `gh_close_pr`（`build_close_pr_cmd` / `parse_close_pr_output`）并在 `CreatePrModal.tsx` 增加「关闭 PR #N」按钮与内联二次确认条；3) 移除 `aiPrService.ts` 与 `aiCommitService.ts` 中的具体领域示例标题改用抽象占位符，强调以真实 `Diff Stat` / `Diff Patch` 为第一依据并保证标题与正文一致，同时在 `git_pr.rs` 优先采集非 Markdown 源码 Diff 防止大文档截断代码 Diff；4) `cargo test`（83 单元 + 1 E2E）、`pnpm test`（5 文件 37 用例）、`pnpm exec tsc --noEmit` 与 `pnpm build` 全量通过。
 

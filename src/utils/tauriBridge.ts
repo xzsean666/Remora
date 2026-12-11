@@ -673,6 +673,25 @@ export async function safeInvoke<T = any>(cmd: string, args?: Record<string, any
     case "git_fetch": {
       return "Fetch completed successfully." as unknown as T;
     }
+    case "git_sync_merge_branch": {
+      const targetBranch = (args?.targetBranch as string) || "origin/main";
+      const mockRes: GitSyncMergeResult = {
+        success: true,
+        status: "merged",
+        current_branch: "feat/demo",
+        target_branch: targetBranch,
+        resolved_target_ref: targetBranch,
+        pulled: true,
+        pull_skipped_reason: null,
+        fetched: true,
+        rolled_back: false,
+        conflict_files: [],
+        conflict_details: "",
+        message: `已将 ${targetBranch} 最新代码成功合入当前分支 feat/demo`,
+        output: `[git pull --no-edit]\nAlready up to date.\n\n[git fetch origin --prune]\n\n[git merge --no-edit ${targetBranch}]\nMerge made by the 'ort' strategy.`,
+      };
+      return mockRes as unknown as T;
+    }
     case "git_show_commit": {
       return `commit ${args?.commitHash || "abc1234"}\nAuthor: Developer <dev@example.com>\nDate:   Sat Sep 19 12:00:00 2026\n\n    sample commit message\n\n--- a/file.txt\n+++ b/file.txt\n@@ -1,3 +1,4 @@\n+ // updated code` as unknown as T;
     }
@@ -1125,6 +1144,46 @@ export async function gitShowCommit(
   commitHash: string
 ): Promise<string> {
   return await safeInvoke<string>("git_show_commit", { serverId, repoPath, commitHash });
+}
+
+export interface GitMergeConflictFile {
+  path: string;
+  code: string;
+}
+
+export interface GitSyncMergeResult {
+  success: boolean;
+  status:
+    | "merged"
+    | "up_to_date"
+    | "conflict_rolled_back"
+    | "pull_conflict_rolled_back"
+    | "aborted_precondition"
+    | "error"
+    | string;
+  current_branch: string;
+  target_branch: string;
+  resolved_target_ref: string;
+  pulled: boolean;
+  pull_skipped_reason?: string | null;
+  fetched: boolean;
+  rolled_back: boolean;
+  conflict_files: GitMergeConflictFile[];
+  conflict_details: string;
+  message: string;
+  output: string;
+}
+
+export async function gitSyncMergeBranch(
+  serverId: string,
+  repoPath: string,
+  targetBranch: string
+): Promise<GitSyncMergeResult> {
+  return await safeInvoke<GitSyncMergeResult>("git_sync_merge_branch", {
+    serverId,
+    repoPath,
+    targetBranch,
+  });
 }
 
 export interface GitPrCommitStatus {

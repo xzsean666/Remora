@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useState, useRef } from "react";
 import {
   GitBranch,
+  GitMerge,
   GitPullRequest,
   RefreshCw,
   FileCode,
@@ -44,6 +45,7 @@ import { BranchSwitchModal } from "./BranchSwitchModal";
 import { AiConfigModal } from "./AiConfigModal";
 import { CreatePrModal } from "./CreatePrModal";
 import { ActionsModal } from "./ActionsModal";
+import { SyncMergeModal } from "./SyncMergeModal";
 import { copyTextToClipboard } from "../../../utils/clipboard";
 import { getGitFileHead, safeInvoke } from "../../../utils/tauriBridge";
 
@@ -77,6 +79,8 @@ export const GitPanel: React.FC = () => {
     incomingCommits,
     recentCommits,
     isFetching,
+    lastSyncMergeResult,
+    clearSyncMergeResult,
     selectedCommit,
     commitDetail,
     commitDetailLoading,
@@ -106,6 +110,7 @@ export const GitPanel: React.FC = () => {
   const { isMobile, setMobileTab, setTerminalOpen } = useLayoutStore();
 
   const [isBranchModalOpen, setIsBranchModalOpen] = useState(false);
+  const [isSyncMergeModalOpen, setIsSyncMergeModalOpen] = useState(false);
   const [isPrModalOpen, setIsPrModalOpen] = useState(false);
   const [isActionsModalOpen, setIsActionsModalOpen] = useState(false);
   const [isAiModalOpen, setIsAiModalOpen] = useState(false);
@@ -427,12 +432,12 @@ export const GitPanel: React.FC = () => {
           <div className="flex flex-col h-full">
             {/* Branch & GitHub Account Toolbar */}
             <div className="p-2 border-b border-vscode-border/50 bg-[#202021] flex-shrink-0 space-y-1.5">
-              {/* Branch Selector */}
-              <div className="flex items-center justify-between gap-1.5">
+              {/* Branch Selector & Workflow Actions */}
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <button
                   type="button"
                   onClick={() => setIsBranchModalOpen(true)}
-                  className="flex-1 px-2 py-1 rounded bg-vscode-bg hover:bg-vscode-hover border border-vscode-border/70 hover:border-vscode-activityBarActive/80 flex items-center justify-between text-xs font-mono text-vscode-textBright transition-colors cursor-pointer group shadow-2xs"
+                  className="flex-1 min-w-[100px] px-2 py-1 rounded bg-vscode-bg hover:bg-vscode-hover border border-vscode-border/70 hover:border-vscode-activityBarActive/80 flex items-center justify-between text-xs font-mono text-vscode-textBright transition-colors cursor-pointer group shadow-2xs"
                   title={`点击查看本地 (${branches.length}) 与远程 (${remoteBranches.length}) 分支并切换`}
                 >
                   <div className="flex items-center gap-1.5 truncate">
@@ -447,6 +452,17 @@ export const GitPanel: React.FC = () => {
                     </span>
                     <ChevronDown className="w-3 h-3" />
                   </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsSyncMergeModalOpen(true)}
+                  disabled={!currentBranch || currentBranch === "HEAD"}
+                  className="px-2 py-1 rounded bg-sky-950/50 hover:bg-sky-900/70 border border-sky-700/60 hover:border-sky-500 text-xs font-medium text-sky-200 flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex-shrink-0 shadow-2xs"
+                  title="拉取当前分支最新代码、fetch origin 并合并指定分支（遇冲突自动回滚并提示冲突位置）"
+                >
+                  <GitMerge className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Merge</span>
                 </button>
 
                 <button
@@ -679,6 +695,53 @@ export const GitPanel: React.FC = () => {
                 <span className="truncate">{actionSuccessMsg}</span>
               </div>
             )}
+
+            {/* Rolled-Back Merge Conflict Banner */}
+            {lastSyncMergeResult &&
+              (lastSyncMergeResult.status === "conflict_rolled_back" ||
+                lastSyncMergeResult.status === "pull_conflict_rolled_back") && (
+                <div className="p-2 mx-2 mt-2 rounded bg-amber-950/45 border border-amber-700/70 text-amber-200 text-[11px] space-y-1.5">
+                  <div className="flex items-start justify-between gap-1.5">
+                    <div className="flex items-start gap-1.5 min-w-0">
+                      <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-amber-400 mt-0.5" />
+                      <span className="leading-snug break-words">
+                        合并已回滚：检测到 {lastSyncMergeResult.conflict_files.length} 个文件冲突
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={clearSyncMergeResult}
+                      className="text-amber-400 hover:text-white flex-shrink-0 cursor-pointer"
+                      title="关闭提示"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                  {lastSyncMergeResult.conflict_files.length > 0 && (
+                    <div className="pl-5 space-y-0.5 font-mono text-[10px] text-amber-100/90 max-h-20 overflow-y-auto">
+                      {lastSyncMergeResult.conflict_files.slice(0, 5).map((cf) => (
+                        <div key={cf.path} className="truncate">
+                          [{cf.code}] {cf.path}
+                        </div>
+                      ))}
+                      {lastSyncMergeResult.conflict_files.length > 5 && (
+                        <div className="text-amber-300/80">
+                          ...等共 {lastSyncMergeResult.conflict_files.length} 个冲突文件
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  <div className="pl-5">
+                    <button
+                      type="button"
+                      onClick={() => setIsSyncMergeModalOpen(true)}
+                      className="text-[10px] text-sky-300 hover:text-sky-200 underline cursor-pointer"
+                    >
+                      查看详细冲突位置与行号
+                    </button>
+                  </div>
+                </div>
+              )}
 
             {/* Error Banner */}
             {error && (
@@ -1500,6 +1563,12 @@ export const GitPanel: React.FC = () => {
       <BranchSwitchModal
         isOpen={isBranchModalOpen}
         onClose={() => setIsBranchModalOpen(false)}
+      />
+
+      {/* Sync & Merge Branch Modal */}
+      <SyncMergeModal
+        isOpen={isSyncMergeModalOpen}
+        onClose={() => setIsSyncMergeModalOpen(false)}
       />
 
       {/* Create Pull Request Modal */}

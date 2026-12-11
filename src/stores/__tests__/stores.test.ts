@@ -2,7 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSearchRegex, applyTextReplacement } from "../searchStore";
 import { useEditorStore } from "../editorStore";
 import { DEFAULT_USER_SETTINGS, useSettingsStore } from "../settingsStore";
-import { getSavedPrTargetBase, savePrTargetBase, useGitStore } from "../gitStore";
+import {
+  getSavedMergeTargetBranch,
+  getSavedPrTargetBase,
+  saveMergeTargetBranch,
+  savePrTargetBase,
+  useGitStore,
+} from "../gitStore";
 import { useLayoutStore } from "../layoutStore";
 import { getVisibleTreePaths } from "../../components/Sidebar/ProjectExplorer/ProjectExplorer";
 
@@ -21,6 +27,16 @@ vi.mock("../../utils/tauriBridge", async (importOriginal) => {
         return (await customInvokeOverride.fn(cmd, args)) as T;
       }
       return actual.safeInvoke<T>(cmd, args);
+    },
+    gitSyncMergeBranch: async (serverId: string, repoPath: string, targetBranch: string) => {
+      if (customInvokeOverride.fn) {
+        return (await customInvokeOverride.fn("git_sync_merge_branch", {
+          serverId,
+          repoPath,
+          targetBranch,
+        })) as ReturnType<typeof actual.gitSyncMergeBranch> extends Promise<infer R> ? R : never;
+      }
+      return actual.gitSyncMergeBranch(serverId, repoPath, targetBranch);
     },
   };
 });
@@ -426,5 +442,69 @@ describe("gitStore PR submit/close lifecycle locks", () => {
       fetchStatus: originalFetchStatus,
       fetchPrPreview: originalFetchPrPreview,
     });
+  });
+
+  it("syncMergeBranch persists target branch, refreshes status, and surfaces rolled-back conflicts", async () => {
+    localStorage.clear();
+    const originalFetchStatus = useGitStore.getState().fetchStatus;
+    let statusRefreshed = false;
+
+    useGitStore.setState({
+      currentBranch: "feat/demo",
+      fetchStatus: async () => {
+        statusRefreshed = true;
+      },
+      lastSyncMergeResult: null,
+      isSyncMerging: false,
+      syncMergeError: null,
+    });
+
+    // 1) Successful merge
+    const merged = await useGitStore
+      .getState()
+      .syncMergeBranch("srv-1", "/repo", "origin/main");
+    expect(merged.success).toBe(true);
+    expect(statusRefreshed).toBe(true);
+    expect(useGitStore.getState().isSyncMerging).toBe(false);
+    expect(getSavedMergeTargetBranch("srv-1", "/repo", "feat/demo")).toBe("origin/main");
+
+    // 2) Conflict rolled back result
+    statusRefreshed = false;
+    customInvokeOverride.fn = async (cmd) => {
+      if (cmd === "git_sync_merge_branch") {
+        return {
+          success: false,
+          status: "conflict_rolled_back",
+          current_branch: "feat/demo",
+          target_branch: "origin/develop",
+          resolved_target_ref: "origin/develop",
+          pulled: true,
+          pull_skipped_reason: null,
+          fetched: true,
+          rolled_back: true,
+          conflict_files: [{ path: "src/App.tsx", code: "UU" }],
+          conflict_details: "@@@ FILE: src/App.tsx @@@\n12:<<<<<<< HEAD",
+          message: "合并 origin/develop 时检测到冲突，已自动回滚",
+          output: "CONFLICT (content): Merge conflict in src/App.tsx",
+        };
+      }
+      throw new Error(`Unexpected cmd: ${cmd}`);
+    };
+
+    saveMergeTargetBranch("srv-1", "/repo", "feat/demo", "origin/develop");
+    const conflictRes = await useGitStore
+      .getState()
+      .syncMergeBranch("srv-1", "/repo", "origin/develop");
+    expect(conflictRes.success).toBe(false);
+    expect(conflictRes.rolled_back).toBe(true);
+    expect(conflictRes.conflict_files).toEqual([{ path: "src/App.tsx", code: "UU" }]);
+    expect(statusRefreshed).toBe(true);
+    expect(useGitStore.getState().lastSyncMergeResult?.status).toBe("conflict_rolled_back");
+
+    useGitStore.getState().clearSyncMergeResult();
+    expect(useGitStore.getState().lastSyncMergeResult).toBeNull();
+
+    customInvokeOverride.fn = null;
+    useGitStore.setState({ fetchStatus: originalFetchStatus });
   });
 });

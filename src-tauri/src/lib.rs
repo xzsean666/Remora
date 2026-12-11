@@ -221,6 +221,7 @@ pub fn run() {
             commands::git::git_sync,
             commands::git::git_fetch,
             commands::git::git_show_commit,
+            commands::git::git_sync_merge_branch,
             commands::git::git_get_summary_diff,
             commands::git::gh_get_auth_status,
             commands::git::gh_switch_account,
