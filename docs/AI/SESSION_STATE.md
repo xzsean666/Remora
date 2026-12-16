@@ -5,45 +5,49 @@
 ---
 
 ## 1. 当前目标与任务
-- **当前 Goal**: Source Control 在 `PR` 按钮旁新增「拉取当前分支最新 + `fetch origin` + 合并指定分支」能力，冲突时自动回滚并在 UI 提示精确冲突位置
-- **当前 Task**: **TASK-091 — Source Control 新增当前分支拉取、Fetch Origin 与指定分支合并（冲突自动回滚及冲突定位提示）** [DONE]
+- **当前 Goal**: 在 Git PR 弹窗新增 `Open PRs` 评审 Tab，支持浏览与评审 PR、AI 生成 Approve 评语及致命错误门禁拦截，并在 Approve 后提供 Merge 按钮
+- **当前 Task**: **TASK-092 — PR 弹窗新增 Open PRs 评审 Tab、AI 致命错误门禁拦截、Approve 评语生成与合并支持** [DONE]
 - **当前状态**: DONE（`cargo test --manifest-path src-tauri/Cargo.toml`、`pnpm test`、`pnpm exec tsc --noEmit` 与 `pnpm build` 全部通过）
 
 ---
 
 ## 2. 本次会话完成内容
 
-1. **后端新增 `git_sync_merge_branch` 原子流水线 (`src-tauri/src/commands/git.rs`, `src-tauri/src/lib.rs`)**:
-   - 新增 `GitMergeConflictFile` 与 `GitSyncMergeResult`，注册 `git_sync_merge_branch` Tauri 命令，注入服务端代理变量与 UUID 随机分段标记。
-   - 严格执行：前置状态校验（非 detached HEAD、无未完成 merge/rebase/cherry-pick）→ Step 1 拉取当前分支最新代码（`git pull --no-edit`，无 upstream 时在 fetch 后检测同步 `origin/<current_branch>`）→ Step 2 `git fetch origin --prune` → Step 3 合并目标分支（`git merge --no-edit <resolved_ref>`）。
-   - 冲突采集与安全回滚：Pull 或 Merge 发生冲突时，在回滚前采集冲突文件、状态码及含精确行号的冲突片段，随后执行 `git merge --abort` / `git rebase --abort` 并校验工作区恢复干净。
-2. **前端 Bridge 与 Store (`src/utils/tauriBridge.ts`, `src/stores/gitStore.ts`)**:
-   - 新增 `gitSyncMergeBranch` 与 Web mock，抽离 `gitStore` 通用分支记忆 helper 并持久化 `(serverId, repoPath, currentBranch)` 上次选择的目标分支；完成后自动刷新 `fetchStatus` 与未修改编辑器 Tab。
-3. **前端 UI (`src/components/Sidebar/Git/SyncMergeModal.tsx`, `src/components/Sidebar/Git/GitPanel.tsx`)**:
-   - 在 `GitPanel.tsx` 的 `PR` 按钮旁新增 `Merge` 按钮与冲突回滚提示条；创建 `SyncMergeModal.tsx` 支持分支搜索与选择、三步流水线展示、合并成功/已是最新结果展示，以及冲突文件清单、冲突类型徽标、行号片段预览、复制冲突报告与点击打开冲突文件。
-4. **测试补充**:
-   - 在 `src-tauri/src/commands/git.rs`（含 `bash -n` 语法校验及成功/跳过/冲突回滚输出解析）与 `src/stores/__tests__/stores.test.ts` 补充单元测试。
+1. **Rust 后端 PR Review & Merge 命令 (`src-tauri/src/commands/git_pr.rs`, `src-tauri/src/lib.rs`)**:
+   - 新增 `gh_list_open_prs`、`gh_get_pr_detail`、`gh_submit_pr_review` 与 `gh_merge_pr` 四个 Tauri 命令及响应模型，自动注入服务端代理环境变量、使用动态随机段标记防止 Diff 劫持，并对 Diff 体积做 120KB 截断保护；使用 Base64 临时文件传参提交 Review 评语。
+   - 补充 `bash -n` 语法校验及命令构造/输出解析单元测试。
+2. **AI 评审与确定性风险门禁 (`src/services/aiPrService.ts`, `src/services/__tests__/aiPrService.test.ts`)**:
+   - 新增 `detectDeterministicPrRisks`（检测新增行 `<<<<<<<`/`=======`/`>>>>>>>` 冲突标记、高危凭证泄漏特征、PR 合并冲突与 CI 失败状态）。
+   - 新增 `generatePrReview` 与 `parseAiPrReviewResponse`，过滤 lock 文件与压缩产物后输出 `PASS` / `WARN` / `BLOCK` 分级、仅本地可见的变更速览与问题定位，以及可编辑的 Review / Approve 评语。
+3. **前端 Bridge 与 Store (`src/utils/tauriBridge.ts`, `src/stores/gitStore.ts`, `src/stores/__tests__/stores.test.ts`)**:
+   - 新增 4 个 IPC 封装函数与 Web 预览 Mock；在 `gitStore` 新增 Open PR 列表、PR 详情、Review 提交与 Merge 状态及并发序列号保护，提交后自动刷新状态与列表。
+4. **前端 UI (`src/components/Sidebar/Git/PrReviewTab.tsx`, `src/components/Sidebar/Git/CreatePrModal.tsx`, `src/components/Sidebar/Git/GitPanel.tsx`)**:
+   - 将 `CreatePrModal.tsx` 升级为双 Tab 工作台（`发起 / 当前 PR` | `Open PRs` 数量徽章），统一默认停留在 `发起 / 当前 PR` 模式，并在弹窗顶栏共享 `gh auth` 账号切换器；取消 `GitPanel.tsx` 在 detached HEAD 时对 `PR` 按钮的禁用。
+   - 新增 `PrReviewTab.tsx`：左侧支持「全部 / 待我 Review / 我的 PR」与关键词搜索；右侧展示 PR 描述、Commits、已有评审、改动文件与内嵌红绿 Diff 高亮；本人 PR 自动禁止自批；命中 `BLOCK` 或确定性高危问题默认禁用 `Approve` 并高亮 `Request Changes`（附人工复核解锁开关）；Approve 完成后展示快捷 `Merge PR` 操作栏（支持 Squash / Merge / Rebase 及可选删除源分支）。
 
 ---
 
 ## 3. 修改与创建的文件
 - **创建文件**:
-  - `src/components/Sidebar/Git/SyncMergeModal.tsx`
-  - `docs/AI/tasks/TASK-091.md`
+  - `src/components/Sidebar/Git/PrReviewTab.tsx`
+  - `docs/AI/tasks/TASK-092.md`
 - **修改文件**:
-  - `docs/AI/TASK_INDEX.md`
-  - `docs/AI/SESSION_STATE.md`
-  - `src-tauri/src/commands/git.rs`
+  - `src-tauri/src/commands/git_pr.rs`
   - `src-tauri/src/lib.rs`
+  - `src/services/aiPrService.ts`
   - `src/utils/tauriBridge.ts`
   - `src/stores/gitStore.ts`
+  - `src/components/Sidebar/Git/CreatePrModal.tsx`
   - `src/components/Sidebar/Git/GitPanel.tsx`
+  - `src/services/__tests__/aiPrService.test.ts`
   - `src/stores/__tests__/stores.test.ts`
+  - `docs/AI/TASK_INDEX.md`
+  - `docs/AI/SESSION_STATE.md`
 
 ---
 
 ## 4. 已运行的验证命令及结果
-- `cargo test --manifest-path src-tauri/Cargo.toml`: 通过（87 个单元测试 + 1 个 E2E 集成测试全部通过）。
-- `pnpm test`: 通过（5 个测试文件，38 个测试用例全部通过）。
+- `cargo test --manifest-path src-tauri/Cargo.toml`: 通过（90 个单元测试 + 1 个 E2E 集成测试全部通过）。
+- `pnpm test`: 通过（5 个测试文件，42 个测试用例全部通过）。
 - `pnpm exec tsc --noEmit`: 通过（退出码 0）。
 - `pnpm build`: 通过（`tsc && vite build` 生产构建成功，退出码 0）。

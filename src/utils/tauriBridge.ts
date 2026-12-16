@@ -792,6 +792,169 @@ export async function safeInvoke<T = any>(cmd: string, args?: Record<string, any
       };
       return mockResult as unknown as T;
     }
+    case "gh_list_open_prs": {
+      const mockOpenPrs: GitOpenPrListResult = {
+        is_github_repo: true,
+        gh_installed: true,
+        gh_active_account: "demo-user",
+        prs: [
+          {
+            number: 102,
+            title: "feat(git): add PR review workbench & AI risk gate",
+            url: "https://github.com/xzsean666/Remora/pull/102",
+            state: "OPEN",
+            is_draft: false,
+            base_ref: "main",
+            head_ref: "feat/pr-review",
+            author_login: "teammate-dev",
+            created_at: new Date(Date.now() - 3 * 3600 * 1000).toISOString(),
+            updated_at: new Date(Date.now() - 20 * 60 * 1000).toISOString(),
+            additions: 84,
+            deletions: 12,
+            changed_files: 2,
+            mergeable: "MERGEABLE",
+            review_decision: "REVIEW_REQUIRED",
+            viewer_review_state: null,
+            is_review_requested: true,
+            ci_status: "success",
+          },
+          {
+            number: 88,
+            title: "feat: demo PR by current user",
+            url: "https://github.com/xzsean666/Remora/pull/88",
+            state: "OPEN",
+            is_draft: false,
+            base_ref: "main",
+            head_ref: "feat/demo-pr",
+            author_login: "demo-user",
+            created_at: new Date(Date.now() - 24 * 3600 * 1000).toISOString(),
+            updated_at: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
+            additions: 15,
+            deletions: 3,
+            changed_files: 1,
+            mergeable: "MERGEABLE",
+            review_decision: "",
+            viewer_review_state: null,
+            is_review_requested: false,
+            ci_status: "pending",
+          },
+        ],
+        error: null,
+      };
+      return mockOpenPrs as unknown as T;
+    }
+    case "gh_get_pr_detail": {
+      const num = (args?.prNumber as number) || 102;
+      const isSelf = num === 88;
+      const mockDetail: GitPrDetailResult = {
+        summary: {
+          number: num,
+          title: isSelf
+            ? "feat: demo PR by current user"
+            : "feat(git): add PR review workbench & AI risk gate",
+          url: `https://github.com/xzsean666/Remora/pull/${num}`,
+          state: "OPEN",
+          is_draft: false,
+          base_ref: "main",
+          head_ref: isSelf ? "feat/demo-pr" : "feat/pr-review",
+          author_login: isSelf ? "demo-user" : "teammate-dev",
+          created_at: new Date(Date.now() - 3 * 3600 * 1000).toISOString(),
+          updated_at: new Date(Date.now() - 20 * 60 * 1000).toISOString(),
+          additions: 84,
+          deletions: 12,
+          changed_files: 2,
+          mergeable: "MERGEABLE",
+          review_decision: "REVIEW_REQUIRED",
+          viewer_review_state: null,
+          is_review_requested: !isSelf,
+          ci_status: "success",
+        },
+        body: "## Summary\n- Add Open PRs review tab\n- Guard against fatal AI findings",
+        gh_active_account: "demo-user",
+        files: [
+          {
+            path: "src/components/Sidebar/Git/PrReviewTab.tsx",
+            additions: 70,
+            deletions: 0,
+            status: "ADDED",
+          },
+          {
+            path: "src/services/aiPrService.ts",
+            additions: 14,
+            deletions: 12,
+            status: "MODIFIED",
+          },
+        ],
+        commits: [
+          {
+            oid: "1111111111111111111111111111111111111111",
+            short_oid: "1111111",
+            message_headline: "feat(git): implement PR review tab",
+            author_login: isSelf ? "demo-user" : "teammate-dev",
+          },
+        ],
+        reviews: [],
+        diff_patch: `diff --git a/src/components/Sidebar/Git/PrReviewTab.tsx b/src/components/Sidebar/Git/PrReviewTab.tsx
+new file mode 100644
+--- /dev/null
++++ b/src/components/Sidebar/Git/PrReviewTab.tsx
+@@ -0,0 +1,4 @@
++export function PrReviewTab() {
++  return <div>Review</div>;
++}
+diff --git a/src/services/aiPrService.ts b/src/services/aiPrService.ts
+--- a/src/services/aiPrService.ts
++++ b/src/services/aiPrService.ts
+@@ -1,3 +1,4 @@
++// Guard fatal issues before approving
+ export const reviewReady = true;`,
+        diff_truncated: false,
+        error: null,
+      };
+      return mockDetail as unknown as T;
+    }
+    case "gh_submit_pr_review": {
+      const num = (args?.prNumber as number) || 102;
+      const event = (args?.event as string) || "approve";
+      const mockReview: GitPrReviewSubmitResult = {
+        pr_number: num,
+        event,
+        pr: {
+          number: num,
+          title: "feat(git): add PR review workbench & AI risk gate",
+          body: "",
+          url: `https://github.com/xzsean666/Remora/pull/${num}`,
+          state: "OPEN",
+          is_draft: false,
+          base_ref: "main",
+          head_ref: "feat/pr-review",
+          merged_at: null,
+          commit_shas: [],
+        },
+      };
+      return mockReview as unknown as T;
+    }
+    case "gh_merge_pr": {
+      const num = (args?.prNumber as number) || 102;
+      const method = (args?.method as string) || "merge";
+      const mockMerge: GitPrMergeResult = {
+        pr_number: num,
+        method,
+        pr: {
+          number: num,
+          title: "feat(git): add PR review workbench & AI risk gate",
+          body: "",
+          url: `https://github.com/xzsean666/Remora/pull/${num}`,
+          state: "MERGED",
+          is_draft: false,
+          base_ref: "main",
+          head_ref: "feat/pr-review",
+          merged_at: new Date().toISOString(),
+          commit_shas: [],
+        },
+      };
+      return mockMerge as unknown as T;
+    }
     case "ssh_ping": {
       return 18 as unknown as T;
     }
@@ -1289,6 +1452,140 @@ export async function ghClosePr(params: {
     serverId: params.serverId,
     repoPath: params.repoPath,
     prNumber: params.prNumber,
+  });
+}
+
+export interface GitOpenPrSummary {
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+  is_draft: boolean;
+  base_ref: string;
+  head_ref: string;
+  author_login: string;
+  created_at: string;
+  updated_at: string;
+  additions: number;
+  deletions: number;
+  changed_files: number;
+  mergeable: string;
+  review_decision: string;
+  viewer_review_state?: string | null;
+  is_review_requested: boolean;
+  ci_status: "success" | "failure" | "pending" | "none" | string;
+}
+
+export interface GitOpenPrListResult {
+  is_github_repo: boolean;
+  gh_installed: boolean;
+  gh_active_account?: string | null;
+  prs: GitOpenPrSummary[];
+  error?: string | null;
+}
+
+export interface GitPrChangedFile {
+  path: string;
+  additions: number;
+  deletions: number;
+  status: string;
+}
+
+export interface GitPrReviewItem {
+  author_login: string;
+  state: string;
+  body: string;
+  submitted_at: string;
+}
+
+export interface GitPrCommitItem {
+  oid: string;
+  short_oid: string;
+  message_headline: string;
+  author_login: string;
+}
+
+export interface GitPrDetailResult {
+  summary: GitOpenPrSummary;
+  body: string;
+  gh_active_account?: string | null;
+  files: GitPrChangedFile[];
+  commits: GitPrCommitItem[];
+  reviews: GitPrReviewItem[];
+  diff_patch: string;
+  diff_truncated: boolean;
+  error?: string | null;
+}
+
+export type PrReviewEvent = "approve" | "comment" | "request_changes";
+
+export interface GitPrReviewSubmitResult {
+  pr_number: number;
+  event: PrReviewEvent | string;
+  pr?: GitPrInfo | null;
+}
+
+export type PrMergeMethod = "merge" | "squash" | "rebase";
+
+export interface GitPrMergeResult {
+  pr_number: number;
+  method: PrMergeMethod | string;
+  pr?: GitPrInfo | null;
+}
+
+export async function ghListOpenPrs(
+  serverId: string,
+  repoPath: string,
+  limit: number = 50
+): Promise<GitOpenPrListResult> {
+  return await safeInvoke<GitOpenPrListResult>("gh_list_open_prs", {
+    serverId,
+    repoPath,
+    limit,
+  });
+}
+
+export async function ghGetPrDetail(
+  serverId: string,
+  repoPath: string,
+  prNumber: number
+): Promise<GitPrDetailResult> {
+  return await safeInvoke<GitPrDetailResult>("gh_get_pr_detail", {
+    serverId,
+    repoPath,
+    prNumber,
+  });
+}
+
+export async function ghSubmitPrReview(params: {
+  serverId: string;
+  repoPath: string;
+  prNumber: number;
+  event: PrReviewEvent;
+  body: string;
+}): Promise<GitPrReviewSubmitResult> {
+  return await safeInvoke<GitPrReviewSubmitResult>("gh_submit_pr_review", {
+    serverId: params.serverId,
+    repoPath: params.repoPath,
+    prNumber: params.prNumber,
+    event: params.event,
+    body: params.body,
+  });
+}
+
+export async function ghMergePr(params: {
+  serverId: string;
+  repoPath: string;
+  prNumber: number;
+  method?: PrMergeMethod;
+  deleteBranch?: boolean;
+}): Promise<GitPrMergeResult> {
+  return await safeInvoke<GitPrMergeResult>("gh_merge_pr", {
+    serverId: params.serverId,
+    repoPath: params.repoPath,
+    prNumber: params.prNumber,
+    method: params.method ?? "merge",
+    deleteBranch: Boolean(params.deleteBranch),
   });
 }
 

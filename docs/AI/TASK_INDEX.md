@@ -100,20 +100,23 @@
 | **TASK-089** | Source Control 集成 GitHub Actions 手动触发 (workflow_dispatch) 弹窗与通用动态参数表单 | TASK-045, TASK-060, TASK-086, TASK-087, TASK-088 | **DONE** | `docs/AI/tasks/TASK-089.md` |
 | **TASK-090** | 修复 PR 提交状态锁、支持关闭当前 PR 并优化 AI 标题与描述生成 Prompt | TASK-086, TASK-087, TASK-088 | **DONE** | `docs/AI/tasks/TASK-090.md` |
 | **TASK-091** | Source Control 新增当前分支拉取、Fetch Origin 与指定分支合并（冲突自动回滚及冲突定位提示） | TASK-045, TASK-060, TASK-073, TASK-086, TASK-087 | **DONE** | `docs/AI/tasks/TASK-091.md` |
+| **TASK-092** | PR 弹窗新增 Open PRs 评审 Tab、AI 致命错误门禁拦截、Approve 评语生成与合并支持 | TASK-086, TASK-087, TASK-088, TASK-090 | **DONE** | `docs/AI/tasks/TASK-092.md` |
 
 ---
 
 ## 2. 任务状态统计
 
-- **已完成 (DONE)**: 91
+- **已完成 (DONE)**: 92
 - **进行中 (IN_PROGRESS)**: 0
 - **待处理 (TODO)**: 0
 - **阻塞中 (BLOCKED)**: 0
-- **总任务数**: 91
+- **总任务数**: 92
 
 ---
 
 ## 3. 项目执行总结
+
+- **TASK-092** 圆满完成：PR 弹窗新增 Open PRs 评审 Tab、AI 致命错误门禁拦截、Approve 评语生成与合并支持。核心落地：1) Rust 后端 (`src-tauri/src/commands/git_pr.rs`, `src-tauri/src/lib.rs`) 新增 `gh_list_open_prs`、`gh_get_pr_detail`、`gh_submit_pr_review` 与 `gh_merge_pr`，沿用代理注入、动态随机标记与 Base64 安全传参；2) `aiPrService.ts` 新增确定性高危门禁 `detectDeterministicPrRisks`（检测新增行冲突标记、潜在硬编码私钥/Token、合并冲突与 CI 失败）与 `generatePrReview`（输出 `PASS`/`WARN`/`BLOCK` 分级、本地速览、定位问题与可编辑评语）；3) `CreatePrModal.tsx` 升级为统一固定默认进入「发起 / 当前 PR」的双 Tab 工作台并新增 `PrReviewTab.tsx`，取消 `GitPanel.tsx` 在 detached HEAD 时对 `PR` 按钮的禁用；遇到 `BLOCK` 或确定性高危问题默认锁定 `Approve` 并引导 `Request Changes`（提供人工核实解锁开关），Approve 完成后直接展示 `Merge PR` 按钮与合并策略选择；4) `cargo test`（90 单元 + 1 E2E）、`pnpm test`（5 文件 42 用例）、`pnpm exec tsc --noEmit` 与 `pnpm build` 全部通过。
 
 - **TASK-091** 圆满完成：Source Control 新增当前分支拉取、Fetch Origin 与指定分支合并（冲突自动回滚及冲突定位提示）。核心落地：1) Rust 后端新增 `git_sync_merge_branch` 命令（含 `build_git_sync_merge_command` 与 `parse_git_sync_merge_output`），按序执行当前分支 `git pull --no-edit`、`git fetch origin --prune` 与指定分支 `git merge --no-edit`，在 Pull 或 Merge 任一阶段遇冲突时先采集冲突文件状态码、文件路径与 `<<<<<<<`/`=======`/`>>>>>>>` 行号片段，再自动 `git merge --abort` / `git rebase --abort` 并校验工作区彻底回滚；2) 前端新增 `SyncMergeModal.tsx` 并在 `GitPanel.tsx` 的 `PR` 按钮旁添加 `Merge` 按钮及冲突回滚摘要提示条，支持远程/本地分支搜索与记忆、点击冲突文件直达编辑器及复制完整冲突报告；3) `cargo test`（87 单元 + 1 E2E）、`pnpm test`（5 文件 38 用例）、`pnpm exec tsc --noEmit` 与 `pnpm build` 全部通过。
 

@@ -468,9 +468,8 @@ export const GitPanel: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setIsPrModalOpen(true)}
-                  disabled={!currentBranch || currentBranch === "HEAD"}
-                  className="px-2 py-1 rounded bg-emerald-950/50 hover:bg-emerald-900/70 border border-emerald-700/60 hover:border-emerald-500 text-xs font-medium text-emerald-200 flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex-shrink-0 shadow-2xs"
-                  title="发起 Pull Request、AI 生成 PR 描述并检测已合入提交"
+                  className="px-2 py-1 rounded bg-emerald-950/50 hover:bg-emerald-900/70 border border-emerald-700/60 hover:border-emerald-500 text-xs font-medium text-emerald-200 flex items-center gap-1 transition-colors cursor-pointer flex-shrink-0 shadow-2xs"
+                  title="发起 Pull Request、查看 Open PRs 评审、AI 审查并 Approve / Merge"
                 >
                   <GitPullRequest className="w-3.5 h-3.5 text-emerald-400" />
                   <span>PR</span>

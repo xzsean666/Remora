@@ -507,4 +507,58 @@ describe("gitStore PR submit/close lifecycle locks", () => {
     customInvokeOverride.fn = null;
     useGitStore.setState({ fetchStatus: originalFetchStatus });
   });
+
+  it("fetchOpenPrs, fetchPrDetail, submitPrReview, and mergePr manage loading locks and refresh state", async () => {
+    const originalFetchStatus = useGitStore.getState().fetchStatus;
+    let statusRefreshed = false;
+
+    useGitStore.setState({
+      activeRepoKey: "srv-1::/repo",
+      fetchStatus: async () => {
+        statusRefreshed = true;
+      },
+      openPrs: [],
+      selectedOpenPrNumber: null,
+      prDetail: null,
+      prReviewSubmitting: false,
+      prMerging: false,
+    });
+
+    const listRes = await useGitStore.getState().fetchOpenPrs("srv-1", "/repo");
+    expect(listRes?.prs.length).toBeGreaterThan(0);
+    expect(useGitStore.getState().openPrs.length).toBeGreaterThan(0);
+
+    const targetPrNum = listRes!.prs[0].number;
+    const detail = await useGitStore.getState().fetchPrDetail("srv-1", "/repo", targetPrNum);
+    expect(detail?.summary.number).toBe(targetPrNum);
+    expect(useGitStore.getState().selectedOpenPrNumber).toBe(targetPrNum);
+
+    const reviewRes = await useGitStore.getState().submitPrReview({
+      serverId: "srv-1",
+      repoPath: "/repo",
+      prNumber: targetPrNum,
+      event: "approve",
+      body: "LGTM!",
+    });
+    expect(reviewRes.event).toBe("approve");
+    expect(useGitStore.getState().prReviewSubmitting).toBe(false);
+
+    const mergeRes = await useGitStore.getState().mergePr({
+      serverId: "srv-1",
+      repoPath: "/repo",
+      prNumber: targetPrNum,
+      method: "squash",
+      deleteBranch: true,
+    });
+    expect(mergeRes.method).toBe("squash");
+    expect(mergeRes.pr?.state).toBe("MERGED");
+    expect(statusRefreshed).toBe(true);
+    expect(useGitStore.getState().prMerging).toBe(false);
+
+    useGitStore.getState().clearOpenPrReviewState();
+    expect(useGitStore.getState().openPrs).toEqual([]);
+    expect(useGitStore.getState().prDetail).toBeNull();
+
+    useGitStore.setState({ fetchStatus: originalFetchStatus });
+  });
 });

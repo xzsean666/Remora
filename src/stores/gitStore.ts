@@ -22,6 +22,17 @@ import {
   gitGetPrPreview,
   ghCreateOrUpdatePr,
   ghClosePr,
+  GitOpenPrSummary,
+  GitOpenPrListResult,
+  GitPrDetailResult,
+  PrReviewEvent,
+  GitPrReviewSubmitResult,
+  PrMergeMethod,
+  GitPrMergeResult,
+  ghListOpenPrs,
+  ghGetPrDetail,
+  ghSubmitPrReview,
+  ghMergePr,
   GitWorkflowsOverviewResult,
   GitWorkflowRunInfo,
   GitTriggerWorkflowResult,
@@ -119,6 +130,22 @@ interface GitState {
   prSubmitting: boolean;
   prClosing: boolean;
 
+  // Open PRs Review & Merge workflow
+  openPrs: GitOpenPrSummary[];
+  openPrsLoading: boolean;
+  openPrsError: string | null;
+  openPrsMeta: {
+    isGithubRepo: boolean;
+    ghInstalled: boolean;
+    ghActiveAccount: string | null;
+  } | null;
+  selectedOpenPrNumber: number | null;
+  prDetail: GitPrDetailResult | null;
+  prDetailLoading: boolean;
+  prDetailError: string | null;
+  prReviewSubmitting: boolean;
+  prMerging: boolean;
+
   // GitHub Actions workflows
   workflowsOverview: GitWorkflowsOverviewResult | null;
   workflowsLoading: boolean;
@@ -186,6 +213,33 @@ interface GitState {
     baseBranch?: string;
   }) => Promise<GitPrActionResult>;
   clearPrPreview: () => void;
+
+  // Open PRs Review & Merge actions
+  fetchOpenPrs: (
+    serverId: string,
+    repoPath: string,
+    limit?: number
+  ) => Promise<GitOpenPrListResult | null>;
+  fetchPrDetail: (
+    serverId: string,
+    repoPath: string,
+    prNumber: number
+  ) => Promise<GitPrDetailResult | null>;
+  submitPrReview: (params: {
+    serverId: string;
+    repoPath: string;
+    prNumber: number;
+    event: PrReviewEvent;
+    body: string;
+  }) => Promise<GitPrReviewSubmitResult>;
+  mergePr: (params: {
+    serverId: string;
+    repoPath: string;
+    prNumber: number;
+    method?: PrMergeMethod;
+    deleteBranch?: boolean;
+  }) => Promise<GitPrMergeResult>;
+  clearOpenPrReviewState: () => void;
 
   // GitHub Actions
   fetchWorkflowsOverview: (
@@ -356,7 +410,21 @@ export function saveMergeTargetBranch(
 
 let fetchStatusSeq = 0;
 let prPreviewSeq = 0;
+let openPrsSeq = 0;
+let prDetailSeq = 0;
 let actionsOverviewSeq = 0;
+
+function isRepoStillActive(
+  activeRepoKey: string | null,
+  serverId: string,
+  repoPath: string
+): boolean {
+  const expectedRepoKey = `${serverId}::${repoPath}`;
+  const ft = useFileTreeStore.getState();
+  return activeRepoKey
+    ? activeRepoKey === expectedRepoKey
+    : !ft.rootPath || (ft.currentServerId === serverId && ft.rootPath === repoPath);
+}
 
 function buildGitLookupMaps(changes: GitFileChange[], ignored: string[]) {
   const changeMap: Record<string, GitFileChange> = {};
@@ -428,6 +496,17 @@ export const useGitStore = create<GitState>((set, get) => ({
   prSubmitting: false,
   prClosing: false,
 
+  openPrs: [],
+  openPrsLoading: false,
+  openPrsError: null,
+  openPrsMeta: null,
+  selectedOpenPrNumber: null,
+  prDetail: null,
+  prDetailLoading: false,
+  prDetailError: null,
+  prReviewSubmitting: false,
+  prMerging: false,
+
   workflowsOverview: null,
   workflowsLoading: false,
   workflowsError: null,
@@ -448,6 +527,8 @@ export const useGitStore = create<GitState>((set, get) => ({
   resetStatus: () => {
     fetchStatusSeq += 1;
     prPreviewSeq += 1;
+    openPrsSeq += 1;
+    prDetailSeq += 1;
     actionsOverviewSeq += 1;
     set({
       isRepo: false,
@@ -473,6 +554,16 @@ export const useGitStore = create<GitState>((set, get) => ({
       prPreviewError: null,
       prSubmitting: false,
       prClosing: false,
+      openPrs: [],
+      openPrsLoading: false,
+      openPrsError: null,
+      openPrsMeta: null,
+      selectedOpenPrNumber: null,
+      prDetail: null,
+      prDetailLoading: false,
+      prDetailError: null,
+      prReviewSubmitting: false,
+      prMerging: false,
       workflowsOverview: null,
       workflowsLoading: false,
       workflowsError: null,
@@ -502,6 +593,8 @@ export const useGitStore = create<GitState>((set, get) => ({
 
     if (!isSameRepo) {
       prPreviewSeq += 1;
+      openPrsSeq += 1;
+      prDetailSeq += 1;
       set({
         isRepo: false,
         activeRepoKey: repoKey,
@@ -523,6 +616,12 @@ export const useGitStore = create<GitState>((set, get) => ({
         error: null,
         prPreview: null,
         prPreviewError: null,
+        openPrs: [],
+        openPrsError: null,
+        openPrsMeta: null,
+        selectedOpenPrNumber: null,
+        prDetail: null,
+        prDetailError: null,
         lastSyncMergeResult: null,
         syncMergeError: null,
       });
@@ -1017,6 +1116,130 @@ export const useGitStore = create<GitState>((set, get) => ({
       prPreviewError: null,
       prSubmitting: false,
       prClosing: false,
+    });
+  },
+
+  fetchOpenPrs: async (serverId: string, repoPath: string, limit: number = 50) => {
+    const seq = ++openPrsSeq;
+    set({ openPrsLoading: true, openPrsError: null });
+    try {
+      const res = await ghListOpenPrs(serverId, repoPath, limit);
+      if (seq !== openPrsSeq || !isRepoStillActive(get().activeRepoKey, serverId, repoPath)) {
+        return null;
+      }
+      set({
+        openPrs: res.prs || [],
+        openPrsMeta: {
+          isGithubRepo: res.is_github_repo,
+          ghInstalled: res.gh_installed,
+          ghActiveAccount: res.gh_active_account ?? null,
+        },
+        openPrsLoading: false,
+        openPrsError: res.error || null,
+      });
+      return res;
+    } catch (err: any) {
+      if (seq !== openPrsSeq || !isRepoStillActive(get().activeRepoKey, serverId, repoPath)) {
+        return null;
+      }
+      set({
+        openPrsLoading: false,
+        openPrsError: formatErrorMessage(err) || "加载 Open PR 列表失败",
+      });
+      return null;
+    }
+  },
+
+  fetchPrDetail: async (serverId: string, repoPath: string, prNumber: number) => {
+    const seq = ++prDetailSeq;
+    set({
+      selectedOpenPrNumber: prNumber,
+      prDetailLoading: true,
+      prDetailError: null,
+    });
+    try {
+      const detail = await ghGetPrDetail(serverId, repoPath, prNumber);
+      if (seq !== prDetailSeq || !isRepoStillActive(get().activeRepoKey, serverId, repoPath)) {
+        return null;
+      }
+      if (detail.error) {
+        set({
+          prDetail: detail,
+          prDetailLoading: false,
+          prDetailError: detail.error,
+        });
+        return detail;
+      }
+      set({
+        prDetail: detail,
+        prDetailLoading: false,
+        prDetailError: null,
+      });
+      return detail;
+    } catch (err: any) {
+      if (seq !== prDetailSeq || !isRepoStillActive(get().activeRepoKey, serverId, repoPath)) {
+        return null;
+      }
+      set({
+        prDetailLoading: false,
+        prDetailError: formatErrorMessage(err) || `加载 PR #${prNumber} 详情失败`,
+      });
+      return null;
+    }
+  },
+
+  submitPrReview: async (params) => {
+    set({ prReviewSubmitting: true, prDetailError: null });
+    try {
+      const result = await ghSubmitPrReview(params);
+      await Promise.all([
+        get().fetchOpenPrs(params.serverId, params.repoPath),
+        get().fetchPrDetail(params.serverId, params.repoPath, params.prNumber),
+      ]);
+      return result;
+    } catch (err: any) {
+      set({
+        prDetailError: formatErrorMessage(err) || "提交 PR Review 失败",
+      });
+      throw err;
+    } finally {
+      set({ prReviewSubmitting: false });
+    }
+  },
+
+  mergePr: async (params) => {
+    set({ prMerging: true, prDetailError: null });
+    try {
+      const result = await ghMergePr(params);
+      await Promise.all([
+        get().fetchStatus(params.serverId, params.repoPath),
+        get().fetchOpenPrs(params.serverId, params.repoPath),
+      ]);
+      return result;
+    } catch (err: any) {
+      set({
+        prDetailError: formatErrorMessage(err) || "合并 PR 失败",
+      });
+      throw err;
+    } finally {
+      set({ prMerging: false });
+    }
+  },
+
+  clearOpenPrReviewState: () => {
+    openPrsSeq += 1;
+    prDetailSeq += 1;
+    set({
+      openPrs: [],
+      openPrsLoading: false,
+      openPrsError: null,
+      openPrsMeta: null,
+      selectedOpenPrNumber: null,
+      prDetail: null,
+      prDetailLoading: false,
+      prDetailError: null,
+      prReviewSubmitting: false,
+      prMerging: false,
     });
   },
 

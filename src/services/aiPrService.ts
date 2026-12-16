@@ -1,4 +1,4 @@
-import type { GitPrPreviewResult } from "../utils/tauriBridge";
+import type { GitPrDetailResult, GitPrPreviewResult } from "../utils/tauriBridge";
 import {
   GenerateCommitOptions,
   getSavedCommitLang,
@@ -8,6 +8,25 @@ import {
 export interface GeneratedPrContent {
   title: string;
   body: string;
+}
+
+export type PrReviewVerdict = "PASS" | "WARN" | "BLOCK";
+
+export interface DeterministicPrRiskReport {
+  blockers: string[];
+  warnings: string[];
+}
+
+export interface GeneratedPrReview {
+  verdict: PrReviewVerdict;
+  summary: string;
+  findings: string[];
+  message: string;
+}
+
+export interface ParsedPrFileDiff {
+  path: string;
+  patch: string;
 }
 
 function stripThinkAndFence(raw: string): string {
@@ -188,4 +207,316 @@ Generate an accurate, diff-grounded ===TITLE=== and ===BODY=== now:`;
   );
 
   return parseAiPrResponse(res.rawText);
+}
+
+const LOCKFILE_OR_NOISE_PATTERNS = [
+  /(?:^|\/)pnpm-lock\.yaml$/i,
+  /(?:^|\/)package-lock\.json$/i,
+  /(?:^|\/)Cargo\.lock$/i,
+  /(?:^|\/)yarn\.lock$/i,
+  /(?:^|\/)bun\.lockb$/i,
+  /\.lock$/i,
+  /\.min\.(?:js|css)$/i,
+];
+
+function isNoisyDiffFile(path: string): boolean {
+  return LOCKFILE_OR_NOISE_PATTERNS.some((re) => re.test(path.trim()));
+}
+
+/**
+ * Splits a unified `gh pr diff` patch into per-file sections.
+ */
+export function splitUnifiedDiffByFile(diffPatch: string): ParsedPrFileDiff[] {
+  const normalized = diffPatch.replace(/\r\n?/g, "\n").trim();
+  if (!normalized) return [];
+
+  const chunks = normalized.split(/^diff --git /m).filter((c) => c.trim().length > 0);
+  const files: ParsedPrFileDiff[] = [];
+
+  for (const chunk of chunks) {
+    const fullChunk = `diff --git ${chunk}`.trimEnd();
+    const firstLine = chunk.split("\n", 1)[0] || "";
+    const headerMatch = firstLine.match(/^a\/(.+?)\s+b\/(.+)$/);
+    let path = headerMatch ? headerMatch[2].trim() : "";
+
+    if (!path || path === "/dev/null") {
+      const plusMatch = chunk.match(/^\+\+\+\s+b\/(.+)$/m);
+      const minusMatch = chunk.match(/^---\s+a\/(.+)$/m);
+      path = (plusMatch?.[1] || minusMatch?.[1] || firstLine).trim();
+    }
+
+    files.push({ path, patch: fullChunk });
+  }
+
+  return files;
+}
+
+/**
+ * Runs deterministic, zero-hallucination safety checks on a PR's metadata and added diff lines.
+ */
+export function detectDeterministicPrRisks(detail: GitPrDetailResult): DeterministicPrRiskReport {
+  const blockers: string[] = [];
+  const warnings: string[] = [];
+
+  if (detail.summary.mergeable === "CONFLICTING") {
+    warnings.push("PR 与目标分支存在合并冲突 (CONFLICTING)，合入前需先解决冲突");
+  }
+  if (detail.summary.ci_status === "failure") {
+    warnings.push("PR 关联的 CI 检查存在失败项，请确认是否影响合入");
+  }
+  if (detail.diff_truncated) {
+    warnings.push("PR Diff 体积较大，已按上限截断展示与审查（大 PR 建议结合局部文件核查）");
+  }
+
+  const fileSections = splitUnifiedDiffByFile(detail.diff_patch);
+  const conflictFiles = new Set<string>();
+  const secretFiles = new Set<string>();
+
+  const conflictLineRe = /^\+(<{7}\s|={7}$|>{7}\s)/;
+  const secretLineRe =
+    /^\+.*(?:-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|sk-(?:proj-)?[A-Za-z0-9_-]{24,})/;
+
+  for (const section of fileSections) {
+    for (const line of section.patch.split("\n")) {
+      if (!line.startsWith("+") || line.startsWith("+++ ")) continue;
+      if (conflictLineRe.test(line)) {
+        conflictFiles.add(section.path);
+      }
+      if (secretLineRe.test(line)) {
+        secretFiles.add(section.path);
+      }
+    }
+  }
+
+  if (conflictFiles.size > 0) {
+    blockers.push(
+      `检测到新增代码中残留未解决的 Git 冲突标记（<<<<<<< / ======= / >>>>>>>）：${Array.from(conflictFiles).join(", ")}`
+    );
+  }
+  if (secretFiles.size > 0) {
+    blockers.push(
+      `检测到疑似硬编码私钥或敏感 API Token 特征：${Array.from(secretFiles).join(", ")}`
+    );
+  }
+
+  return { blockers, warnings };
+}
+
+function buildPrioritizedReviewDiff(detail: GitPrDetailResult): string {
+  const sections = splitUnifiedDiffByFile(detail.diff_patch);
+  if (sections.length === 0) {
+    return (detail.diff_patch || "(no diff patch)").slice(0, 14000);
+  }
+
+  const codeSections: string[] = [];
+  const skippedFiles: string[] = [];
+
+  for (const sec of sections) {
+    if (isNoisyDiffFile(sec.path)) {
+      skippedFiles.push(sec.path);
+    } else {
+      codeSections.push(sec.patch);
+    }
+  }
+
+  let combined = codeSections.join("\n\n");
+  if (!combined && sections.length > 0) {
+    combined = sections.map((s) => s.patch).join("\n\n");
+  }
+  if (skippedFiles.length > 0) {
+    combined += `\n\n[Skipped lock/minified files (${skippedFiles.length}): ${skippedFiles.join(", ")}]`;
+  }
+  return combined.slice(0, 15000);
+}
+
+/**
+ * Parses AI PR review output into verdict (`PASS` | `WARN` | `BLOCK`), local summary, findings, and message.
+ */
+export function parseAiPrReviewResponse(rawContent: string): GeneratedPrReview {
+  const cleaned = stripThinkAndFence(rawContent);
+  if (!cleaned) {
+    throw new Error("AI 未返回有效的 PR 评审结果");
+  }
+
+  const verdictMarker = /===\s*VERDICT\s*===/i;
+  const summaryMarker = /===\s*SUMMARY\s*===/i;
+  const findingsMarker = /===\s*FINDINGS\s*===/i;
+  const messageMarker = /===\s*MESSAGE\s*===/i;
+
+  const parseVerdictToken = (raw: string): PrReviewVerdict => {
+    const upper = raw.toUpperCase();
+    if (/\bBLOCK\b/.test(upper) || upper.includes("FATAL") || upper.includes("CRITICAL")) {
+      return "BLOCK";
+    }
+    if (/\bWARN\b/.test(upper) || upper.includes("WARNING")) {
+      return "WARN";
+    }
+    return "PASS";
+  };
+
+  const normalizeFindings = (raw: string): string[] =>
+    raw
+      .split("\n")
+      .map((l) => l.trim().replace(/^[-*•]\s*/, "").trim())
+      .filter((l) => l.length > 0 && !/^(none|无|n\/a)$/i.test(l));
+
+  if (verdictMarker.test(cleaned) && messageMarker.test(cleaned)) {
+    const extractSection = (startRe: RegExp, endRes: RegExp[]): string => {
+      const m = startRe.exec(cleaned);
+      if (!m) return "";
+      const startIdx = m.index + m[0].length;
+      let endIdx = cleaned.length;
+      for (const endRe of endRes) {
+        const em = endRe.exec(cleaned.slice(startIdx));
+        if (em) {
+          endIdx = Math.min(endIdx, startIdx + em.index);
+        }
+      }
+      return cleaned.slice(startIdx, endIdx).trim();
+    };
+
+    const rawVerdict = extractSection(verdictMarker, [summaryMarker, findingsMarker, messageMarker]);
+    const summary = extractSection(summaryMarker, [findingsMarker, messageMarker]);
+    const rawFindings = extractSection(findingsMarker, [messageMarker]);
+    const message = extractSection(messageMarker, []);
+
+    const verdict = parseVerdictToken(rawVerdict);
+    const findings = normalizeFindings(rawFindings);
+
+    if (verdict === "BLOCK" && findings.length === 0 && summary) {
+      findings.push(summary.split("\n")[0].replace(/^[-*•]\s*/, "").trim());
+    }
+
+    return {
+      verdict,
+      summary: summary || (findings[0] ?? ""),
+      findings,
+      message: message || summary || "LGTM.",
+    };
+  }
+
+  // JSON fallback
+  if (cleaned.startsWith("{") && cleaned.endsWith("}")) {
+    try {
+      const parsed = JSON.parse(cleaned);
+      const verdict = parseVerdictToken(String(parsed?.verdict || "PASS"));
+      const findings = Array.isArray(parsed?.findings)
+        ? parsed.findings.map((x: unknown) => String(x).trim()).filter(Boolean)
+        : [];
+      const summary = typeof parsed?.summary === "string" ? parsed.summary.trim() : "";
+      const message = typeof parsed?.message === "string" ? parsed.message.trim() : "";
+      if (message || summary) {
+        return {
+          verdict,
+          summary,
+          findings,
+          message: message || summary,
+        };
+      }
+    } catch {}
+  }
+
+  // Plain text fallback: keep conservative unless explicit BLOCK keyword appears
+  const verdict = /\b(BLOCK|FATAL|CRITICAL)\b/i.test(cleaned) ? "BLOCK" : "PASS";
+  return {
+    verdict,
+    summary: "",
+    findings: verdict === "BLOCK" ? [cleaned.split("\n")[0].trim()] : [],
+    message: cleaned,
+  };
+}
+
+/**
+ * Generates an AI code review verdict (with fatal-error blocking), local summary, and editable review message.
+ */
+export async function generatePrReview(
+  detail: GitPrDetailResult,
+  options: GenerateCommitOptions & { reviewerNote?: string } = {}
+): Promise<GeneratedPrReview> {
+  const language = options.language || getSavedCommitLang();
+  const hasDiff = Boolean(detail.diff_patch.trim() || detail.files.length > 0);
+  if (!hasDiff) {
+    throw new Error("当前 PR 暂无可审查的代码差异");
+  }
+
+  const langRule =
+    language === "zh"
+      ? "Write ===SUMMARY===, ===FINDINGS===, and ===MESSAGE=== in concise Chinese (简体中文)."
+      : "Write ===SUMMARY===, ===FINDINGS===, and ===MESSAGE=== in concise English.";
+
+  const systemPrompt = `You are a careful senior code reviewer auditing a GitHub Pull Request before approval.
+Analyze ONLY the provided PR metadata, changed files, and unified diff, then output strictly using the four markers: ===VERDICT===, ===SUMMARY===, ===FINDINGS===, ===MESSAGE===.
+
+Verdict criteria (be strict on real fatal bugs, NEVER invent problems that do not exist in the diff):
+- BLOCK: Use ONLY when the diff clearly introduces a fatal or severe defect, such as:
+  1) Syntax error, guaranteed runtime crash, null/undefined dereference, or broken build/type contract;
+  2) Severe security flaw (hardcoded secrets/tokens, SQL/shell/XSS injection, auth bypass);
+  3) Infinite loop, resource/connection leak, or obvious concurrency deadlock/data race;
+  4) Accidental deletion of critical logic or unresolved merge conflict markers.
+- WARN: No fatal/blocking bug, but there is a minor concern (missing edge-case guard, missing test, small refactor suggestion).
+- PASS: Code changes look solid and safe to approve.
+
+Rules:
+1. ===VERDICT=== must be a single word: PASS, WARN, or BLOCK.
+2. ===SUMMARY=== is a private 2-3 bullet overview for the human reviewer summarizing what the PR changes.
+3. ===FINDINGS===: if WARN or BLOCK, list concrete issues referencing exact file paths and symbols seen in the diff; if PASS, output NONE.
+4. ===MESSAGE=== is the comment to post on GitHub:
+   - If PASS or WARN: write a concise, natural, human-friendly approval message (1-3 sentences) referencing the actual change (and mentioning any minor suggestion gently if WARN).
+   - If BLOCK: write a polite, specific change-request comment explaining the exact blocking issue(s) to fix before approval.
+5. ${langRule}
+6. Output ONLY the four marker sections without wrapping the entire response in code fences.`;
+
+  const fileListText =
+    detail.files.length > 0
+      ? detail.files
+          .slice(0, 40)
+          .map((f) => `- ${f.path} (+${f.additions} -${f.deletions})`)
+          .join("\n")
+      : "(No file list)";
+
+  const commitText =
+    detail.commits.length > 0
+      ? detail.commits
+          .slice(0, 20)
+          .map((c) => `- ${c.short_oid} ${c.message_headline}`)
+          .join("\n")
+      : "(No commits listed)";
+
+  const noteLine = options.reviewerNote?.trim()
+    ? `\nReviewer focus note: ${options.reviewerNote.trim()}\n`
+    : "";
+
+  const userPrompt = `PR #${detail.summary.number}: ${detail.summary.title}
+Author: ${detail.summary.author_login} | Branch: ${detail.summary.head_ref} -> ${detail.summary.base_ref}
+Changed stats: +${detail.summary.additions} -${detail.summary.deletions} across ${detail.summary.changed_files} file(s)
+${noteLine}
+PR Description:
+${(detail.body || "(empty)").slice(0, 2000)}
+
+Changed Files:
+${fileListText}
+
+Commits:
+${commitText}
+
+Code Diff (Primary source of truth):
+${buildPrioritizedReviewDiff(detail)}
+
+Respond strictly with ===VERDICT===, ===SUMMARY===, ===FINDINGS===, and ===MESSAGE=== now:`;
+
+  const res = await requestAiChatCompletion(
+    [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userPrompt },
+    ],
+    {
+      apiKey: options.apiKey,
+      baseUrl: options.baseUrl,
+      model: options.model,
+      maxTokens: 1200,
+      temperature: 0.15,
+    }
+  );
+
+  return parseAiPrReviewResponse(res.rawText);
 }

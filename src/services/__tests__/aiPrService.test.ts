@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { generatePrContent, parseAiPrResponse } from "../aiPrService";
-import type { GitPrPreviewResult } from "../../utils/tauriBridge";
+import {
+  detectDeterministicPrRisks,
+  generatePrContent,
+  generatePrReview,
+  parseAiPrResponse,
+  parseAiPrReviewResponse,
+  splitUnifiedDiffByFile,
+} from "../aiPrService";
+import type { GitPrDetailResult, GitPrPreviewResult } from "../../utils/tauriBridge";
 
 const SAMPLE_PREVIEW: GitPrPreviewResult = {
   current_branch: "feat/pr-workflow",
@@ -129,5 +136,156 @@ describe("generatePrContent", () => {
     expect(body.messages[1].content).toContain("Diff Stat (Primary source of truth");
     expect(body.messages[1].content).toContain("Pending Commits (1)");
     expect(body.messages[1].content).toContain("1 earlier commit(s) on this branch were already merged");
+  });
+});
+
+const SAMPLE_PR_DETAIL: GitPrDetailResult = {
+  summary: {
+    number: 105,
+    title: "feat(auth): validate session token",
+    url: "https://github.com/xzsean666/Remora/pull/105",
+    state: "OPEN",
+    is_draft: false,
+    base_ref: "main",
+    head_ref: "feat/session-check",
+    author_login: "teammate",
+    created_at: "2026-12-16T01:00:00Z",
+    updated_at: "2026-12-16T02:00:00Z",
+    additions: 12,
+    deletions: 2,
+    changed_files: 2,
+    mergeable: "MERGEABLE",
+    review_decision: "REVIEW_REQUIRED",
+    viewer_review_state: null,
+    is_review_requested: true,
+    ci_status: "success",
+  },
+  body: "Add null check for session token.",
+  gh_active_account: "xzsean666",
+  files: [
+    { path: "src/auth.ts", additions: 10, deletions: 2, status: "MODIFIED" },
+    { path: "pnpm-lock.yaml", additions: 200, deletions: 100, status: "MODIFIED" },
+  ],
+  commits: [
+    {
+      oid: "1234567890abcdef",
+      short_oid: "1234567",
+      message_headline: "feat(auth): check empty token",
+      author_login: "teammate",
+    },
+  ],
+  reviews: [],
+  diff_patch: `diff --git a/src/auth.ts b/src/auth.ts
+--- a/src/auth.ts
++++ b/src/auth.ts
+@@ -1,2 +1,4 @@
++export function verifyToken(token?: string) {
++  return Boolean(token && token.trim().length > 0);
++}
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -1,1 +1,2 @@
++lockfileVersion: '9.0'`,
+  diff_truncated: false,
+  error: null,
+};
+
+describe("PR review deterministic risk detection & AI review", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("splits unified diff by file and detects conflict markers & leaked tokens deterministically", () => {
+    const sections = splitUnifiedDiffByFile(SAMPLE_PR_DETAIL.diff_patch);
+    expect(sections.map((s) => s.path)).toEqual(["src/auth.ts", "pnpm-lock.yaml"]);
+
+    const cleanReport = detectDeterministicPrRisks(SAMPLE_PR_DETAIL);
+    expect(cleanReport.blockers).toEqual([]);
+    expect(cleanReport.warnings).toEqual([]);
+
+    const riskyDetail: GitPrDetailResult = {
+      ...SAMPLE_PR_DETAIL,
+      summary: {
+        ...SAMPLE_PR_DETAIL.summary,
+        mergeable: "CONFLICTING",
+        ci_status: "failure",
+      },
+      diff_truncated: true,
+      diff_patch: `diff --git a/src/bad.ts b/src/bad.ts
+--- a/src/bad.ts
++++ b/src/bad.ts
+@@ -1,1 +1,4 @@
++<<<<<<< HEAD
++const secret = "ghp_1234567890abcdefghij1234567890";`,
+    };
+
+    const riskyReport = detectDeterministicPrRisks(riskyDetail);
+    expect(riskyReport.blockers.length).toBe(2);
+    expect(riskyReport.blockers[0]).toContain("src/bad.ts");
+    expect(riskyReport.warnings.length).toBe(3);
+  });
+
+  it("parses ===VERDICT=== / ===SUMMARY=== / ===FINDINGS=== / ===MESSAGE=== including BLOCK", () => {
+    const raw = `<think>checking...</think>
+===VERDICT===
+BLOCK
+
+===SUMMARY===
+- 变更修改了鉴权中间件，移除了签名验证
+
+===FINDINGS===
+- src/auth.ts: 移除了 JWT verifySignature 调用，存在未授权访问漏洞
+
+===MESSAGE===
+本次改动中 ` + "`src/auth.ts`" + ` 移除了签名校验，存在严重安全风险，请补充校验后再提交。`;
+
+    const parsed = parseAiPrReviewResponse(raw);
+    expect(parsed.verdict).toBe("BLOCK");
+    expect(parsed.summary).toContain("鉴权中间件");
+    expect(parsed.findings).toEqual([
+      "src/auth.ts: 移除了 JWT verifySignature 调用，存在未授权访问漏洞",
+    ]);
+    expect(parsed.message).toContain("严重安全风险");
+  });
+
+  it("generatePrReview prioritizes code files, skips lockfiles, and forwards reviewerNote", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      status: 200,
+      headers: new Headers({ "content-type": "application/json" }),
+      text: async () =>
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  "===VERDICT===\nPASS\n\n===SUMMARY===\n- 增加 token 空值校验\n\n===FINDINGS===\nNONE\n\n===MESSAGE===\n改动清晰，已补充空 token 校验，LGTM！",
+              },
+            },
+          ],
+        }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const review = await generatePrReview(SAMPLE_PR_DETAIL, {
+      apiKey: "test-key",
+      baseUrl: "https://example.com/v1",
+      model: "test-model",
+      language: "zh",
+      reviewerNote: "关注空值边界",
+    });
+
+    expect(review.verdict).toBe("PASS");
+    expect(review.findings).toEqual([]);
+    expect(review.message).toContain("LGTM");
+
+    const [, init] = fetchMock.mock.calls[0];
+    const body = JSON.parse(String((init as RequestInit).body));
+    const userPrompt = String(body.messages[1].content);
+    expect(userPrompt).toContain("Reviewer focus note: 关注空值边界");
+    expect(userPrompt).toContain("verifyToken");
+    expect(userPrompt).toContain("[Skipped lock/minified files (1): pnpm-lock.yaml]");
+    expect(userPrompt).not.toContain("lockfileVersion: '9.0'");
   });
 });

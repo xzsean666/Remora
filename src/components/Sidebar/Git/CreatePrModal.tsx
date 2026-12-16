@@ -27,6 +27,7 @@ import {
   UploadCloud,
   X,
 } from "lucide-react";
+import { PrReviewTab } from "./PrReviewTab";
 import {
   getSavedPrTargetBase,
   savePrTargetBase,
@@ -74,16 +75,27 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
     prPreviewError,
     prSubmitting,
     prClosing,
+    openPrs,
+    openPrsLoading,
+    openPrsMeta,
+    selectedOpenPrNumber,
+    prDetailLoading,
+    prReviewSubmitting,
+    prMerging,
     fetchPrPreview,
     submitPr,
     closePr,
     clearPrPreview,
+    fetchOpenPrs,
+    fetchPrDetail,
+    clearOpenPrReviewState,
   } = useGitStore();
 
   const { currentServerId, rootPath } = useFileTreeStore();
   const { activeServerId } = useConnectionStore();
   const effectiveServerId = currentServerId || activeServerId;
 
+  const [activeTab, setActiveTab] = useState<"create" | "review">("create");
   const [selectedBase, setSelectedBase] = useState<string>("");
   const [rememberedBase, setRememberedBase] = useState<string | null>(null);
   const [baseDropdownOpen, setBaseDropdownOpen] = useState(false);
@@ -106,9 +118,10 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
   const ghDropdownRef = useRef<HTMLDivElement>(null);
   const userEditedFormRef = useRef(false);
 
-  // Load initial PR preview whenever modal opens
+  // Load initial PR preview and Open PRs list whenever modal opens (unified default tab: "create")
   useEffect(() => {
     if (!isOpen || !effectiveServerId || !rootPath) return;
+    setActiveTab("create");
     userEditedFormRef.current = false;
     setLocalError(null);
     setActionResult(null);
@@ -119,40 +132,56 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
     setBaseSearch("");
 
     const savedBranch = useGitStore.getState().currentBranch || "";
-    const savedBase = savedBranch
-      ? getSavedPrTargetBase(effectiveServerId, rootPath, savedBranch)
-      : null;
+    const savedBase =
+      savedBranch && savedBranch !== "HEAD"
+        ? getSavedPrTargetBase(effectiveServerId, rootPath, savedBranch)
+        : null;
     setRememberedBase(savedBase);
 
     if (!useGitStore.getState().ghAuth) {
       fetchGhAuth(effectiveServerId).catch(() => {});
     }
 
-    fetchPrPreview(effectiveServerId, rootPath, savedBase || undefined, true, false).then(
-      (preview) => {
-        if (!preview || preview.error) return;
-        setSelectedBase(preview.target_base_branch);
-        if (savedBase && preview.target_base_branch !== savedBase) {
-          setRememberedBase(null);
-        }
-        if (!userEditedFormRef.current) {
-          if (preview.open_pr) {
-            setTitle(preview.open_pr.title || "");
-            setBody(preview.open_pr.body || "");
-            setIsDraft(Boolean(preview.open_pr.is_draft));
-          } else {
-            setTitle("");
-            setBody(preview.pr_template || "");
-            setIsDraft(false);
+    // Load Open PRs list in background so badge & Review tab are ready immediately
+    fetchOpenPrs(effectiveServerId, rootPath).catch(() => {});
+
+    if (savedBranch && savedBranch !== "HEAD") {
+      fetchPrPreview(effectiveServerId, rootPath, savedBase || undefined, true, false).then(
+        (preview) => {
+          if (!preview || preview.error) return;
+          setSelectedBase(preview.target_base_branch);
+          if (savedBase && preview.target_base_branch !== savedBase) {
+            setRememberedBase(null);
+          }
+          if (!userEditedFormRef.current) {
+            if (preview.open_pr) {
+              setTitle(preview.open_pr.title || "");
+              setBody(preview.open_pr.body || "");
+              setIsDraft(Boolean(preview.open_pr.is_draft));
+            } else {
+              setTitle("");
+              setBody(preview.pr_template || "");
+              setIsDraft(false);
+            }
           }
         }
-      }
-    );
+      );
+    }
 
     return () => {
       clearPrPreview();
+      clearOpenPrReviewState();
     };
-  }, [isOpen, effectiveServerId, rootPath, fetchPrPreview, fetchGhAuth, clearPrPreview]);
+  }, [
+    isOpen,
+    effectiveServerId,
+    rootPath,
+    fetchPrPreview,
+    fetchOpenPrs,
+    fetchGhAuth,
+    clearPrPreview,
+    clearOpenPrReviewState,
+  ]);
 
   // Close dropdowns on outside click
   useEffect(() => {
@@ -209,7 +238,10 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
     diffStatLines.length > 1 ? diffStatLines.slice(0, -1) : diffStatLines;
   const ghAccounts = ghAuth?.accounts || [];
   const displayedGhAccount =
-    ghAuth?.active_account || prPreview?.gh_active_account || null;
+    ghAuth?.active_account ||
+    prPreview?.gh_active_account ||
+    openPrsMeta?.ghActiveAccount ||
+    null;
 
   const handleSelectBase = async (nextBase: string) => {
     setBaseDropdownOpen(false);
@@ -254,20 +286,47 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
     }
   };
 
+  const handleRefreshReview = async () => {
+    if (!effectiveServerId || !rootPath || openPrsLoading || prDetailLoading || prReviewSubmitting || prMerging) {
+      return;
+    }
+    setLocalError(null);
+    await fetchOpenPrs(effectiveServerId, rootPath);
+    if (selectedOpenPrNumber) {
+      await fetchPrDetail(effectiveServerId, rootPath, selectedOpenPrNumber);
+    }
+  };
+
   const handleSwitchGhAccount = async (username: string) => {
     setGhDropdownOpen(false);
-    if (!effectiveServerId || !rootPath || ghLoading || prSubmitting || prClosing) return;
+    if (
+      !effectiveServerId ||
+      !rootPath ||
+      ghLoading ||
+      prSubmitting ||
+      prClosing ||
+      prReviewSubmitting ||
+      prMerging
+    ) {
+      return;
+    }
     setLocalError(null);
     setConfirmClosePr(false);
     try {
       await switchGhAccount(effectiveServerId, username);
-      await fetchPrPreview(
-        effectiveServerId,
-        rootPath,
-        selectedBase || undefined,
-        false,
-        true
-      );
+      await fetchOpenPrs(effectiveServerId, rootPath);
+      if (selectedOpenPrNumber) {
+        await fetchPrDetail(effectiveServerId, rootPath, selectedOpenPrNumber);
+      }
+      if (currentBranch && currentBranch !== "HEAD") {
+        await fetchPrPreview(
+          effectiveServerId,
+          rootPath,
+          selectedBase || undefined,
+          false,
+          true
+        );
+      }
     } catch (err: any) {
       setLocalError(formatErrorMessage(err) || "切换 GitHub 账号失败");
     }
@@ -390,38 +449,131 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
       prPreview.is_github_repo
   );
 
+  const isDetachedHead = !currentBranch || currentBranch === "HEAD";
   const combinedError = localError || prPreviewError;
+  const isReviewTab = activeTab === "review";
+  const isBusyOnTab = isReviewTab
+    ? openPrsLoading || prDetailLoading || prReviewSubmitting || prMerging
+    : prPreviewLoading || prSubmitting || prClosing;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-4 sm:pt-12 px-2 sm:px-4 bg-black/70 backdrop-blur-xs select-none overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-4 sm:pt-10 px-2 sm:px-4 bg-black/70 backdrop-blur-xs select-none overflow-y-auto"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl bg-[#1e1e1e] border border-vscode-border rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[calc(100dvh-2rem)] sm:max-h-[88vh] animate-in fade-in zoom-in-95 duration-150 my-auto text-vscode-text text-xs"
+        className={`w-full ${
+          isReviewTab
+            ? "max-w-5xl h-[calc(100dvh-2rem)] sm:h-[88vh]"
+            : "max-w-2xl max-h-[calc(100dvh-2rem)] sm:max-h-[88vh]"
+        } bg-[#1e1e1e] border border-vscode-border rounded-xl shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150 my-auto text-vscode-text text-xs transition-[max-width] duration-150`}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div className="px-4 py-3 bg-[#252526] border-b border-vscode-border flex items-center justify-between gap-2 flex-shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <GitPullRequest className="w-4 h-4 text-emerald-400 flex-shrink-0" />
-            <h3 className="text-sm font-semibold text-white truncate">
-              {openPr ? `Pull Request #${openPr.number}` : "发起 Pull Request"}
-            </h3>
+        {/* Header with Unified Tabs & Shared GH Account Switcher */}
+        <div className="px-4 py-2.5 bg-[#252526] border-b border-vscode-border flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
+          <div className="flex items-center gap-3 min-w-0 flex-wrap">
+            <div className="flex items-center gap-2 min-w-0">
+              <GitPullRequest className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+              <h3 className="text-sm font-semibold text-white truncate">
+                {isReviewTab
+                  ? "Pull Requests 评审"
+                  : openPr
+                  ? `Pull Request #${openPr.number}`
+                  : "Pull Requests"}
+              </h3>
+            </div>
+
+            {/* Two-Tab Switcher */}
+            <div className="flex items-center bg-[#141414] p-0.5 rounded-lg border border-vscode-border/70 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setActiveTab("create")}
+                className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                  activeTab === "create"
+                    ? "bg-emerald-950/80 border border-emerald-600/60 text-emerald-200"
+                    : "border border-transparent text-vscode-textMuted hover:text-white"
+                }`}
+              >
+                发起 / 当前 PR
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("review")}
+                className={`px-2.5 py-1 rounded-md font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  activeTab === "review"
+                    ? "bg-emerald-950/80 border border-emerald-600/60 text-emerald-200"
+                    : "border border-transparent text-vscode-textMuted hover:text-white"
+                }`}
+              >
+                <span>Open PRs</span>
+                <span className="px-1.5 py-0.2 rounded-full bg-[#262629] text-[10px] font-mono text-emerald-300">
+                  {openPrs.length}
+                </span>
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center gap-1.5 flex-shrink-0">
+            {displayedGhAccount && (
+              <div className="relative" ref={ghDropdownRef}>
+                {ghAccounts.length > 1 ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setGhDropdownOpen((v) => !v)}
+                      disabled={ghLoading || isBusyOnTab}
+                      className="text-[10px] font-mono text-purple-300 bg-purple-950/40 hover:bg-purple-900/50 border border-purple-700/40 px-2 py-1 rounded flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      title="点击切换当前 GitHub CLI (gh) 登录账号"
+                    >
+                      <span>gh: {displayedGhAccount}</span>
+                      <ChevronDown className="w-2.5 h-2.5" />
+                    </button>
+                    {ghDropdownOpen && (
+                      <div className="absolute right-0 top-full mt-1 w-44 z-30 bg-[#252526] border border-vscode-border rounded-lg shadow-2xl p-1 space-y-0.5">
+                        {ghAccounts.map((acc) => {
+                          const isCur = acc === displayedGhAccount;
+                          return (
+                            <button
+                              key={acc}
+                              type="button"
+                              onClick={() => handleSwitchGhAccount(acc)}
+                              className={`w-full px-2 py-1 rounded text-left font-mono text-[11px] flex items-center justify-between cursor-pointer ${
+                                isCur
+                                  ? "bg-purple-950/70 text-purple-200 font-semibold"
+                                  : "hover:bg-vscode-hover text-vscode-textBright"
+                              }`}
+                            >
+                              <span className="truncate">{acc}</span>
+                              {isCur && <Check className="w-3 h-3 text-purple-300" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <span className="text-[10px] font-mono text-purple-300 bg-purple-950/40 border border-purple-700/40 px-2 py-1 rounded">
+                    gh: {displayedGhAccount}
+                  </span>
+                )}
+              </div>
+            )}
+
             <button
               type="button"
-              onClick={handleRefreshPreview}
-              disabled={prPreviewLoading || prSubmitting || prClosing}
+              onClick={isReviewTab ? handleRefreshReview : handleRefreshPreview}
+              disabled={isBusyOnTab || (!isReviewTab && isDetachedHead)}
               className="px-2 py-1 rounded hover:bg-vscode-hover text-[11px] text-sky-400 hover:text-sky-300 flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
-              title="执行 git fetch 并重新检测目标分支与已合入提交"
+              title={
+                isReviewTab
+                  ? "刷新 Open PR 列表与当前 PR 详情"
+                  : "执行 git fetch 并重新检测目标分支与已合入提交"
+              }
             >
               <RefreshCw
-                className={`w-3.5 h-3.5 ${prPreviewLoading ? "animate-spin" : ""}`}
+                className={`w-3.5 h-3.5 ${isBusyOnTab ? "animate-spin" : ""}`}
               />
-              <span>{prPreviewLoading ? "检测中" : "刷新检测"}</span>
+              <span>{isBusyOnTab ? "刷新中" : "刷新"}</span>
             </button>
             <button
               type="button"
@@ -434,6 +586,33 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
           </div>
         </div>
 
+        {isReviewTab ? (
+          <PrReviewTab
+            serverId={effectiveServerId}
+            repoPath={rootPath}
+            displayedGhAccount={displayedGhAccount}
+            onOpenAiConfig={onOpenAiConfig}
+            onOpenExternalUrl={openExternalUrl}
+          />
+        ) : isDetachedHead ? (
+          <div className="flex-1 p-8 flex flex-col items-center justify-center text-center gap-3 text-vscode-textMuted">
+            <AlertTriangle className="w-8 h-8 text-amber-400 opacity-80" />
+            <div className="text-xs text-vscode-textBright font-medium">
+              当前处于 detached HEAD 状态，无法基于当前状态发起新的 PR
+            </div>
+            <div className="text-[11px] max-w-md">
+              请先切换到具体分支后再发起 PR；你也可以直接切换到上方的「Open PRs」Tab 评审并 Approve / Merge 现有 PR。
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab("review")}
+              className="mt-1 px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer"
+            >
+              前往 Open PRs ({openPrs.length})
+            </button>
+          </div>
+        ) : (
+          <>
         {/* Branch Mapping Bar */}
         <div className="px-4 py-2.5 bg-[#202021] border-b border-vscode-border/70 flex flex-wrap items-center gap-2 flex-shrink-0">
           <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#141414] border border-vscode-border/70 font-mono text-[11px] text-sky-300 max-w-full">
@@ -535,50 +714,9 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
             )}
           </div>
 
-          {displayedGhAccount && (
-            <div className="ml-auto relative" ref={ghDropdownRef}>
-              {ghAccounts.length > 1 ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setGhDropdownOpen((v) => !v)}
-                    disabled={ghLoading || prPreviewLoading || prSubmitting || prClosing}
-                    className="text-[10px] font-mono text-purple-300 bg-purple-950/40 hover:bg-purple-900/50 border border-purple-700/40 px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                    title="点击切换当前 GitHub CLI (gh) 登录账号"
-                  >
-                    <span>gh: {displayedGhAccount}</span>
-                    <ChevronDown className="w-2.5 h-2.5" />
-                  </button>
-                  {ghDropdownOpen && (
-                    <div className="absolute right-0 top-full mt-1 w-44 z-30 bg-[#252526] border border-vscode-border rounded-lg shadow-2xl p-1 space-y-0.5">
-                      {ghAccounts.map((acc) => {
-                        const isCur = acc === displayedGhAccount;
-                        return (
-                          <button
-                            key={acc}
-                            type="button"
-                            onClick={() => handleSwitchGhAccount(acc)}
-                            className={`w-full px-2 py-1 rounded text-left font-mono text-[11px] flex items-center justify-between cursor-pointer ${
-                              isCur
-                                ? "bg-purple-950/70 text-purple-200 font-semibold"
-                                : "hover:bg-vscode-hover text-vscode-textBright"
-                            }`}
-                          >
-                            <span className="truncate">{acc}</span>
-                            {isCur && <Check className="w-3 h-3 text-purple-300" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <span className="text-[10px] font-mono text-purple-300 bg-purple-950/40 border border-purple-700/40 px-2 py-0.5 rounded">
-                  gh: {displayedGhAccount}
-                </span>
-              )}
-            </div>
-          )}
+          <div className="ml-auto text-[10px] text-vscode-textMuted font-mono hidden sm:block">
+            {activeBranch} → {selectedBase || prPreview?.target_base_branch || "..."}
+          </div>
         </div>
 
         {/* Scrollable Body */}
@@ -1229,6 +1367,8 @@ export const CreatePrModal: React.FC<CreatePrModalProps> = ({
             </button>
           </div>
         </div>
+          </>
+        )}
       </div>
     </div>
   );

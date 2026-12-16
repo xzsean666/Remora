@@ -68,6 +68,88 @@ pub struct GitPrActionResult {
     pub pr: GitPrInfo,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GitOpenPrSummary {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub state: String,
+    pub is_draft: bool,
+    pub base_ref: String,
+    pub head_ref: String,
+    pub author_login: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub additions: u64,
+    pub deletions: u64,
+    pub changed_files: u64,
+    pub mergeable: String,
+    pub review_decision: String,
+    pub viewer_review_state: Option<String>,
+    pub is_review_requested: bool,
+    pub ci_status: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct GitOpenPrListResult {
+    pub is_github_repo: bool,
+    pub gh_installed: bool,
+    pub gh_active_account: Option<String>,
+    pub prs: Vec<GitOpenPrSummary>,
+    pub error: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GitPrChangedFile {
+    pub path: String,
+    pub additions: u64,
+    pub deletions: u64,
+    pub status: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GitPrReviewItem {
+    pub author_login: String,
+    pub state: String,
+    pub body: String,
+    pub submitted_at: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GitPrCommitItem {
+    pub oid: String,
+    pub short_oid: String,
+    pub message_headline: String,
+    pub author_login: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct GitPrDetailResult {
+    pub summary: GitOpenPrSummary,
+    pub body: String,
+    pub gh_active_account: Option<String>,
+    pub files: Vec<GitPrChangedFile>,
+    pub commits: Vec<GitPrCommitItem>,
+    pub reviews: Vec<GitPrReviewItem>,
+    pub diff_patch: String,
+    pub diff_truncated: bool,
+    pub error: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct GitPrReviewSubmitResult {
+    pub pr_number: u64,
+    pub event: String,
+    pub pr: Option<GitPrInfo>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct GitPrMergeResult {
+    pub pr_number: u64,
+    pub method: String,
+    pub pr: Option<GitPrInfo>,
+}
+
 #[derive(serde::Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 struct RawGhCommit {
@@ -229,7 +311,11 @@ const KNOWN_PR_SECTIONS: &[&str] = &[
     "COMMIT_LOG",
 ];
 
-fn parse_section_header<'a>(line: &'a str, marker_prefix: &str) -> Option<&'a str> {
+fn parse_section_header_from<'a>(
+    line: &'a str,
+    marker_prefix: &str,
+    allowed: &[&str],
+) -> Option<&'a str> {
     let trimmed = line.trim();
     let inner = trimmed.strip_prefix("===")?.strip_suffix("===")?;
     let name = if marker_prefix.is_empty() {
@@ -237,11 +323,34 @@ fn parse_section_header<'a>(line: &'a str, marker_prefix: &str) -> Option<&'a st
     } else {
         inner.strip_prefix(marker_prefix)?
     };
-    if KNOWN_PR_SECTIONS.contains(&name) {
+    if allowed.contains(&name) {
         Some(name)
     } else {
         None
     }
+}
+
+fn split_marked_sections<'a>(
+    output: &'a str,
+    marker_prefix: &str,
+    allowed: &[&str],
+) -> HashMap<&'a str, Vec<&'a str>> {
+    let mut sections: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+    let mut current_section = "";
+    for line in output.lines() {
+        if let Some(sec_name) = parse_section_header_from(line, marker_prefix, allowed) {
+            current_section = sec_name;
+            continue;
+        }
+        if !current_section.is_empty() {
+            sections.entry(current_section).or_default().push(line);
+        }
+    }
+    sections
+}
+
+fn parse_section_header<'a>(line: &'a str, marker_prefix: &str) -> Option<&'a str> {
+    parse_section_header_from(line, marker_prefix, KNOWN_PR_SECTIONS)
 }
 
 pub fn parse_pr_preview_output(output: &str) -> GitPrPreviewResult {
@@ -1084,6 +1193,867 @@ pub async fn gh_close_pr(
     parse_close_pr_output(&output, pr_number)
 }
 
+#[derive(serde::Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct RawGhUser {
+    #[serde(default)]
+    login: String,
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(serde::Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct RawGhReviewRequest {
+    #[serde(default)]
+    login: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(serde::Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct RawGhReview {
+    #[serde(default)]
+    author: Option<RawGhUser>,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    submitted_at: String,
+}
+
+#[derive(serde::Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct RawGhStatusCheck {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+}
+
+#[derive(serde::Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct RawGhPrFile {
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    additions: u64,
+    #[serde(default)]
+    deletions: u64,
+    #[serde(default)]
+    change_type: String,
+}
+
+#[derive(serde::Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct RawGhDetailCommit {
+    #[serde(default)]
+    oid: String,
+    #[serde(default)]
+    message_headline: String,
+    #[serde(default)]
+    authors: Vec<RawGhUser>,
+}
+
+#[derive(serde::Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct RawGhRichPr {
+    #[serde(default)]
+    number: u64,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    is_draft: bool,
+    #[serde(default)]
+    base_ref_name: String,
+    #[serde(default)]
+    head_ref_name: String,
+    #[serde(default)]
+    author: Option<RawGhUser>,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    updated_at: String,
+    #[serde(default)]
+    additions: u64,
+    #[serde(default)]
+    deletions: u64,
+    #[serde(default)]
+    changed_files: u64,
+    #[serde(default)]
+    mergeable: String,
+    #[serde(default)]
+    review_decision: String,
+    #[serde(default)]
+    review_requests: Vec<RawGhReviewRequest>,
+    #[serde(default)]
+    reviews: Vec<RawGhReview>,
+    #[serde(default)]
+    status_check_rollup: Vec<RawGhStatusCheck>,
+    #[serde(default)]
+    files: Vec<RawGhPrFile>,
+    #[serde(default)]
+    commits: Vec<RawGhDetailCommit>,
+}
+
+fn compute_ci_status(checks: &[RawGhStatusCheck]) -> String {
+    if checks.is_empty() {
+        return "none".to_string();
+    }
+    let mut has_pending = false;
+    for chk in checks {
+        let conclusion = chk
+            .conclusion
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_uppercase();
+        let status = chk
+            .status
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_uppercase();
+        let state = chk
+            .state
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_uppercase();
+
+        if matches!(
+            conclusion.as_str(),
+            "FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE" | "ACTION_REQUIRED" | "CANCELLED"
+        ) || matches!(state.as_str(), "FAILURE" | "ERROR")
+        {
+            return "failure".to_string();
+        }
+        if (!status.is_empty() && status != "COMPLETED")
+            || matches!(state.as_str(), "PENDING" | "EXPECTED")
+        {
+            has_pending = true;
+        }
+    }
+    if has_pending {
+        "pending".to_string()
+    } else {
+        "success".to_string()
+    }
+}
+
+fn compute_viewer_review_state(
+    reviews: &[RawGhReview],
+    active_account: Option<&str>,
+) -> Option<String> {
+    let viewer = active_account?.trim();
+    if viewer.is_empty() {
+        return None;
+    }
+    let mut latest_strong: Option<String> = None;
+    let mut has_comment = false;
+    for rev in reviews {
+        let login = rev
+            .author
+            .as_ref()
+            .map(|u| u.login.trim())
+            .unwrap_or("");
+        if !login.eq_ignore_ascii_case(viewer) {
+            continue;
+        }
+        let state = rev.state.trim().to_ascii_uppercase();
+        if state.is_empty() || state == "PENDING" {
+            continue;
+        }
+        if matches!(state.as_str(), "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED") {
+            latest_strong = Some(state);
+        } else if state == "COMMENTED" {
+            has_comment = true;
+        }
+    }
+    match latest_strong {
+        Some(s) if s == "DISMISSED" => {
+            if has_comment {
+                Some("COMMENTED".to_string())
+            } else {
+                None
+            }
+        }
+        Some(s) => Some(s),
+        None if has_comment => Some("COMMENTED".to_string()),
+        None => None,
+    }
+}
+
+fn raw_rich_pr_to_summary(
+    raw: &RawGhRichPr,
+    active_account: Option<&str>,
+) -> GitOpenPrSummary {
+    let author_login = raw
+        .author
+        .as_ref()
+        .map(|a| a.login.trim().to_string())
+        .unwrap_or_default();
+    let is_review_requested = active_account
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(|viewer| {
+            raw.review_requests.iter().any(|req| {
+                req.login
+                    .as_deref()
+                    .or(req.name.as_deref())
+                    .map(|l| l.trim().eq_ignore_ascii_case(viewer))
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false);
+
+    let changed_files = if raw.changed_files > 0 {
+        raw.changed_files
+    } else {
+        raw.files.len() as u64
+    };
+
+    GitOpenPrSummary {
+        number: raw.number,
+        title: raw.title.clone(),
+        url: raw.url.clone(),
+        state: raw.state.clone(),
+        is_draft: raw.is_draft,
+        base_ref: raw.base_ref_name.clone(),
+        head_ref: raw.head_ref_name.clone(),
+        author_login,
+        created_at: raw.created_at.clone(),
+        updated_at: raw.updated_at.clone(),
+        additions: raw.additions,
+        deletions: raw.deletions,
+        changed_files,
+        mergeable: raw.mergeable.clone(),
+        review_decision: raw.review_decision.clone(),
+        viewer_review_state: compute_viewer_review_state(&raw.reviews, active_account),
+        is_review_requested,
+        ci_status: compute_ci_status(&raw.status_check_rollup),
+    }
+}
+
+const KNOWN_OPEN_PR_LIST_SECTIONS: &[&str] = &[
+    "PR_ERR",
+    "REMOTE_URL",
+    "GH_INSTALLED",
+    "GH_ACCOUNT",
+    "GH_REPO_OK",
+    "OPEN_PRS_JSON",
+];
+
+pub fn build_list_open_prs_cmd(
+    proxy_prefix: &str,
+    repo_path: &str,
+    limit: u32,
+    marker_prefix: &str,
+) -> String {
+    let quoted_path = shell_quote_path(repo_path);
+    let safe_limit = limit.clamp(1, 100);
+    format!(
+        r##"PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"
+export PATH
+{proxy_prefix}cd {path} 2>/dev/null || {{ echo "==={m}PR_ERR==="; echo "无法进入项目目录"; exit 0; }}
+if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" != "true" ]; then
+    echo "==={m}PR_ERR==="
+    echo "当前目录不是有效的 Git 仓库"
+    exit 0
+fi
+
+REMOTE_URL=$(git remote get-url origin 2>/dev/null || echo "")
+echo "==={m}REMOTE_URL==="
+printf "%s\n" "$REMOTE_URL"
+
+GH_INSTALLED=0
+GH_REPO_OK=0
+GH_ACCOUNT=""
+if command -v gh >/dev/null 2>&1; then
+    GH_INSTALLED=1
+    GH_ACCOUNT=$(gh api user --jq .login 2>/dev/null || echo "")
+    if gh repo view --json name >/dev/null 2>&1; then
+        GH_REPO_OK=1
+    fi
+fi
+
+echo "==={m}GH_INSTALLED==="
+echo "$GH_INSTALLED"
+echo "==={m}GH_ACCOUNT==="
+printf "%s\n" "$GH_ACCOUNT"
+echo "==={m}GH_REPO_OK==="
+echo "$GH_REPO_OK"
+
+echo "==={m}OPEN_PRS_JSON==="
+if [ "$GH_INSTALLED" = "1" ] && [ "$GH_REPO_OK" = "1" ]; then
+    LIST_OUT=$(gh pr list --state open --limit {limit} --json number,title,url,state,isDraft,baseRefName,headRefName,author,createdAt,updatedAt,additions,deletions,changedFiles,mergeable,reviewDecision,reviewRequests,reviews,statusCheckRollup 2>/dev/null)
+    if [ $? -ne 0 ] || [ -z "$LIST_OUT" ]; then
+        LIST_OUT=$(gh pr list --state open --limit {limit} --json number,title,url,state,isDraft,baseRefName,headRefName,author,createdAt,updatedAt,reviewRequests,reviews 2>/dev/null || echo "[]")
+    fi
+    printf "%s\n" "$LIST_OUT"
+else
+    echo "[]"
+fi
+"##,
+        proxy_prefix = proxy_prefix,
+        path = quoted_path,
+        limit = safe_limit,
+        m = marker_prefix,
+    )
+}
+
+pub fn parse_list_open_prs_output_with_marker(
+    output: &str,
+    marker_prefix: &str,
+) -> GitOpenPrListResult {
+    let sections = split_marked_sections(output, marker_prefix, KNOWN_OPEN_PR_LIST_SECTIONS);
+    let get_joined = |key: &str| -> String {
+        sections
+            .get(key)
+            .map(|lines| lines.join("\n"))
+            .unwrap_or_default()
+    };
+    let get_first = |key: &str| -> String {
+        sections
+            .get(key)
+            .and_then(|lines| lines.iter().map(|s| s.trim()).find(|s| !s.is_empty()))
+            .unwrap_or("")
+            .to_string()
+    };
+
+    let pr_err = get_joined("PR_ERR").trim().to_string();
+    if !pr_err.is_empty() {
+        return GitOpenPrListResult {
+            is_github_repo: false,
+            gh_installed: false,
+            gh_active_account: None,
+            prs: Vec::new(),
+            error: Some(pr_err),
+        };
+    }
+
+    let gh_installed = get_first("GH_INSTALLED") == "1";
+    let gh_repo_ok = get_first("GH_REPO_OK") == "1";
+    let remote_url = get_first("REMOTE_URL");
+    let is_github_repo = gh_repo_ok || (!remote_url.is_empty() && is_github_remote_url(&remote_url));
+    let gh_active_account = {
+        let a = get_first("GH_ACCOUNT");
+        if a.is_empty() { None } else { Some(a) }
+    };
+
+    let raw_json = get_joined("OPEN_PRS_JSON").trim().to_string();
+    let prs = if raw_json.starts_with('[') {
+        serde_json::from_str::<Vec<RawGhRichPr>>(&raw_json)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.number > 0)
+            .map(|p| raw_rich_pr_to_summary(&p, gh_active_account.as_deref()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    GitOpenPrListResult {
+        is_github_repo,
+        gh_installed,
+        gh_active_account,
+        prs,
+        error: None,
+    }
+}
+
+#[tauri::command]
+pub async fn gh_list_open_prs(
+    server_id: String,
+    repo_path: String,
+    limit: Option<u32>,
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> Result<GitOpenPrListResult> {
+    let proxy_prefix = build_remote_proxy_prefix(&state, &server_id);
+    let sec_marker = format!("REMORA_PRL_{}_", uuid::Uuid::new_v4().simple());
+    let cmd = build_list_open_prs_cmd(
+        &proxy_prefix,
+        &repo_path,
+        limit.unwrap_or(50),
+        &sec_marker,
+    );
+
+    let output = exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(30),
+        &state,
+        Some(&app),
+    )
+    .await?;
+
+    Ok(parse_list_open_prs_output_with_marker(&output, &sec_marker))
+}
+
+const KNOWN_PR_DETAIL_SECTIONS: &[&str] = &[
+    "PR_ERR",
+    "GH_ACCOUNT",
+    "PR_DETAIL_JSON",
+    "PR_DIFF_TRUNCATED",
+    "PR_DIFF_PATCH",
+];
+
+pub fn build_get_pr_detail_cmd(
+    proxy_prefix: &str,
+    repo_path: &str,
+    pr_number: u64,
+    marker_prefix: &str,
+) -> String {
+    let quoted_path = shell_quote_path(repo_path);
+    format!(
+        r##"PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"
+export PATH
+{proxy_prefix}cd {path} 2>/dev/null || {{ echo "==={m}PR_ERR==="; echo "无法进入项目目录"; exit 0; }}
+if ! command -v gh >/dev/null 2>&1; then
+    echo "==={m}PR_ERR==="
+    echo "远端服务器未安装 GitHub CLI (gh)"
+    exit 0
+fi
+
+GH_ACCOUNT=$(gh api user --jq .login 2>/dev/null || echo "")
+echo "==={m}GH_ACCOUNT==="
+printf "%s\n" "$GH_ACCOUNT"
+
+PR_JSON=$(gh pr view {pr_num} --json number,title,body,url,state,isDraft,baseRefName,headRefName,author,createdAt,updatedAt,additions,deletions,changedFiles,mergeable,reviewDecision,reviewRequests,reviews,commits,files,statusCheckRollup 2>&1)
+PR_CODE=$?
+if [ $PR_CODE -ne 0 ]; then
+    PR_JSON_FALLBACK=$(gh pr view {pr_num} --json number,title,body,url,state,isDraft,baseRefName,headRefName,author,createdAt,updatedAt,reviewRequests,reviews,commits,files 2>&1)
+    if [ $? -ne 0 ]; then
+        echo "==={m}PR_ERR==="
+        printf "%s\n" "$PR_JSON"
+        exit 0
+    fi
+    PR_JSON="$PR_JSON_FALLBACK"
+fi
+
+echo "==={m}PR_DETAIL_JSON==="
+printf "%s\n" "$PR_JSON"
+
+DIFF_FILE=$(mktemp)
+trap 'rm -f "$DIFF_FILE"' EXIT
+gh pr diff {pr_num} --color=never </dev/null > "$DIFF_FILE" 2>/dev/null || true
+DIFF_BYTES=$(wc -c < "$DIFF_FILE" 2>/dev/null | tr -d '[:space:]')
+DIFF_TRUNC=0
+if [ -n "$DIFF_BYTES" ] && [ "$DIFF_BYTES" -gt 120000 ] 2>/dev/null; then
+    DIFF_TRUNC=1
+fi
+echo "==={m}PR_DIFF_TRUNCATED==="
+echo "$DIFF_TRUNC"
+echo "==={m}PR_DIFF_PATCH==="
+head -c 120000 "$DIFF_FILE" 2>/dev/null || true
+echo ""
+"##,
+        proxy_prefix = proxy_prefix,
+        path = quoted_path,
+        pr_num = pr_number,
+        m = marker_prefix,
+    )
+}
+
+pub fn parse_get_pr_detail_output_with_marker(
+    output: &str,
+    marker_prefix: &str,
+) -> Result<GitPrDetailResult> {
+    let sections = split_marked_sections(output, marker_prefix, KNOWN_PR_DETAIL_SECTIONS);
+    let get_joined = |key: &str| -> String {
+        sections
+            .get(key)
+            .map(|lines| lines.join("\n"))
+            .unwrap_or_default()
+    };
+    let get_first = |key: &str| -> String {
+        sections
+            .get(key)
+            .and_then(|lines| lines.iter().map(|s| s.trim()).find(|s| !s.is_empty()))
+            .unwrap_or("")
+            .to_string()
+    };
+
+    let pr_err = get_joined("PR_ERR").trim().to_string();
+    if !pr_err.is_empty() {
+        return Err(AppError::Internal(pr_err));
+    }
+
+    let gh_active_account = {
+        let a = get_first("GH_ACCOUNT");
+        if a.is_empty() { None } else { Some(a) }
+    };
+
+    let json_str = get_joined("PR_DETAIL_JSON").trim().to_string();
+    let raw: RawGhRichPr = serde_json::from_str(&json_str).map_err(|e| {
+        AppError::Internal(format!("解析 PR 详情 JSON 失败: {}", e))
+    })?;
+    if raw.number == 0 {
+        return Err(AppError::Internal("未获取到有效的 PR 详情".to_string()));
+    }
+
+    let summary = raw_rich_pr_to_summary(&raw, gh_active_account.as_deref());
+    let files = raw
+        .files
+        .into_iter()
+        .filter(|f| !f.path.trim().is_empty())
+        .map(|f| GitPrChangedFile {
+            path: f.path,
+            additions: f.additions,
+            deletions: f.deletions,
+            status: f.change_type,
+        })
+        .collect();
+    let commits = raw
+        .commits
+        .into_iter()
+        .map(|c| {
+            let short_oid = c.oid.chars().take(7).collect();
+            let author_login = c
+                .authors
+                .first()
+                .map(|a| {
+                    if !a.login.trim().is_empty() {
+                        a.login.trim().to_string()
+                    } else {
+                        a.name.trim().to_string()
+                    }
+                })
+                .unwrap_or_default();
+            GitPrCommitItem {
+                oid: c.oid,
+                short_oid,
+                message_headline: c.message_headline,
+                author_login,
+            }
+        })
+        .collect();
+    let reviews = raw
+        .reviews
+        .into_iter()
+        .filter(|r| !r.state.trim().eq_ignore_ascii_case("PENDING"))
+        .map(|r| GitPrReviewItem {
+            author_login: r
+                .author
+                .map(|a| a.login.trim().to_string())
+                .unwrap_or_default(),
+            state: r.state,
+            body: r.body,
+            submitted_at: r.submitted_at,
+        })
+        .collect();
+
+    let diff_truncated = get_first("PR_DIFF_TRUNCATED") == "1";
+    let diff_patch = get_joined("PR_DIFF_PATCH").trim_end().to_string();
+
+    Ok(GitPrDetailResult {
+        summary,
+        body: raw.body,
+        gh_active_account,
+        files,
+        commits,
+        reviews,
+        diff_patch,
+        diff_truncated,
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn gh_get_pr_detail(
+    server_id: String,
+    repo_path: String,
+    pr_number: u64,
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> Result<GitPrDetailResult> {
+    if pr_number == 0 {
+        return Err(AppError::InvalidArgument("无效的 PR 编号".to_string()));
+    }
+    let proxy_prefix = build_remote_proxy_prefix(&state, &server_id);
+    let sec_marker = format!("REMORA_PRD_{}_", uuid::Uuid::new_v4().simple());
+    let cmd = build_get_pr_detail_cmd(&proxy_prefix, &repo_path, pr_number, &sec_marker);
+
+    let output = exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(35),
+        &state,
+        Some(&app),
+    )
+    .await?;
+
+    parse_get_pr_detail_output_with_marker(&output, &sec_marker)
+}
+
+pub fn build_submit_pr_review_cmd(
+    proxy_prefix: &str,
+    repo_path: &str,
+    pr_number: u64,
+    event: &str,
+    body: &str,
+) -> Result<String> {
+    let event_flag = match event {
+        "approve" => "--approve",
+        "comment" => "--comment",
+        "request_changes" => "--request-changes",
+        _ => {
+            return Err(AppError::InvalidArgument(format!(
+                "不支持的 Review 类型: {}",
+                event
+            )));
+        }
+    };
+    let trimmed_body = body.trim();
+    if matches!(event, "comment" | "request_changes") && trimmed_body.is_empty() {
+        return Err(AppError::InvalidArgument(
+            "Comment 或 Request Changes 时必须填写评审意见".to_string(),
+        ));
+    }
+
+    let quoted_path = shell_quote_path(repo_path);
+    let b64_body = base64::prelude::BASE64_STANDARD.encode(trimmed_body.as_bytes());
+    let review_exec = if trimmed_body.is_empty() {
+        format!(
+            r#"REVIEW_OUT=$(gh pr review {pr_num} {flag} </dev/null 2>&1)"#,
+            pr_num = pr_number,
+            flag = event_flag
+        )
+    } else {
+        format!(
+            r##"decode_b64() {{ base64 -d 2>/dev/null || base64 --decode 2>/dev/null || base64 -D 2>/dev/null; }}
+REVIEW_BODY_FILE=$(mktemp)
+trap 'rm -f "$REVIEW_BODY_FILE"' EXIT
+printf '%s' "{b64}" | decode_b64 > "$REVIEW_BODY_FILE"
+REVIEW_OUT=$(gh pr review {pr_num} {flag} --body-file "$REVIEW_BODY_FILE" </dev/null 2>&1)"##,
+            b64 = b64_body,
+            pr_num = pr_number,
+            flag = event_flag
+        )
+    };
+
+    Ok(format!(
+        r##"PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"
+export PATH
+{proxy_prefix}cd {path} 2>/dev/null || {{ echo "===REMORA_PR_ERR==="; echo "无法进入项目目录"; exit 0; }}
+if ! command -v gh >/dev/null 2>&1; then
+    echo "===REMORA_PR_ERR==="
+    echo "远端服务器未安装 GitHub CLI (gh)"
+    exit 0
+fi
+{review_exec}
+REVIEW_CODE=$?
+if [ $REVIEW_CODE -ne 0 ]; then
+    echo "===REMORA_PR_ERR==="
+    printf "%s\n" "$REVIEW_OUT"
+    exit 0
+fi
+echo "===REMORA_PR_REVIEWED=1==="
+echo "===REMORA_PR_JSON==="
+gh pr view {pr_num} --json number,title,body,url,state,isDraft,baseRefName,headRefName,mergedAt 2>/dev/null || echo "{{}}"
+"##,
+        proxy_prefix = proxy_prefix,
+        path = quoted_path,
+        review_exec = review_exec,
+        pr_num = pr_number,
+    ))
+}
+
+pub fn parse_submit_pr_review_output(
+    output: &str,
+    pr_number: u64,
+    event: &str,
+) -> Result<GitPrReviewSubmitResult> {
+    if let Some(pos) = output.find("===REMORA_PR_ERR===") {
+        let err_detail = output[pos + "===REMORA_PR_ERR===".len()..].trim();
+        return Err(AppError::Internal(if err_detail.is_empty() {
+            format!("提交 PR #{} Review 失败", pr_number)
+        } else {
+            err_detail.to_string()
+        }));
+    }
+
+    if !output.contains("===REMORA_PR_REVIEWED=1===") {
+        let raw_trimmed = output.trim();
+        return Err(AppError::Internal(if raw_trimmed.is_empty() {
+            format!("提交 PR #{} Review 未正常完成，未收到远端输出", pr_number)
+        } else {
+            format!("提交 PR #{} Review 未正常完成:\n{}", pr_number, raw_trimmed)
+        }));
+    }
+
+    let pr_json = output
+        .split("===REMORA_PR_JSON===")
+        .nth(1)
+        .unwrap_or("")
+        .trim();
+
+    Ok(GitPrReviewSubmitResult {
+        pr_number,
+        event: event.to_string(),
+        pr: parse_gh_single_pr_json(pr_json),
+    })
+}
+
+#[tauri::command]
+pub async fn gh_submit_pr_review(
+    server_id: String,
+    repo_path: String,
+    pr_number: u64,
+    event: String,
+    body: String,
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> Result<GitPrReviewSubmitResult> {
+    if pr_number == 0 {
+        return Err(AppError::InvalidArgument("无效的 PR 编号".to_string()));
+    }
+    let proxy_prefix = build_remote_proxy_prefix(&state, &server_id);
+    let cmd = build_submit_pr_review_cmd(&proxy_prefix, &repo_path, pr_number, &event, &body)?;
+
+    let output = exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(30),
+        &state,
+        Some(&app),
+    )
+    .await?;
+
+    parse_submit_pr_review_output(&output, pr_number, &event)
+}
+
+pub fn build_merge_pr_cmd(
+    proxy_prefix: &str,
+    repo_path: &str,
+    pr_number: u64,
+    method: &str,
+    delete_branch: bool,
+) -> Result<String> {
+    let method_flag = match method {
+        "merge" => "--merge",
+        "squash" => "--squash",
+        "rebase" => "--rebase",
+        _ => {
+            return Err(AppError::InvalidArgument(format!(
+                "不支持的合并策略: {}",
+                method
+            )));
+        }
+    };
+    let delete_flag = if delete_branch { " --delete-branch" } else { "" };
+    let quoted_path = shell_quote_path(repo_path);
+
+    Ok(format!(
+        r##"PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"
+export PATH
+{proxy_prefix}cd {path} 2>/dev/null || {{ echo "===REMORA_PR_ERR==="; echo "无法进入项目目录"; exit 0; }}
+if ! command -v gh >/dev/null 2>&1; then
+    echo "===REMORA_PR_ERR==="
+    echo "远端服务器未安装 GitHub CLI (gh)"
+    exit 0
+fi
+MERGE_OUT=$(gh pr merge {pr_num} {method_flag}{delete_flag} </dev/null 2>&1)
+MERGE_CODE=$?
+if [ $MERGE_CODE -ne 0 ]; then
+    echo "===REMORA_PR_ERR==="
+    printf "%s\n" "$MERGE_OUT"
+    exit 0
+fi
+echo "===REMORA_PR_MERGED=1==="
+echo "===REMORA_PR_JSON==="
+gh pr view {pr_num} --json number,title,body,url,state,isDraft,baseRefName,headRefName,mergedAt 2>/dev/null || echo "{{}}"
+"##,
+        proxy_prefix = proxy_prefix,
+        path = quoted_path,
+        pr_num = pr_number,
+        method_flag = method_flag,
+        delete_flag = delete_flag,
+    ))
+}
+
+pub fn parse_merge_pr_output(
+    output: &str,
+    pr_number: u64,
+    method: &str,
+) -> Result<GitPrMergeResult> {
+    if let Some(pos) = output.find("===REMORA_PR_ERR===") {
+        let err_detail = output[pos + "===REMORA_PR_ERR===".len()..].trim();
+        return Err(AppError::Internal(if err_detail.is_empty() {
+            format!("合并 PR #{} 失败", pr_number)
+        } else {
+            err_detail.to_string()
+        }));
+    }
+
+    if !output.contains("===REMORA_PR_MERGED=1===") {
+        let raw_trimmed = output.trim();
+        return Err(AppError::Internal(if raw_trimmed.is_empty() {
+            format!("合并 PR #{} 未正常完成，未收到远端输出", pr_number)
+        } else {
+            format!("合并 PR #{} 未正常完成:\n{}", pr_number, raw_trimmed)
+        }));
+    }
+
+    let pr_json = output
+        .split("===REMORA_PR_JSON===")
+        .nth(1)
+        .unwrap_or("")
+        .trim();
+
+    Ok(GitPrMergeResult {
+        pr_number,
+        method: method.to_string(),
+        pr: parse_gh_single_pr_json(pr_json),
+    })
+}
+
+#[tauri::command]
+pub async fn gh_merge_pr(
+    server_id: String,
+    repo_path: String,
+    pr_number: u64,
+    method: Option<String>,
+    delete_branch: Option<bool>,
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> Result<GitPrMergeResult> {
+    if pr_number == 0 {
+        return Err(AppError::InvalidArgument("无效的 PR 编号".to_string()));
+    }
+    let method_str = method.unwrap_or_else(|| "merge".to_string());
+    let proxy_prefix = build_remote_proxy_prefix(&state, &server_id);
+    let cmd = build_merge_pr_cmd(
+        &proxy_prefix,
+        &repo_path,
+        pr_number,
+        &method_str,
+        delete_branch.unwrap_or(false),
+    )?;
+
+    let output = exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(45),
+        &state,
+        Some(&app),
+    )
+    .await?;
+
+    parse_merge_pr_output(&output, pr_number, &method_str)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1365,5 +2335,131 @@ main
         assert!(!ok.pushed);
         assert_eq!(ok.pr.number, 8);
         assert_eq!(ok.pr.state, "CLOSED");
+    }
+
+    #[test]
+    fn test_list_open_prs_cmd_and_parse() {
+        let m = "REMORA_PRL_TEST_";
+        let cmd = build_list_open_prs_cmd(
+            "export http_proxy='http://127.0.0.1:1080'\n",
+            "/ssd0/git/Remora",
+            30,
+            m,
+        );
+        if cfg!(unix) {
+            let status = std::process::Command::new("bash")
+                .arg("-n")
+                .arg("-c")
+                .arg(&cmd)
+                .status()
+                .expect("failed to run bash -n");
+            assert!(status.success(), "bash -n failed for list_open_prs cmd");
+        }
+
+        let sample = format!(
+            "==={m}REMOTE_URL===\nhttps://github.com/xzsean666/Remora.git\n\
+             ==={m}GH_INSTALLED===\n1\n\
+             ==={m}GH_ACCOUNT===\nxzsean666\n\
+             ==={m}GH_REPO_OK===\n1\n\
+             ==={m}OPEN_PRS_JSON===\n[\
+               {{\"number\":101,\"title\":\"feat: review tab\",\"url\":\"https://github.com/xzsean666/Remora/pull/101\",\"state\":\"OPEN\",\"isDraft\":false,\"baseRefName\":\"main\",\"headRefName\":\"feat/review\",\"author\":{{\"login\":\"alice\"}},\"createdAt\":\"2026-12-15T10:00:00Z\",\"updatedAt\":\"2026-12-16T01:00:00Z\",\"additions\":42,\"deletions\":8,\"changedFiles\":2,\"mergeable\":\"MERGEABLE\",\"reviewDecision\":\"REVIEW_REQUIRED\",\"reviewRequests\":[{{\"login\":\"xzsean666\"}}],\"reviews\":[{{\"author\":{{\"login\":\"xzsean666\"}},\"state\":\"COMMENTED\",\"body\":\"looks good so far\",\"submittedAt\":\"2026-12-16T00:00:00Z\"}},{{\"author\":{{\"login\":\"xzsean666\"}},\"state\":\"APPROVED\",\"body\":\"LGTM\",\"submittedAt\":\"2026-12-16T00:30:00Z\"}}],\"statusCheckRollup\":[{{\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}}]}}\
+             ]\n"
+        );
+        let res = parse_list_open_prs_output_with_marker(&sample, m);
+        assert!(res.error.is_none());
+        assert!(res.gh_installed);
+        assert!(res.is_github_repo);
+        assert_eq!(res.gh_active_account.as_deref(), Some("xzsean666"));
+        assert_eq!(res.prs.len(), 1);
+        let pr = &res.prs[0];
+        assert_eq!(pr.number, 101);
+        assert_eq!(pr.author_login, "alice");
+        assert!(pr.is_review_requested);
+        assert_eq!(pr.viewer_review_state.as_deref(), Some("APPROVED"));
+        assert_eq!(pr.ci_status, "success");
+    }
+
+    #[test]
+    fn test_get_pr_detail_cmd_and_parse_with_marker_hijack_protection() {
+        let m = "REMORA_PRD_TEST_";
+        let cmd = build_get_pr_detail_cmd("", "/ssd0/git/Remora", 101, m);
+        if cfg!(unix) {
+            let status = std::process::Command::new("bash")
+                .arg("-n")
+                .arg("-c")
+                .arg(&cmd)
+                .status()
+                .expect("failed to run bash -n");
+            assert!(status.success(), "bash -n failed for get_pr_detail cmd");
+        }
+
+        let sample = format!(
+            "==={m}GH_ACCOUNT===\nxzsean666\n\
+             ==={m}PR_DETAIL_JSON===\n{{\"number\":101,\"title\":\"feat: review\",\"body\":\"### Summary\",\"url\":\"https://github.com/xzsean666/Remora/pull/101\",\"state\":\"OPEN\",\"isDraft\":false,\"baseRefName\":\"main\",\"headRefName\":\"feat/review\",\"author\":{{\"login\":\"alice\"}},\"createdAt\":\"2026-12-15T10:00:00Z\",\"updatedAt\":\"2026-12-16T01:00:00Z\",\"additions\":10,\"deletions\":2,\"changedFiles\":1,\"mergeable\":\"CONFLICTING\",\"reviewDecision\":\"\",\"reviewRequests\":[],\"reviews\":[],\"commits\":[{{\"oid\":\"1234567890abcdef\",\"messageHeadline\":\"feat: init\",\"authors\":[{{\"login\":\"alice\"}}]}}],\"files\":[{{\"path\":\"src/App.tsx\",\"additions\":10,\"deletions\":2,\"changeType\":\"MODIFIED\"}}],\"statusCheckRollup\":[{{\"status\":\"COMPLETED\",\"conclusion\":\"FAILURE\"}}]}}\n\
+             ==={m}PR_DIFF_TRUNCATED===\n0\n\
+             ==={m}PR_DIFF_PATCH===\ndiff --git a/src/App.tsx b/src/App.tsx\n+===PR_ERR===\n+const x = 1;\n"
+        );
+        let detail = parse_get_pr_detail_output_with_marker(&sample, m).unwrap();
+        assert_eq!(detail.summary.number, 101);
+        assert_eq!(detail.summary.mergeable, "CONFLICTING");
+        assert_eq!(detail.summary.ci_status, "failure");
+        assert_eq!(detail.commits.len(), 1);
+        assert_eq!(detail.commits[0].short_oid, "1234567");
+        assert_eq!(detail.files.len(), 1);
+        assert_eq!(detail.files[0].path, "src/App.tsx");
+        assert!(!detail.diff_truncated);
+        assert!(detail.diff_patch.contains("===PR_ERR==="));
+    }
+
+    #[test]
+    fn test_submit_pr_review_and_merge_cmds_and_parsers() {
+        assert!(build_submit_pr_review_cmd("", "/repo", 12, "invalid", "ok").is_err());
+        assert!(build_submit_pr_review_cmd("", "/repo", 12, "request_changes", "   ").is_err());
+
+        let approve_cmd =
+            build_submit_pr_review_cmd("", "/repo", 12, "approve", "LGTM!").unwrap();
+        let empty_approve_cmd =
+            build_submit_pr_review_cmd("", "/repo", 12, "approve", "").unwrap();
+        let merge_cmd = build_merge_pr_cmd("", "/repo", 12, "squash", true).unwrap();
+
+        if cfg!(unix) {
+            for (label, script) in [
+                ("approve", &approve_cmd),
+                ("empty_approve", &empty_approve_cmd),
+                ("merge", &merge_cmd),
+            ] {
+                let status = std::process::Command::new("bash")
+                    .arg("-n")
+                    .arg("-c")
+                    .arg(script)
+                    .status()
+                    .expect("failed to run bash -n");
+                assert!(status.success(), "bash -n failed for {label}");
+            }
+        }
+
+        assert!(approve_cmd.contains("--approve --body-file"));
+        assert!(empty_approve_cmd.contains("gh pr review 12 --approve </dev/null"));
+        assert!(merge_cmd.contains("gh pr merge 12 --squash --delete-branch"));
+
+        let rev_res = parse_submit_pr_review_output(
+            "===REMORA_PR_REVIEWED=1===\n===REMORA_PR_JSON===\n{\"number\":12,\"title\":\"feat\",\"body\":\"\",\"url\":\"https://github.com/a/b/pull/12\",\"state\":\"OPEN\",\"isDraft\":false,\"baseRefName\":\"main\",\"headRefName\":\"feat\",\"mergedAt\":null}\n",
+            12,
+            "approve",
+        )
+        .unwrap();
+        assert_eq!(rev_res.pr_number, 12);
+        assert_eq!(rev_res.event, "approve");
+        assert_eq!(rev_res.pr.unwrap().number, 12);
+
+        let merge_res = parse_merge_pr_output(
+            "===REMORA_PR_MERGED=1===\n===REMORA_PR_JSON===\n{\"number\":12,\"title\":\"feat\",\"body\":\"\",\"url\":\"https://github.com/a/b/pull/12\",\"state\":\"MERGED\",\"isDraft\":false,\"baseRefName\":\"main\",\"headRefName\":\"feat\",\"mergedAt\":\"2026-12-16T02:00:00Z\"}\n",
+            12,
+            "squash",
+        )
+        .unwrap();
+        assert_eq!(merge_res.pr_number, 12);
+        assert_eq!(merge_res.method, "squash");
+        assert_eq!(merge_res.pr.unwrap().state, "MERGED");
     }
 }
