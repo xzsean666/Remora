@@ -12,6 +12,7 @@ export interface UserSettings {
   terminalFontSize: number;
   terminalScrollback: number;
   terminalCursorStyle: TerminalCursorStyle;
+  terminalCursorBlink: boolean;
 }
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
@@ -23,6 +24,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   terminalFontSize: 13,
   terminalScrollback: 5000,
   terminalCursorStyle: "bar",
+  terminalCursorBlink: true,
 };
 
 const STORAGE_KEY = "remora_user_settings_v1";
@@ -49,6 +51,9 @@ function clampSettings(input: Partial<UserSettings>): UserSettings {
       input.terminalCursorStyle === "block" || input.terminalCursorStyle === "underline"
         ? input.terminalCursorStyle
         : "bar",
+    terminalCursorBlink: Boolean(
+      input.terminalCursorBlink ?? DEFAULT_USER_SETTINGS.terminalCursorBlink
+    ),
   };
 }
 
@@ -93,6 +98,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       terminalFontSize: state.terminalFontSize,
       terminalScrollback: state.terminalScrollback,
       terminalCursorStyle: state.terminalCursorStyle,
+      terminalCursorBlink: state.terminalCursorBlink,
       ...patch,
     });
     set(merged);

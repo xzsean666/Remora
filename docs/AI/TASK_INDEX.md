@@ -101,20 +101,23 @@
 | **TASK-090** | 修复 PR 提交状态锁、支持关闭当前 PR 并优化 AI 标题与描述生成 Prompt | TASK-086, TASK-087, TASK-088 | **DONE** | `docs/AI/tasks/TASK-090.md` |
 | **TASK-091** | Source Control 新增当前分支拉取、Fetch Origin 与指定分支合并（冲突自动回滚及冲突定位提示） | TASK-045, TASK-060, TASK-073, TASK-086, TASK-087 | **DONE** | `docs/AI/tasks/TASK-091.md` |
 | **TASK-092** | PR 弹窗新增 Open PRs 评审 Tab、AI 致命错误门禁拦截、Approve 评语生成与合并支持 | TASK-086, TASK-087, TASK-088, TASK-090 | **DONE** | `docs/AI/tasks/TASK-092.md` |
+| **TASK-093** | 桌面端低功耗与 Linux WebKitGTK 待机/多窗口 CPU 占用深度优化（移除常驻脉冲动画、最小化/失焦感知暂停、按需光标闪烁与自适应轮询） | TASK-056, TASK-085, TASK-092 | **DONE** | `docs/AI/tasks/TASK-093.md` |
 
 ---
 
 ## 2. 任务状态统计
 
-- **已完成 (DONE)**: 92
+- **已完成 (DONE)**: 93
 - **进行中 (IN_PROGRESS)**: 0
 - **待处理 (TODO)**: 0
 - **阻塞中 (BLOCKED)**: 0
-- **总任务数**: 92
+- **总任务数**: 93
 
 ---
 
 ## 3. 项目执行总结
+
+- **TASK-093** 圆满完成：桌面端低功耗与 Linux WebKitGTK 待机/多窗口 CPU 占用深度优化。核心落地：1) 新增 `windowActivityStore.ts`，在 `App.tsx` 接入 Tauri `onFocusChanged` / `onResized` (`isMinimized()`) 与 DOM `focus`/`blur`/`visibilitychange`，窗口最小化/隐藏时在 `:root` 挂载 `data-window-background="true"` 配合 `index.css` 暂停 CSS 动画；2) 清除 `StatusBar.tsx`、`PortForwardPanel.tsx`、`MobileOverviewBar.tsx` 与 `ServerOverviewModal.tsx` 中已连接/活跃态的常驻 `animate-pulse` / `animate-ping`，避免 WebKitGTK 60fps 空转合成；3) `serverOverviewStore.ts` 与 `StatusBar` RTT 测速改为自适应调度（弹窗 5s / 前台聚焦 15s / 未聚焦 30s / 最小化或隐藏暂停并在恢复时即时补刷）；4) `settingsStore.ts` 新增 `terminalCursorBlink`（默认开启并在设置栏提供开关），`XtermView.tsx` 仅在窗口聚焦、非最小化且当前激活终端 Tab 时闪烁光标；5) `pnpm test`（5 文件 45 用例）、`pnpm exec tsc --noEmit` 与 `pnpm build` 全部通过。
 
 - **TASK-092** 圆满完成：PR 弹窗新增 Open PRs 评审 Tab、AI 致命错误门禁拦截、Approve 评语生成与合并支持。核心落地：1) Rust 后端 (`src-tauri/src/commands/git_pr.rs`, `src-tauri/src/lib.rs`) 新增 `gh_list_open_prs`、`gh_get_pr_detail`、`gh_submit_pr_review` 与 `gh_merge_pr`，沿用代理注入、动态随机标记与 Base64 安全传参；2) `aiPrService.ts` 新增确定性高危门禁 `detectDeterministicPrRisks`（检测新增行冲突标记、潜在硬编码私钥/Token、合并冲突与 CI 失败）与 `generatePrReview`（输出 `PASS`/`WARN`/`BLOCK` 分级、本地速览、定位问题与可编辑评语）；3) `CreatePrModal.tsx` 升级为统一固定默认进入「发起 / 当前 PR」的双 Tab 工作台并新增 `PrReviewTab.tsx`，取消 `GitPanel.tsx` 在 detached HEAD 时对 `PR` 按钮的禁用；遇到 `BLOCK` 或确定性高危问题默认锁定 `Approve` 并引导 `Request Changes`（提供人工核实解锁开关），Approve 完成后直接展示 `Merge PR` 按钮与合并策略选择；4) `cargo test`（90 单元 + 1 E2E）、`pnpm test`（5 文件 42 用例）、`pnpm exec tsc --noEmit` 与 `pnpm build` 全部通过。
 

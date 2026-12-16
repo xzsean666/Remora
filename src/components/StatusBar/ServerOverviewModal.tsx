@@ -85,7 +85,7 @@ export const ServerOverviewModal: React.FC = () => {
                 </h3>
                 {status === "connected" && (
                   <span className="flex items-center gap-1 text-[10px] text-emerald-400 font-mono px-1.5 py-0.2 rounded-full bg-emerald-500/10 border border-emerald-500/20">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                     在线
                   </span>
                 )}
@@ -102,7 +102,7 @@ export const ServerOverviewModal: React.FC = () => {
               onClick={handleRefresh}
               disabled={isLoading}
               className="p-1.5 rounded-md hover:bg-white/10 text-vscode-textMuted hover:text-white transition-colors cursor-pointer disabled:opacity-50"
-              title="立即手动刷新 (默认每 5 秒自动采集)"
+              title="立即手动刷新 (弹窗打开时每 5 秒自动采集)"
             >
               <RefreshCw className={`w-4 h-4 ${isLoading ? "animate-spin text-sky-400" : ""}`} />
             </button>
@@ -245,7 +245,7 @@ export const ServerOverviewModal: React.FC = () => {
                       </span>
                     </div>
                     <div className="flex items-center gap-1 text-[10px] text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                       实时速率
                     </div>
                   </div>

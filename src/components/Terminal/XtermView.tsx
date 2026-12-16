@@ -12,6 +12,7 @@ import { useConnectionStore } from "../../stores/connectionStore";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useFileTreeStore } from "../../stores/fileTreeStore";
 import { useSettingsStore } from "../../stores/settingsStore";
+import { isWindowForeground, useWindowActivityStore } from "../../stores/windowActivityStore";
 import { copyTextToClipboard } from "../../utils/clipboard";
 
 /**
@@ -86,7 +87,16 @@ interface XtermViewProps {
 
 export const XtermView: React.FC<XtermViewProps> = ({ session, isActive, splitRole = "none" }) => {
   const { isMobile, mobileTab } = useLayoutStore();
-  const { terminalFontSize, terminalScrollback, terminalCursorStyle } = useSettingsStore();
+  const { terminalFontSize, terminalScrollback, terminalCursorStyle, terminalCursorBlink } = useSettingsStore();
+  const isWindowFocused = useWindowActivityStore((s) => s.isWindowFocused);
+  const isWindowMinimized = useWindowActivityStore((s) => s.isWindowMinimized);
+  const isPageVisible = useWindowActivityStore((s) => s.isPageVisible);
+  const shouldBlinkCursor =
+    terminalCursorBlink &&
+    isWindowFocused &&
+    isWindowForeground({ isWindowMinimized, isPageVisible }) &&
+    isActive &&
+    (!isMobile || mobileTab === "terminal");
   const isMobileDevice =
     isMobile ||
     (typeof navigator !== "undefined" &&
@@ -132,8 +142,15 @@ export const XtermView: React.FC<XtermViewProps> = ({ session, isActive, splitRo
     if (!containerRef.current) return;
 
     const settingsSnap = useSettingsStore.getState();
+    const activitySnap = useWindowActivityStore.getState();
+    const initialBlink =
+      settingsSnap.terminalCursorBlink &&
+      activitySnap.isWindowFocused &&
+      isWindowForeground(activitySnap) &&
+      isActiveRef.current &&
+      (!isMobile || mobileTab === "terminal");
     const term = new Terminal({
-      cursorBlink: true,
+      cursorBlink: initialBlink,
       cursorStyle: settingsSnap.terminalCursorStyle,
       fontFamily: 'Consolas, Monaco, "Courier New", monospace',
       fontSize: settingsSnap.terminalFontSize,
@@ -918,6 +935,13 @@ export const XtermView: React.FC<XtermViewProps> = ({ session, isActive, splitRo
       fitAddon?.fit();
     } catch {}
   }, [terminalFontSize, terminalScrollback, terminalCursorStyle]);
+
+  // Gate cursor blink on active tab, window focus, and foreground visibility to avoid idle repaints
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    term.options.cursorBlink = shouldBlinkCursor;
+  }, [shouldBlinkCursor]);
 
   // Handle explicit session reconnect trigger (from Tab button, Enter key, or overlay button)
   useEffect(() => {

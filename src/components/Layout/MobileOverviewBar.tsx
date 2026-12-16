@@ -26,7 +26,7 @@ export const MobileOverviewBar: React.FC = () => {
         className="fixed bottom-[58px] right-2 z-40 bg-vscode-statusBar/90 text-white text-[10px] font-mono px-2 py-0.5 rounded-full shadow-md border border-white/20 flex items-center gap-1 backdrop-blur-xs active:scale-95 transition-all"
         title="展开服务器负载条"
       >
-        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
         <span>C:{overview.cpu_usage.toFixed(0)}% M:{overview.mem_usage.toFixed(0)}%</span>
         <ChevronUp className="w-3 h-3 opacity-75" />
       </button>
@@ -46,7 +46,7 @@ export const MobileOverviewBar: React.FC = () => {
       title="点击展开服务器全景概览"
     >
       <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden font-mono">
-        <span className="w-1.5 h-1.5 rounded-full bg-emerald-300 animate-pulse flex-shrink-0" />
+        <span className="w-1.5 h-1.5 rounded-full bg-emerald-300 flex-shrink-0" />
 
         {/* CPU */}
         <span className={`truncate flex-shrink-0 ${getLoadBadgeColor(overview.cpu_usage)}`}>

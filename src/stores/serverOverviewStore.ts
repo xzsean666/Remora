@@ -1,5 +1,29 @@
 import { create } from "zustand";
 import { getServerOverview, type ServerOverview, formatErrorMessage } from "../utils/tauriBridge";
+import {
+  isWindowForeground,
+  useWindowActivityStore,
+  type WindowActivitySnapshot,
+} from "./windowActivityStore";
+
+export const OVERVIEW_MODAL_POLL_MS = 5000;
+export const OVERVIEW_FOREGROUND_POLL_MS = 15000;
+export const OVERVIEW_UNFOCUSED_POLL_MS = 30000;
+
+export function getOverviewPollIntervalMs(
+  isModalOpen: boolean,
+  activity: WindowActivitySnapshot
+): number | null {
+  if (!isWindowForeground(activity)) {
+    return null;
+  }
+  if (isModalOpen) {
+    return OVERVIEW_MODAL_POLL_MS;
+  }
+  return activity.isWindowFocused
+    ? OVERVIEW_FOREGROUND_POLL_MS
+    : OVERVIEW_UNFOCUSED_POLL_MS;
+}
 
 interface ServerOverviewState {
   overview: ServerOverview | null;
@@ -22,22 +46,79 @@ interface ServerOverviewState {
   reset: () => void;
 }
 
-let pollTimer: ReturnType<typeof setInterval> | null = null;
+let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let activePollingServerId: string | null = null;
-let visibilityHandlerAttached = false;
+let pollGeneration = 0;
+let activitySubscribed = false;
+
+function clearScheduledPoll() {
+  if (pollTimer) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+}
 
 export const useServerOverviewStore = create<ServerOverviewState>((set, get) => {
-  const handleVisibilityChange = () => {
-    if (document.visibilityState === "visible" && activePollingServerId) {
-      // Immediately refresh when user resumes tab / foreground
-      get().fetchOverview(activePollingServerId, true);
+  const scheduleNextPoll = () => {
+    clearScheduledPoll();
+    if (!activePollingServerId) return;
+
+    const intervalMs = getOverviewPollIntervalMs(
+      get().isModalOpen,
+      useWindowActivityStore.getState()
+    );
+    if (intervalMs === null) {
+      return;
     }
+
+    const scheduledServerId = activePollingServerId;
+    const scheduledGen = pollGeneration;
+    pollTimer = setTimeout(async () => {
+      pollTimer = null;
+      if (pollGeneration !== scheduledGen || activePollingServerId !== scheduledServerId) {
+        return;
+      }
+      await get().fetchOverview(scheduledServerId, true);
+      if (pollGeneration === scheduledGen && activePollingServerId === scheduledServerId) {
+        scheduleNextPoll();
+      }
+    }, intervalMs);
   };
 
-  if (typeof document !== "undefined" && !visibilityHandlerAttached) {
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    visibilityHandlerAttached = true;
+  if (!activitySubscribed) {
+    activitySubscribed = true;
+    useWindowActivityStore.subscribe((state, prevState) => {
+      const wasForeground = isWindowForeground(prevState);
+      const nowForeground = isWindowForeground(state);
+      const activityChanged =
+        wasForeground !== nowForeground ||
+        prevState.isWindowFocused !== state.isWindowFocused;
+
+      if (!activityChanged || !activePollingServerId) {
+        return;
+      }
+
+      if (!wasForeground && nowForeground) {
+        const last = get().lastUpdated;
+        if (!last || Date.now() - last >= OVERVIEW_MODAL_POLL_MS) {
+          void get().fetchOverview(activePollingServerId, true);
+        }
+      }
+
+      scheduleNextPoll();
+    });
   }
+
+  const handleModalVisibilityTransition = (open: boolean) => {
+    set({ isModalOpen: open });
+    if (open && activePollingServerId) {
+      const { lastUpdated, overview } = get();
+      if (!lastUpdated || Date.now() - lastUpdated >= OVERVIEW_MODAL_POLL_MS) {
+        void get().fetchOverview(activePollingServerId, Boolean(overview));
+      }
+    }
+    scheduleNextPoll();
+  };
 
   return {
     overview: null,
@@ -49,8 +130,8 @@ export const useServerOverviewStore = create<ServerOverviewState>((set, get) => 
     isModalOpen: false,
     isMobileMicroBarVisible: true,
 
-    setIsModalOpen: (open: boolean) => set({ isModalOpen: open }),
-    toggleModal: () => set((state) => ({ isModalOpen: !state.isModalOpen })),
+    setIsModalOpen: (open: boolean) => handleModalVisibilityTransition(open),
+    toggleModal: () => handleModalVisibilityTransition(!get().isModalOpen),
     setMobileMicroBarVisible: (visible: boolean) => set({ isMobileMicroBarVisible: visible }),
 
     fetchOverview: async (serverId: string, silent = false) => {
@@ -90,29 +171,20 @@ export const useServerOverviewStore = create<ServerOverviewState>((set, get) => 
       }
 
       get().stopPolling();
+      pollGeneration += 1;
       activePollingServerId = serverId;
       set({ currentServerId: serverId });
 
-      // Immediate initial fetch
-      get().fetchOverview(serverId, false);
-
-      // Setup 5s polling interval
-      pollTimer = setInterval(() => {
-        // Skip background tick if document is hidden to conserve mobile battery and SSH bandwidth
-        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-          return;
-        }
-        if (activePollingServerId) {
-          get().fetchOverview(activePollingServerId, true);
-        }
-      }, 5000);
+      // Immediate initial fetch when foregrounded; otherwise defer until restored
+      if (isWindowForeground(useWindowActivityStore.getState())) {
+        void get().fetchOverview(serverId, false);
+      }
+      scheduleNextPoll();
     },
 
     stopPolling: () => {
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
+      pollGeneration += 1;
+      clearScheduledPoll();
       activePollingServerId = null;
     },
 

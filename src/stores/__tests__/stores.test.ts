@@ -2,6 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSearchRegex, applyTextReplacement } from "../searchStore";
 import { useEditorStore } from "../editorStore";
 import { DEFAULT_USER_SETTINGS, useSettingsStore } from "../settingsStore";
+import { isWindowForeground, useWindowActivityStore } from "../windowActivityStore";
+import {
+  getOverviewPollIntervalMs,
+  OVERVIEW_FOREGROUND_POLL_MS,
+  OVERVIEW_MODAL_POLL_MS,
+  OVERVIEW_UNFOCUSED_POLL_MS,
+  useServerOverviewStore,
+} from "../serverOverviewStore";
 import {
   getSavedMergeTargetBranch,
   getSavedPrTargetBase,
@@ -95,6 +103,7 @@ describe("settingsStore", () => {
       terminalScrollback: 100000,
       editorWordWrap: true,
       terminalCursorStyle: "underline",
+      terminalCursorBlink: false,
     });
 
     const st = useSettingsStore.getState();
@@ -104,12 +113,15 @@ describe("settingsStore", () => {
     expect(st.terminalScrollback).toBe(50000);
     expect(st.editorWordWrap).toBe(true);
     expect(st.terminalCursorStyle).toBe("underline");
+    expect(st.terminalCursorBlink).toBe(false);
 
     const stored = JSON.parse(localStorage.getItem("remora_user_settings_v1") || "{}");
     expect(stored.editorFontSize).toBe(22);
+    expect(stored.terminalCursorBlink).toBe(false);
 
     await st.resetSettings();
     expect(useSettingsStore.getState().editorFontSize).toBe(DEFAULT_USER_SETTINGS.editorFontSize);
+    expect(useSettingsStore.getState().terminalCursorBlink).toBe(true);
   });
 });
 
@@ -560,5 +572,99 @@ describe("gitStore PR submit/close lifecycle locks", () => {
     expect(useGitStore.getState().prDetail).toBeNull();
 
     useGitStore.setState({ fetchStatus: originalFetchStatus });
+  });
+});
+
+describe("windowActivityStore & adaptive serverOverviewStore polling", () => {
+  beforeEach(() => {
+    useWindowActivityStore.getState().resetWindowActivity();
+    useServerOverviewStore.getState().reset();
+  });
+
+  it("tracks foreground state and toggles data-window-background attribute", () => {
+    const act = useWindowActivityStore.getState();
+    expect(isWindowForeground(act)).toBe(true);
+    expect(document.documentElement.getAttribute("data-window-background")).toBeNull();
+
+    act.setWindowMinimized(true);
+    expect(isWindowForeground(useWindowActivityStore.getState())).toBe(false);
+    expect(document.documentElement.getAttribute("data-window-background")).toBe("true");
+
+    act.setWindowMinimized(false);
+    expect(isWindowForeground(useWindowActivityStore.getState())).toBe(true);
+    expect(document.documentElement.getAttribute("data-window-background")).toBeNull();
+
+    act.setPageVisible(false);
+    expect(isWindowForeground(useWindowActivityStore.getState())).toBe(false);
+    expect(document.documentElement.getAttribute("data-window-background")).toBe("true");
+  });
+
+  it("computes adaptive polling intervals based on modal, focus, and minimized state", () => {
+    expect(
+      getOverviewPollIntervalMs(true, {
+        isWindowFocused: true,
+        isWindowMinimized: false,
+        isPageVisible: true,
+      })
+    ).toBe(OVERVIEW_MODAL_POLL_MS);
+
+    expect(
+      getOverviewPollIntervalMs(false, {
+        isWindowFocused: true,
+        isWindowMinimized: false,
+        isPageVisible: true,
+      })
+    ).toBe(OVERVIEW_FOREGROUND_POLL_MS);
+
+    expect(
+      getOverviewPollIntervalMs(false, {
+        isWindowFocused: false,
+        isWindowMinimized: false,
+        isPageVisible: true,
+      })
+    ).toBe(OVERVIEW_UNFOCUSED_POLL_MS);
+
+    expect(
+      getOverviewPollIntervalMs(true, {
+        isWindowFocused: true,
+        isWindowMinimized: true,
+        isPageVisible: true,
+      })
+    ).toBeNull();
+  });
+
+  it("pauses overview polling when minimized and resumes with refresh on restore", async () => {
+    vi.useFakeTimers();
+    const originalFetch = useServerOverviewStore.getState().fetchOverview;
+    const fetchSpy = vi.fn(async () => {
+      useServerOverviewStore.setState({ lastUpdated: Date.now() });
+    });
+    useServerOverviewStore.setState({ fetchOverview: fetchSpy });
+
+    try {
+      useServerOverviewStore.getState().startPolling("srv-1");
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      // Minimize: advancing time must not trigger background polling
+      useWindowActivityStore.getState().setWindowMinimized(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      // Restore after > 5s stale window triggers immediate refresh + resumes 15s polling
+      useWindowActivityStore.getState().setWindowMinimized(false);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(OVERVIEW_FOREGROUND_POLL_MS);
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+
+      // Opening modal switches to 5s polling
+      useServerOverviewStore.getState().setIsModalOpen(true);
+      await vi.advanceTimersByTimeAsync(OVERVIEW_MODAL_POLL_MS);
+      expect(fetchSpy).toHaveBeenCalledTimes(4);
+    } finally {
+      useServerOverviewStore.getState().stopPolling();
+      useServerOverviewStore.setState({ fetchOverview: originalFetch });
+      vi.useRealTimers();
+    }
   });
 });

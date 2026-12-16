@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Terminal, Wifi, WifiOff, Folder, RefreshCw, AlertCircle, Code2, GitBranch, Cpu, HardDrive, Database, Activity, Search, Network } from "lucide-react";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useConnectionStore } from "../../stores/connectionStore";
@@ -7,6 +7,7 @@ import { useGitStore } from "../../stores/gitStore";
 import { useServerOverviewStore } from "../../stores/serverOverviewStore";
 import { useForwardStore } from "../../stores/forwardStore";
 import { useSettingsStore } from "../../stores/settingsStore";
+import { isWindowForeground, useWindowActivityStore } from "../../stores/windowActivityStore";
 import { formatBytes, formatSpeedCompact, formatUptime, pingSshServer } from "../../utils/tauriBridge";
 import { getTabKey } from "../../utils/editorCache";
 import { languages } from "@codemirror/language-data";
@@ -33,28 +34,44 @@ export const StatusBar: React.FC<StatusBarProps> = ({ activePath }) => {
   const { editorTabSize, editorWordWrap } = useSettingsStore();
   const activeForwardsCount = forwards.filter((f) => f.active).length;
 
+  const isWindowFocused = useWindowActivityStore((s) => s.isWindowFocused);
+  const isWindowMinimized = useWindowActivityStore((s) => s.isWindowMinimized);
+  const isPageVisible = useWindowActivityStore((s) => s.isPageVisible);
+  const isForeground = isWindowForeground({ isWindowMinimized, isPageVisible });
+
   const [rttMs, setRttMs] = useState<number | null>(null);
+  const lastPingAtRef = useRef<number>(0);
 
   useEffect(() => {
     if (status !== "connected" || !connectedServerId) {
+      lastPingAtRef.current = 0;
       setRttMs(null);
       return;
     }
+    if (!isForeground) {
+      return;
+    }
+
     let cancelled = false;
     const measure = () => {
+      lastPingAtRef.current = Date.now();
       pingSshServer(connectedServerId)
         .then((ms) => {
           if (!cancelled) setRttMs(ms);
         })
         .catch(() => {});
     };
-    measure();
-    const timer = setInterval(measure, 15000);
+
+    const intervalMs = isWindowFocused ? 15000 : 30000;
+    if (!lastPingAtRef.current || Date.now() - lastPingAtRef.current >= intervalMs) {
+      measure();
+    }
+    const timer = setInterval(measure, intervalMs);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [status, connectedServerId]);
+  }, [status, connectedServerId, isForeground, isWindowFocused]);
 
   const activeTab = activeTabKey
     ? tabs.find((t) => getTabKey(t.serverId, t.path) === activeTabKey)
@@ -87,7 +104,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({ activePath }) => {
         <div className="flex items-center gap-1.5 font-medium min-w-0 flex-shrink truncate">
           {status === "connected" && (
             <>
-              <span className="w-2 h-2 rounded-full bg-emerald-300 animate-pulse flex-shrink-0" />
+              <span className="w-2 h-2 rounded-full bg-emerald-300 flex-shrink-0" />
               <Wifi className="w-3.5 h-3.5 text-emerald-200 flex-shrink-0" />
               <button
                 onClick={() => setActiveSidebarTab("servers")}
@@ -220,7 +237,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({ activePath }) => {
           <button
             onClick={() => setIsModalOpen(true)}
             className="flex items-center gap-2.5 px-2 py-0.5 rounded hover:bg-white/10 cursor-pointer transition-colors text-slate-100 hover:text-white font-mono text-[11px] flex-shrink-0"
-            title={`服务器负载概览 (点击查看全景大图)\n---------------------------\nCPU: ${overview.cpu_usage.toFixed(1)}% (${overview.cpu_cores} 核心, 负载: ${overview.load_avg.map((v) => v.toFixed(2)).join(", ")})\n内存: ${formatBytes(overview.mem_used)} / ${formatBytes(overview.mem_total)} (${overview.mem_usage.toFixed(1)}%)\n磁盘: ${formatBytes(overview.disk_used)} / ${formatBytes(overview.disk_total)} (${overview.disk_usage.toFixed(1)}%)\n网络: ↓${formatSpeedCompact(overview.net_rx_speed)}/s ↑${formatSpeedCompact(overview.net_tx_speed)}/s\n运行时间: ${formatUptime(overview.uptime_seconds)}\n---------------------------\n每 5 秒无感采集 · 免持久化存盘`}
+            title={`服务器负载概览 (点击查看全景大图)\n---------------------------\nCPU: ${overview.cpu_usage.toFixed(1)}% (${overview.cpu_cores} 核心, 负载: ${overview.load_avg.map((v) => v.toFixed(2)).join(", ")})\n内存: ${formatBytes(overview.mem_used)} / ${formatBytes(overview.mem_total)} (${overview.mem_usage.toFixed(1)}%)\n磁盘: ${formatBytes(overview.disk_used)} / ${formatBytes(overview.disk_total)} (${overview.disk_usage.toFixed(1)}%)\n网络: ↓${formatSpeedCompact(overview.net_rx_speed)}/s ↑${formatSpeedCompact(overview.net_tx_speed)}/s\n运行时间: ${formatUptime(overview.uptime_seconds)}\n---------------------------\n智能自适应采集（弹窗 5 秒 / 常驻 15 秒 / 后台暂停）· 免持久化存盘`}
           >
             {/* CPU */}
             <div className="flex items-center gap-1">

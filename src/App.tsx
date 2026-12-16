@@ -31,6 +31,7 @@ import { useGitStore } from "./stores/gitStore";
 import { useTransferStore } from "./stores/transferStore";
 import { useSettingsStore, type TerminalCursorStyle } from "./stores/settingsStore";
 import { useForwardStore } from "./stores/forwardStore";
+import { useWindowActivityStore } from "./stores/windowActivityStore";
 import {
   createNewWindow,
   checkUpdate,
@@ -145,6 +146,9 @@ export default function App() {
     let unlistenTerm: (() => void) | null = null;
     let unlistenTransfer: (() => void) | null = null;
     let unlistenClose: (() => void) | null = null;
+    let unlistenFocus: (() => void) | null = null;
+    let unlistenWinResize: (() => void) | null = null;
+    let isMounted = true;
 
     initListener().then((u) => {
       unlistenConn = u;
@@ -190,7 +194,55 @@ export default function App() {
               closeConfirmInFlight = false;
             }
           }).then((unlisten) => {
+            if (!isMounted) {
+              unlisten();
+              return;
+            }
             unlistenClose = unlisten;
+          }).catch(() => {});
+
+          win.isMinimized()
+            .then((minimized) => {
+              if (isMounted) {
+                useWindowActivityStore.getState().setWindowMinimized(minimized);
+              }
+            })
+            .catch(() => {});
+
+          win.onFocusChanged(({ payload: focused }) => {
+            const act = useWindowActivityStore.getState();
+            act.setWindowFocused(focused);
+            if (focused) {
+              win.isMinimized()
+                .then((minimized) => act.setWindowMinimized(minimized))
+                .catch(() => {});
+              void handleResume();
+            }
+          }).then((unlisten) => {
+            if (!isMounted) {
+              unlisten();
+              return;
+            }
+            unlistenFocus = unlisten;
+          }).catch(() => {});
+
+          win.onResized(() => {
+            win.isMinimized()
+              .then((minimized) => {
+                const act = useWindowActivityStore.getState();
+                const wasMinimized = act.isWindowMinimized;
+                act.setWindowMinimized(minimized);
+                if (wasMinimized && !minimized) {
+                  void handleResume();
+                }
+              })
+              .catch(() => {});
+          }).then((unlisten) => {
+            if (!isMounted) {
+              unlisten();
+              return;
+            }
+            unlistenWinResize = unlisten;
           }).catch(() => {});
         })
         .catch(() => {});
@@ -366,14 +418,30 @@ export default function App() {
       }
     };
 
+    const handleWindowFocus = () => {
+      useWindowActivityStore.getState().setWindowFocused(true);
+      void handleResume();
+    };
+
+    const handleWindowBlur = () => {
+      useWindowActivityStore.getState().setWindowFocused(false);
+    };
+
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        handleResume();
+      const visible = document.visibilityState !== "hidden";
+      useWindowActivityStore.getState().setPageVisible(visible);
+      if (visible) {
+        void handleResume();
       }
     };
 
+    useWindowActivityStore
+      .getState()
+      .setPageVisible(typeof document === "undefined" ? true : document.visibilityState !== "hidden");
+
     document.addEventListener("visibilitychange", handleVisibilityChange);
-    window.addEventListener("focus", handleResume);
+    window.addEventListener("focus", handleWindowFocus);
+    window.addEventListener("blur", handleWindowBlur);
 
     // Initialize mobile soft keyboard auto-scroll avoidance engine
     const cleanupKeyboard = initMobileKeyboardAutoScroll();
@@ -390,16 +458,20 @@ export default function App() {
     }, 3000);
 
     return () => {
+      isMounted = false;
       cleanupKeyboard();
       if (unlistenConn) unlistenConn();
       if (unlistenTerm) unlistenTerm();
       if (unlistenTransfer) unlistenTransfer();
       if (unlistenClose) unlistenClose();
+      if (unlistenFocus) unlistenFocus();
+      if (unlistenWinResize) unlistenWinResize();
       window.removeEventListener("resize", handleResize);
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("remora:open-quick-open", handleOpenQuickOpen);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
-      window.removeEventListener("focus", handleResume);
+      window.removeEventListener("focus", handleWindowFocus);
+      window.removeEventListener("blur", handleWindowBlur);
       clearTimeout(timer);
     };
   }, [initFromPreferences, initListener, initTerminalListener, loadRecentProjects, setIsMobile, toggleSidebarTab]);
@@ -533,6 +605,15 @@ export default function App() {
                   type="checkbox"
                   checked={settings.editorTrimTrailingOnSave}
                   onChange={(e) => settings.updateSettings({ editorTrimTrailingOnSave: e.target.checked })}
+                  className="accent-vscode-accent"
+                />
+              </label>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>终端光标闪烁 (Terminal Cursor Blink)</span>
+                <input
+                  type="checkbox"
+                  checked={settings.terminalCursorBlink}
+                  onChange={(e) => settings.updateSettings({ terminalCursorBlink: e.target.checked })}
                   className="accent-vscode-accent"
                 />
               </label>
