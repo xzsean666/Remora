@@ -894,6 +894,27 @@ export async function safeInvoke<T = any>(cmd: string, args?: Record<string, any
           },
         ],
         reviews: [],
+        review_threads: [
+          {
+            id: "PRRT_mock_1",
+            is_resolved: false,
+            is_outdated: false,
+            path: "src/components/Sidebar/Git/PrReviewTab.tsx",
+            line: 2,
+            original_line: 2,
+            diff_side: "RIGHT",
+            comments: [
+              {
+                id: "PRRC_mock_1",
+                database_id: 1001,
+                author_login: isSelf ? "teammate-dev" : "demo-user",
+                body: "这里建议补充空态与加载态边界处理。",
+                created_at: new Date(Date.now() - 15 * 60 * 1000).toISOString(),
+                url: `https://github.com/xzsean666/Remora/pull/${num}#discussion_r1001`,
+              },
+            ],
+          },
+        ],
         diff_patch: `diff --git a/src/components/Sidebar/Git/PrReviewTab.tsx b/src/components/Sidebar/Git/PrReviewTab.tsx
 new file mode 100644
 --- /dev/null
@@ -933,6 +954,31 @@ diff --git a/src/services/aiPrService.ts b/src/services/aiPrService.ts
         },
       };
       return mockReview as unknown as T;
+    }
+    case "gh_resolve_pr_review_thread": {
+      const threadId = (args?.threadId as string) || "PRRT_mock_1";
+      const resolved = Boolean(args?.resolved);
+      const mockResolved: GitPrResolveThreadResult = {
+        thread_id: threadId,
+        is_resolved: resolved,
+      };
+      return mockResolved as unknown as T;
+    }
+    case "gh_reply_pr_review_thread": {
+      const threadId = (args?.threadId as string) || "PRRT_mock_1";
+      const body = String(args?.body || "");
+      const mockReply: GitPrReplyThreadResult = {
+        thread_id: threadId,
+        comment: {
+          id: `PRRC_mock_${Date.now()}`,
+          database_id: Date.now(),
+          author_login: "demo-user",
+          body,
+          created_at: new Date().toISOString(),
+          url: "",
+        },
+      };
+      return mockReply as unknown as T;
     }
     case "gh_merge_pr": {
       const num = (args?.prNumber as number) || 102;
@@ -1505,6 +1551,43 @@ export interface GitPrCommitItem {
   author_login: string;
 }
 
+export interface GitPrReviewThreadComment {
+  id: string;
+  database_id?: number | null;
+  author_login: string;
+  body: string;
+  created_at: string;
+  url: string;
+}
+
+export interface GitPrReviewThread {
+  id: string;
+  is_resolved: boolean;
+  is_outdated: boolean;
+  path: string;
+  line?: number | null;
+  original_line?: number | null;
+  diff_side: "LEFT" | "RIGHT" | string;
+  comments: GitPrReviewThreadComment[];
+}
+
+export interface GitPrInlineCommentInput {
+  path: string;
+  line: number;
+  side?: "LEFT" | "RIGHT";
+  body: string;
+}
+
+export interface GitPrResolveThreadResult {
+  thread_id: string;
+  is_resolved: boolean;
+}
+
+export interface GitPrReplyThreadResult {
+  thread_id: string;
+  comment: GitPrReviewThreadComment;
+}
+
 export interface GitPrDetailResult {
   summary: GitOpenPrSummary;
   body: string;
@@ -1512,6 +1595,7 @@ export interface GitPrDetailResult {
   files: GitPrChangedFile[];
   commits: GitPrCommitItem[];
   reviews: GitPrReviewItem[];
+  review_threads: GitPrReviewThread[];
   diff_patch: string;
   diff_truncated: boolean;
   error?: string | null;
@@ -1563,12 +1647,42 @@ export async function ghSubmitPrReview(params: {
   prNumber: number;
   event: PrReviewEvent;
   body: string;
+  comments?: GitPrInlineCommentInput[];
 }): Promise<GitPrReviewSubmitResult> {
   return await safeInvoke<GitPrReviewSubmitResult>("gh_submit_pr_review", {
     serverId: params.serverId,
     repoPath: params.repoPath,
     prNumber: params.prNumber,
     event: params.event,
+    body: params.body,
+    comments: params.comments ?? [],
+  });
+}
+
+export async function ghResolvePrReviewThread(params: {
+  serverId: string;
+  repoPath: string;
+  threadId: string;
+  resolved: boolean;
+}): Promise<GitPrResolveThreadResult> {
+  return await safeInvoke<GitPrResolveThreadResult>("gh_resolve_pr_review_thread", {
+    serverId: params.serverId,
+    repoPath: params.repoPath,
+    threadId: params.threadId,
+    resolved: params.resolved,
+  });
+}
+
+export async function ghReplyPrReviewThread(params: {
+  serverId: string;
+  repoPath: string;
+  threadId: string;
+  body: string;
+}): Promise<GitPrReplyThreadResult> {
+  return await safeInvoke<GitPrReplyThreadResult>("gh_reply_pr_review_thread", {
+    serverId: params.serverId,
+    repoPath: params.repoPath,
+    threadId: params.threadId,
     body: params.body,
   });
 }

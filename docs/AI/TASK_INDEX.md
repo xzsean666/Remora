@@ -102,20 +102,23 @@
 | **TASK-091** | Source Control 新增当前分支拉取、Fetch Origin 与指定分支合并（冲突自动回滚及冲突定位提示） | TASK-045, TASK-060, TASK-073, TASK-086, TASK-087 | **DONE** | `docs/AI/tasks/TASK-091.md` |
 | **TASK-092** | PR 弹窗新增 Open PRs 评审 Tab、AI 致命错误门禁拦截、Approve 评语生成与合并支持 | TASK-086, TASK-087, TASK-088, TASK-090 | **DONE** | `docs/AI/tasks/TASK-092.md` |
 | **TASK-093** | 桌面端低功耗与 Linux WebKitGTK 待机/多窗口 CPU 占用深度优化（移除常驻脉冲动画、最小化/失焦感知暂停、按需光标闪烁与自适应轮询） | TASK-056, TASK-085, TASK-092 | **DONE** | `docs/AI/tasks/TASK-093.md` |
+| **TASK-094** | Open PRs 评审工作台全面增强（已 Approve 状态锁、底部 Merge、结构化详尽评语、加强审计与行内评论/Resolve） | TASK-092 | **DONE** | `docs/AI/tasks/TASK-094.md` |
 
 ---
 
 ## 2. 任务状态统计
 
-- **已完成 (DONE)**: 93
+- **已完成 (DONE)**: 94
 - **进行中 (IN_PROGRESS)**: 0
 - **待处理 (TODO)**: 0
 - **阻塞中 (BLOCKED)**: 0
-- **总任务数**: 93
+- **总任务数**: 94
 
 ---
 
 ## 3. 项目执行总结
+
+- **TASK-094** 圆满完成：Open PRs 评审工作台全面增强。核心落地：1) `PrReviewTab.tsx` 在 `isAlreadyApprovedByViewer` 为真时禁用底部 `Approve` 按钮并展示 `已 Approve`，同时在底部 sticky Footer 同步提供 Merge 策略、删源分支与 `Merge PR` 按钮；2) `aiPrService.ts` 升级 `generatePrReview` 为结构化分条详尽 Markdown 输出，新增 `splitReviewDiffIntoBatches` 与 `deepAudit` 多轮分批审计 + 汇总精炼（严格保持 `BLOCK` 单调性），新增 `parseUnifiedDiffLines` 精确解析新旧行号；3) Rust 后端 (`git_pr.rs`, `lib.rs`) 在 `gh_get_pr_detail` 中补充 `gh api graphql` 拉取 `reviewThreads`，扩展 `gh_submit_pr_review` 支持行内评论列表，新增 `gh_resolve_pr_review_thread` 与 `gh_reply_pr_review_thread`；4) 前端支持讨论串概览过滤定位、行内回复/Resolve/Reopen 及悬停代码行添加待提交批注或立即行内评论；5) `cargo test`（91 单元 + 1 E2E）、`pnpm test`（5 文件 47 用例）、`pnpm exec tsc --noEmit` 与 `pnpm build` 全部通过。
 
 - **TASK-093** 圆满完成：桌面端低功耗与 Linux WebKitGTK 待机/多窗口 CPU 占用深度优化。核心落地：1) 新增 `windowActivityStore.ts`，在 `App.tsx` 接入 Tauri `onFocusChanged` / `onResized` (`isMinimized()`) 与 DOM `focus`/`blur`/`visibilitychange`，窗口最小化/隐藏时在 `:root` 挂载 `data-window-background="true"` 配合 `index.css` 暂停 CSS 动画；2) 清除 `StatusBar.tsx`、`PortForwardPanel.tsx`、`MobileOverviewBar.tsx` 与 `ServerOverviewModal.tsx` 中已连接/活跃态的常驻 `animate-pulse` / `animate-ping`，避免 WebKitGTK 60fps 空转合成；3) `serverOverviewStore.ts` 与 `StatusBar` RTT 测速改为自适应调度（弹窗 5s / 前台聚焦 15s / 未聚焦 30s / 最小化或隐藏暂停并在恢复时即时补刷）；4) `settingsStore.ts` 新增 `terminalCursorBlink`（默认开启并在设置栏提供开关），`XtermView.tsx` 仅在窗口聚焦、非最小化且当前激活终端 Tab 时闪烁光标；5) `pnpm test`（5 文件 45 用例）、`pnpm exec tsc --noEmit` 与 `pnpm build` 全部通过。
 

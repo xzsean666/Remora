@@ -29,6 +29,128 @@ export interface ParsedPrFileDiff {
   patch: string;
 }
 
+export interface ParsedDiffLine {
+  rawLine: string;
+  kind: "header" | "hunk" | "add" | "del" | "ctx" | "meta";
+  oldNum: number | null;
+  newNum: number | null;
+  side: "LEFT" | "RIGHT" | null;
+  targetLine: number | null;
+}
+
+/**
+ * Parses a single file's unified diff patch into lines with accurate old/new line numbers
+ * and GitHub inline review side (`LEFT` for deletions, `RIGHT` for additions/context).
+ */
+export function parseUnifiedDiffLines(patch: string): ParsedDiffLine[] {
+  if (!patch) return [];
+  const rawLines = patch.replace(/\r\n?/g, "\n").split("\n");
+  const result: ParsedDiffLine[] = [];
+  let oldLine = 0;
+  let newLine = 0;
+  let inHunk = false;
+
+  for (const rawLine of rawLines) {
+    if (
+      rawLine.startsWith("diff --git") ||
+      rawLine.startsWith("index ") ||
+      rawLine.startsWith("new file mode") ||
+      rawLine.startsWith("deleted file mode") ||
+      rawLine.startsWith("similarity index") ||
+      rawLine.startsWith("rename from") ||
+      rawLine.startsWith("rename to") ||
+      rawLine.startsWith("--- ") ||
+      rawLine.startsWith("+++ ")
+    ) {
+      inHunk = false;
+      result.push({
+        rawLine,
+        kind: "header",
+        oldNum: null,
+        newNum: null,
+        side: null,
+        targetLine: null,
+      });
+      continue;
+    }
+
+    const hunkMatch = rawLine.match(/^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/);
+    if (hunkMatch) {
+      oldLine = parseInt(hunkMatch[1], 10);
+      newLine = parseInt(hunkMatch[2], 10);
+      inHunk = true;
+      result.push({
+        rawLine,
+        kind: "hunk",
+        oldNum: null,
+        newNum: null,
+        side: null,
+        targetLine: null,
+      });
+      continue;
+    }
+
+    if (!inHunk) {
+      result.push({
+        rawLine,
+        kind: "meta",
+        oldNum: null,
+        newNum: null,
+        side: null,
+        targetLine: null,
+      });
+      continue;
+    }
+
+    if (rawLine.startsWith("\\")) {
+      result.push({
+        rawLine,
+        kind: "meta",
+        oldNum: null,
+        newNum: null,
+        side: null,
+        targetLine: null,
+      });
+      continue;
+    }
+
+    if (rawLine.startsWith("+")) {
+      const curNew = newLine++;
+      result.push({
+        rawLine,
+        kind: "add",
+        oldNum: null,
+        newNum: curNew,
+        side: "RIGHT",
+        targetLine: curNew,
+      });
+    } else if (rawLine.startsWith("-")) {
+      const curOld = oldLine++;
+      result.push({
+        rawLine,
+        kind: "del",
+        oldNum: curOld,
+        newNum: null,
+        side: "LEFT",
+        targetLine: curOld,
+      });
+    } else {
+      const curOld = oldLine++;
+      const curNew = newLine++;
+      result.push({
+        rawLine,
+        kind: "ctx",
+        oldNum: curOld,
+        newNum: curNew,
+        side: "RIGHT",
+        targetLine: curNew,
+      });
+    }
+  }
+
+  return result;
+}
+
 function stripThinkAndFence(raw: string): string {
   let text = raw.replace(/\r\n?/g, "\n");
   text = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
@@ -426,25 +548,173 @@ export function parseAiPrReviewResponse(rawContent: string): GeneratedPrReview {
   };
 }
 
+export interface PrReviewBatch {
+  batchIndex: number;
+  totalBatches: number;
+  files: string[];
+  diffText: string;
+}
+
+export interface PrReviewBatchSplitResult {
+  batches: PrReviewBatch[];
+  skippedFiles: string[];
+}
+
+export interface PrReviewProgress {
+  stage: "batch" | "synthesizing";
+  current: number;
+  total: number;
+  files: string[];
+}
+
 /**
- * Generates an AI code review verdict (with fatal-error blocking), local summary, and editable review message.
+ * Splits a PR's code diffs into bounded multi-pass batches so large multi-file PRs
+ * can be audited thoroughly without exceeding context limits or diluting model attention.
  */
-export async function generatePrReview(
+export function splitReviewDiffIntoBatches(
   detail: GitPrDetailResult,
-  options: GenerateCommitOptions & { reviewerNote?: string } = {}
-): Promise<GeneratedPrReview> {
-  const language = options.language || getSavedCommitLang();
-  const hasDiff = Boolean(detail.diff_patch.trim() || detail.files.length > 0);
-  if (!hasDiff) {
-    throw new Error("当前 PR 暂无可审查的代码差异");
+  maxCharsPerBatch: number = 9000,
+  maxFilesPerBatch: number = 4
+): PrReviewBatchSplitResult {
+  const safeMaxChars = Math.max(2000, maxCharsPerBatch);
+  const safeMaxFiles = Math.max(1, maxFilesPerBatch);
+  const sections = splitUnifiedDiffByFile(detail.diff_patch);
+
+  if (sections.length === 0) {
+    const raw = (detail.diff_patch || "").trim();
+    if (!raw) return { batches: [], skippedFiles: [] };
+    return {
+      batches: [
+        {
+          batchIndex: 1,
+          totalBatches: 1,
+          files: detail.files.map((f) => f.path).slice(0, 10),
+          diffText: raw.slice(0, safeMaxChars),
+        },
+      ],
+      skippedFiles: [],
+    };
   }
 
+  const codeSections: ParsedPrFileDiff[] = [];
+  const skippedFiles: string[] = [];
+  for (const sec of sections) {
+    if (isNoisyDiffFile(sec.path)) {
+      skippedFiles.push(sec.path);
+    } else {
+      codeSections.push(sec);
+    }
+  }
+
+  const targetSections = codeSections.length > 0 ? codeSections : sections;
+  const expandedChunks: ParsedPrFileDiff[] = [];
+
+  for (const sec of targetSections) {
+    if (sec.patch.length <= safeMaxChars) {
+      expandedChunks.push(sec);
+      continue;
+    }
+
+    // Split oversized single-file diff along @@ hunk boundaries while keeping file header context
+    const hunkParts = sec.patch.split(/(?=^@@ )/m);
+    const header = hunkParts[0]?.startsWith("diff --git") ? hunkParts[0] : "";
+    const hunks = header ? hunkParts.slice(1) : hunkParts;
+
+    if (hunks.length <= 1) {
+      expandedChunks.push({
+        path: sec.path,
+        patch: `${sec.patch.slice(0, safeMaxChars)}\n... [file diff truncated at ${safeMaxChars} chars]`,
+      });
+      continue;
+    }
+
+    let currentChunk = header;
+    let partIndex = 1;
+    for (const hunk of hunks) {
+      const candidate = currentChunk ? `${currentChunk}${hunk}` : hunk;
+      if (candidate.length > safeMaxChars && currentChunk !== header) {
+        expandedChunks.push({
+          path: `${sec.path} (part ${partIndex})`,
+          patch: currentChunk.trimEnd(),
+        });
+        partIndex += 1;
+        currentChunk = `${header}${hunk}`;
+      } else {
+        currentChunk = candidate;
+      }
+      if (currentChunk.length > safeMaxChars) {
+        expandedChunks.push({
+          path: `${sec.path} (part ${partIndex})`,
+          patch: `${currentChunk.slice(0, safeMaxChars)}\n... [hunk truncated at ${safeMaxChars} chars]`,
+        });
+        partIndex += 1;
+        currentChunk = header;
+      }
+    }
+    if (currentChunk && currentChunk !== header) {
+      expandedChunks.push({
+        path: partIndex > 1 ? `${sec.path} (part ${partIndex})` : sec.path,
+        patch: currentChunk.trimEnd(),
+      });
+    }
+  }
+
+  const rawBatches: Array<{ files: string[]; parts: string[]; chars: number }> = [];
+  let active = { files: [] as string[], parts: [] as string[], chars: 0 };
+
+  for (const chunk of expandedChunks) {
+    const chunkLen = chunk.patch.length;
+    const exceedsChars = active.parts.length > 0 && active.chars + chunkLen + 2 > safeMaxChars;
+    const exceedsCount = active.parts.length >= safeMaxFiles;
+    if (exceedsChars || exceedsCount) {
+      rawBatches.push(active);
+      active = { files: [], parts: [], chars: 0 };
+    }
+    active.files.push(chunk.path);
+    active.parts.push(chunk.patch);
+    active.chars += chunkLen + 2;
+  }
+  if (active.parts.length > 0) {
+    rawBatches.push(active);
+  }
+
+  const totalBatches = rawBatches.length;
+  return {
+    batches: rawBatches.map((b, idx) => ({
+      batchIndex: idx + 1,
+      totalBatches,
+      files: b.files,
+      diffText: b.parts.join("\n\n"),
+    })),
+    skippedFiles,
+  };
+}
+
+function buildReviewSystemPrompt(language: "en" | "zh", isBatchPass: boolean): string {
   const langRule =
     language === "zh"
-      ? "Write ===SUMMARY===, ===FINDINGS===, and ===MESSAGE=== in concise Chinese (简体中文)."
-      : "Write ===SUMMARY===, ===FINDINGS===, and ===MESSAGE=== in concise English.";
+      ? `Write ===SUMMARY===, ===FINDINGS===, and ===MESSAGE=== in clear, detailed Chinese (简体中文).
+For ===MESSAGE=== (the GitHub PR review comment), MUST use structured GitHub-Flavored Markdown with clear headings and itemized bullet/numbered lists (NOT a plain 1-sentence note):
+### 审查结论
+- <总体评价与建议结论>
+### 改动要点
+- \`<file/path>\`: <该文件/模块的核心改动说明>
+### 详细检查与建议
+1. **[通过 / 建议 / 阻断]** \`<file/path>\` — <逐条详细说明：如发现问题请给出具体符号/位置、原因与修改建议；如无问题请逐条列出已核查的关键维度如边界条件、错误处理、并发/状态与测试覆盖>`
+      : `Write ===SUMMARY===, ===FINDINGS===, and ===MESSAGE=== in clear, detailed English.
+For ===MESSAGE=== (the GitHub PR review comment), MUST use structured GitHub-Flavored Markdown with clear headings and itemized bullet/numbered lists (NOT a plain 1-sentence note):
+### Review Verdict
+- <Overall assessment and approval/change-request stance>
+### Key Changes Reviewed
+- \`<file/path>\`: <Concrete summary of changes in this file/module>
+### Detailed Findings & Suggestions
+1. **[OK / Suggestion / Blocking]** \`<file/path>\` — <Item-by-item notes: for issues, cite the exact file/symbol, root cause, and concrete fix; if clean, itemize verified aspects such as edge-case guards, error handling, state/type contracts, and tests>`;
 
-  const systemPrompt = `You are a careful senior code reviewer auditing a GitHub Pull Request before approval.
+  const scopeHint = isBatchPass
+    ? "\nThis is a focused batch audit covering a subset of files in a larger PR. Inspect every changed line in this batch carefully and cite exact file paths and symbols."
+    : "";
+
+  return `You are a careful senior code reviewer auditing a GitHub Pull Request before approval.${scopeHint}
 Analyze ONLY the provided PR metadata, changed files, and unified diff, then output strictly using the four markers: ===VERDICT===, ===SUMMARY===, ===FINDINGS===, ===MESSAGE===.
 
 Verdict criteria (be strict on real fatal bugs, NEVER invent problems that do not exist in the diff):
@@ -458,18 +728,43 @@ Verdict criteria (be strict on real fatal bugs, NEVER invent problems that do no
 
 Rules:
 1. ===VERDICT=== must be a single word: PASS, WARN, or BLOCK.
-2. ===SUMMARY=== is a private 2-3 bullet overview for the human reviewer summarizing what the PR changes.
-3. ===FINDINGS===: if WARN or BLOCK, list concrete issues referencing exact file paths and symbols seen in the diff; if PASS, output NONE.
-4. ===MESSAGE=== is the comment to post on GitHub:
-   - If PASS or WARN: write a concise, natural, human-friendly approval message (1-3 sentences) referencing the actual change (and mentioning any minor suggestion gently if WARN).
-   - If BLOCK: write a polite, specific change-request comment explaining the exact blocking issue(s) to fix before approval.
+2. ===SUMMARY=== is a private 2-4 bullet overview for the human reviewer summarizing what the inspected diff changes.
+3. ===FINDINGS===: if WARN or BLOCK, list concrete issues item-by-item referencing exact file paths and symbols seen in the diff; if PASS, output NONE.
+4. ===MESSAGE=== is the formatted Markdown review comment to post on GitHub:
+   - Make it well-structured, thorough, and itemized (one point per file/concern) so the PR author gets clear, actionable feedback.
+   - If BLOCK or WARN, clearly mark each blocking/suggested item with file path, cause, and recommended fix.
 5. ${langRule}
 6. Output ONLY the four marker sections without wrapping the entire response in code fences.`;
+}
+
+function verdictRank(v: PrReviewVerdict): number {
+  if (v === "BLOCK") return 2;
+  if (v === "WARN") return 1;
+  return 0;
+}
+
+/**
+ * Generates an AI code review verdict (with fatal-error blocking), local summary, and editable review message.
+ * Supports optional multi-pass `deepAudit` chunking for large multi-file PRs.
+ */
+export async function generatePrReview(
+  detail: GitPrDetailResult,
+  options: GenerateCommitOptions & {
+    reviewerNote?: string;
+    deepAudit?: boolean;
+    onProgress?: (progress: PrReviewProgress) => void;
+  } = {}
+): Promise<GeneratedPrReview> {
+  const language = options.language || getSavedCommitLang();
+  const hasDiff = Boolean(detail.diff_patch.trim() || detail.files.length > 0);
+  if (!hasDiff) {
+    throw new Error("当前 PR 暂无可审查的代码差异");
+  }
 
   const fileListText =
     detail.files.length > 0
       ? detail.files
-          .slice(0, 40)
+          .slice(0, 60)
           .map((f) => `- ${f.path} (+${f.additions} -${f.deletions})`)
           .join("\n")
       : "(No file list)";
@@ -477,7 +772,7 @@ Rules:
   const commitText =
     detail.commits.length > 0
       ? detail.commits
-          .slice(0, 20)
+          .slice(0, 25)
           .map((c) => `- ${c.short_oid} ${c.message_headline}`)
           .join("\n")
       : "(No commits listed)";
@@ -486,10 +781,16 @@ Rules:
     ? `\nReviewer focus note: ${options.reviewerNote.trim()}\n`
     : "";
 
-  const userPrompt = `PR #${detail.summary.number}: ${detail.summary.title}
+  const runSinglePass = async (
+    diffText: string,
+    isBatchPass: boolean,
+    batchHeader: string = ""
+  ): Promise<GeneratedPrReview> => {
+    const systemPrompt = buildReviewSystemPrompt(language, isBatchPass);
+    const userPrompt = `PR #${detail.summary.number}: ${detail.summary.title}
 Author: ${detail.summary.author_login} | Branch: ${detail.summary.head_ref} -> ${detail.summary.base_ref}
 Changed stats: +${detail.summary.additions} -${detail.summary.deletions} across ${detail.summary.changed_files} file(s)
-${noteLine}
+${noteLine}${batchHeader}
 PR Description:
 ${(detail.body || "(empty)").slice(0, 2000)}
 
@@ -500,23 +801,129 @@ Commits:
 ${commitText}
 
 Code Diff (Primary source of truth):
-${buildPrioritizedReviewDiff(detail)}
+${diffText}
 
 Respond strictly with ===VERDICT===, ===SUMMARY===, ===FINDINGS===, and ===MESSAGE=== now:`;
 
-  const res = await requestAiChatCompletion(
-    [
-      { role: "system", content: systemPrompt },
-      { role: "user", content: userPrompt },
-    ],
-    {
-      apiKey: options.apiKey,
-      baseUrl: options.baseUrl,
-      model: options.model,
-      maxTokens: 1200,
-      temperature: 0.15,
-    }
-  );
+    const res = await requestAiChatCompletion(
+      [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+      {
+        apiKey: options.apiKey,
+        baseUrl: options.baseUrl,
+        model: options.model,
+        maxTokens: 2000,
+        temperature: 0.15,
+      }
+    );
 
-  return parseAiPrReviewResponse(res.rawText);
+    return parseAiPrReviewResponse(res.rawText);
+  };
+
+  if (options.deepAudit) {
+    const { batches, skippedFiles } = splitReviewDiffIntoBatches(detail);
+    if (batches.length > 1) {
+      const batchReviews: Array<{ batch: PrReviewBatch; review: GeneratedPrReview }> = [];
+      for (const batch of batches) {
+        options.onProgress?.({
+          stage: "batch",
+          current: batch.batchIndex,
+          total: batch.totalBatches,
+          files: batch.files,
+        });
+        const skippedNote =
+          skippedFiles.length > 0 && batch.batchIndex === 1
+            ? `\n[Skipped lock/minified files (${skippedFiles.length}): ${skippedFiles.join(", ")}]`
+            : "";
+        const batchHeader = `\n[Deep Audit Batch ${batch.batchIndex}/${batch.totalBatches} — Files: ${batch.files.join(", ")}]\n`;
+        const review = await runSinglePass(`${batch.diffText}${skippedNote}`, true, batchHeader);
+        batchReviews.push({ batch, review });
+      }
+
+      options.onProgress?.({
+        stage: "synthesizing",
+        current: batches.length,
+        total: batches.length,
+        files: [],
+      });
+
+      let worstVerdict: PrReviewVerdict = "PASS";
+      const allFindings: string[] = [];
+      const seenFindings = new Set<string>();
+      const batchReportText = batchReviews
+        .map(({ batch, review }) => {
+          if (verdictRank(review.verdict) > verdictRank(worstVerdict)) {
+            worstVerdict = review.verdict;
+          }
+          for (const f of review.findings) {
+            const norm = f.trim();
+            if (norm && !seenFindings.has(norm)) {
+              seenFindings.add(norm);
+              allFindings.push(norm);
+            }
+          }
+          const findingsText =
+            review.findings.length > 0
+              ? review.findings.map((f) => `  - ${f}`).join("\n")
+              : "  - NONE";
+          return `Batch ${batch.batchIndex}/${batch.totalBatches} (${batch.files.join(", ")}) -> VERDICT: ${review.verdict}\nSummary:\n${review.summary || "(none)"}\nFindings:\n${findingsText}`;
+        })
+        .join("\n\n---\n\n");
+
+      const synthSystemPrompt = buildReviewSystemPrompt(language, false);
+      const synthUserPrompt = `You previously completed ${batches.length} focused batch audits on PR #${detail.summary.number} (${detail.summary.title}, ${detail.summary.head_ref} -> ${detail.summary.base_ref}).
+Synthesize ALL batch audit reports below into one cohesive, deduplicated final review without inventing new issues.
+Overall worst batch verdict detected: ${worstVerdict}.
+${noteLine}
+Batch Audit Reports:
+${batchReportText.slice(0, 14000)}
+
+Produce the final unified ===VERDICT===, ===SUMMARY===, ===FINDINGS===, and detailed itemized Markdown ===MESSAGE=== now:`;
+
+      const synthRes = await requestAiChatCompletion(
+        [
+          { role: "system", content: synthSystemPrompt },
+          { role: "user", content: synthUserPrompt },
+        ],
+        {
+          apiKey: options.apiKey,
+          baseUrl: options.baseUrl,
+          model: options.model,
+          maxTokens: 2200,
+          temperature: 0.15,
+        }
+      );
+
+      const finalReview = parseAiPrReviewResponse(synthRes.rawText);
+      // Enforce strict safety monotonic guarantee: synthesis cannot downgrade a batch BLOCK/WARN
+      const finalVerdict =
+        verdictRank(worstVerdict) > verdictRank(finalReview.verdict)
+          ? worstVerdict
+          : finalReview.verdict;
+      const mergedFindings = [...finalReview.findings];
+      for (const f of allFindings) {
+        if (!mergedFindings.some((existing) => existing.trim() === f)) {
+          mergedFindings.push(f);
+        }
+      }
+
+      return {
+        verdict: finalVerdict,
+        summary: finalReview.summary,
+        findings: mergedFindings,
+        message: finalReview.message,
+      };
+    } else if (batches.length === 1) {
+      options.onProgress?.({
+        stage: "batch",
+        current: 1,
+        total: 1,
+        files: batches[0].files,
+      });
+    }
+  }
+
+  return runSinglePass(buildPrioritizedReviewDiff(detail), false);
 }

@@ -25,6 +25,9 @@ import {
   GitOpenPrSummary,
   GitOpenPrListResult,
   GitPrDetailResult,
+  GitPrInlineCommentInput,
+  GitPrResolveThreadResult,
+  GitPrReplyThreadResult,
   PrReviewEvent,
   GitPrReviewSubmitResult,
   PrMergeMethod,
@@ -32,6 +35,8 @@ import {
   ghListOpenPrs,
   ghGetPrDetail,
   ghSubmitPrReview,
+  ghResolvePrReviewThread,
+  ghReplyPrReviewThread,
   ghMergePr,
   GitWorkflowsOverviewResult,
   GitWorkflowRunInfo,
@@ -231,7 +236,20 @@ interface GitState {
     prNumber: number;
     event: PrReviewEvent;
     body: string;
+    comments?: GitPrInlineCommentInput[];
   }) => Promise<GitPrReviewSubmitResult>;
+  resolvePrReviewThread: (params: {
+    serverId: string;
+    repoPath: string;
+    threadId: string;
+    resolved: boolean;
+  }) => Promise<GitPrResolveThreadResult>;
+  replyPrReviewThread: (params: {
+    serverId: string;
+    repoPath: string;
+    threadId: string;
+    body: string;
+  }) => Promise<GitPrReplyThreadResult>;
   mergePr: (params: {
     serverId: string;
     repoPath: string;
@@ -1205,6 +1223,40 @@ export const useGitStore = create<GitState>((set, get) => ({
     } finally {
       set({ prReviewSubmitting: false });
     }
+  },
+
+  resolvePrReviewThread: async (params) => {
+    const res = await ghResolvePrReviewThread(params);
+    set((state) => {
+      if (!state.prDetail) return state;
+      return {
+        prDetail: {
+          ...state.prDetail,
+          review_threads: state.prDetail.review_threads.map((t) =>
+            t.id === res.thread_id ? { ...t, is_resolved: res.is_resolved } : t
+          ),
+        },
+      };
+    });
+    return res;
+  },
+
+  replyPrReviewThread: async (params) => {
+    const res = await ghReplyPrReviewThread(params);
+    set((state) => {
+      if (!state.prDetail) return state;
+      return {
+        prDetail: {
+          ...state.prDetail,
+          review_threads: state.prDetail.review_threads.map((t) =>
+            t.id === res.thread_id
+              ? { ...t, comments: [...t.comments, res.comment] }
+              : t
+          ),
+        },
+      };
+    });
+    return res;
   },
 
   mergePr: async (params) => {

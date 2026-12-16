@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
 import {
@@ -21,13 +21,18 @@ import {
   Loader2,
   Lock,
   MessageSquare,
+  MessageSquarePlus,
   Pencil,
+  RotateCcw,
   Search,
+  Send,
   Settings,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Trash2,
   User,
+  X,
   XCircle,
 } from "lucide-react";
 import { useGitStore } from "../../../stores/gitStore";
@@ -35,12 +40,17 @@ import {
   detectDeterministicPrRisks,
   generatePrReview,
   GeneratedPrReview,
+  parseUnifiedDiffLines,
+  PrReviewProgress,
+  splitReviewDiffIntoBatches,
   splitUnifiedDiffByFile,
 } from "../../../services/aiPrService";
 import {
   formatErrorMessage,
   GitOpenPrSummary,
+  GitPrInlineCommentInput,
   GitPrMergeResult,
+  GitPrReviewThread,
   PrMergeMethod,
   PrReviewEvent,
 } from "../../../utils/tauriBridge";
@@ -57,6 +67,181 @@ type PrFilterMode = "all" | "to_review" | "mine";
 
 const reviewMarkdown = new Marked({ breaks: true, gfm: true });
 const MERGE_METHOD_STORAGE_KEY = "remora_pr_merge_method_v1";
+
+const MARKDOWN_PROSE_CLASSES =
+  "select-text text-xs text-vscode-textBright leading-relaxed [&_h1]:text-sm [&_h1]:font-bold [&_h1]:text-white [&_h1]:mt-2 [&_h1]:mb-1 [&_h2]:text-xs [&_h2]:font-semibold [&_h2]:text-white [&_h2]:mt-2 [&_h2]:mb-1 [&_h3]:text-xs [&_h3]:font-semibold [&_h3]:text-emerald-200 [&_h3]:mt-2 [&_h3]:mb-1 [&_p]:my-1 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-1 [&_li]:my-0.5 [&_code]:bg-[#252526] [&_code]:px-1 [&_code]:py-0.2 [&_code]:rounded [&_code]:text-[11px] [&_code]:text-amber-200 [&_pre]:bg-[#0e0e10] [&_pre]:p-2 [&_pre]:rounded [&_pre]:overflow-x-auto [&_pre]:my-1.5 [&_blockquote]:border-l-2 [&_blockquote]:border-vscode-border [&_blockquote]:pl-2.5 [&_blockquote]:text-vscode-textMuted [&_strong]:text-white [&_a]:text-sky-400 [&_a]:underline";
+
+interface PendingInlineComment extends GitPrInlineCommentInput {
+  id: string;
+  side: "LEFT" | "RIGHT";
+}
+
+function renderSafeMarkdownHtml(md: string): string {
+  const raw = reviewMarkdown.parse(md || "") as string;
+  return DOMPurify.sanitize(raw);
+}
+
+interface ReviewThreadCardProps {
+  thread: GitPrReviewThread;
+  resolving: boolean;
+  replying: boolean;
+  replyDraft: string;
+  onReplyDraftChange: (val: string) => void;
+  onToggleResolve: (thread: GitPrReviewThread) => void;
+  onSendReply: (thread: GitPrReviewThread, alsoResolve: boolean) => void;
+  onOpenExternalUrl: (url: string) => void;
+}
+
+const ReviewThreadCard: React.FC<ReviewThreadCardProps> = ({
+  thread,
+  resolving,
+  replying,
+  replyDraft,
+  onReplyDraftChange,
+  onToggleResolve,
+  onSendReply,
+  onOpenExternalUrl,
+}) => {
+  const lineLabel = thread.line ?? thread.original_line;
+  const sideTag = thread.diff_side === "LEFT" ? "旧行" : "新行";
+  const busy = resolving || replying;
+
+  return (
+    <div
+      className={`my-1.5 mx-2 rounded-lg border text-[11px] font-sans overflow-hidden ${
+        thread.is_resolved
+          ? "bg-[#161b18] border-emerald-800/50"
+          : "bg-[#1e1a16] border-amber-700/60"
+      }`}
+    >
+      {/* Thread Header */}
+      <div
+        className={`px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 border-b ${
+          thread.is_resolved
+            ? "bg-emerald-950/30 border-emerald-800/40"
+            : "bg-amber-950/35 border-amber-800/40"
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          {thread.is_resolved ? (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-700/60 text-emerald-300 text-[10px] font-medium">
+              <CheckCircle2 className="w-2.5 h-2.5" />
+              <span>已解决 (Resolved)</span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-950/80 border border-amber-600/70 text-amber-200 text-[10px] font-medium">
+              <AlertCircle className="w-2.5 h-2.5" />
+              <span>待解决 (Unresolved)</span>
+            </span>
+          )}
+          <span className="font-mono text-[10.5px] text-sky-300 truncate">
+            {thread.path}
+            {lineLabel ? `:${lineLabel}` : ""}
+          </span>
+          <span className="text-[10px] text-vscode-textMuted">({sideTag})</span>
+          {thread.is_outdated && (
+            <span className="px-1 py-0.2 rounded bg-[#2a2a2e] text-vscode-textMuted text-[9.5px]">
+              Outdated
+            </span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onToggleResolve(thread)}
+          disabled={busy}
+          className={`px-2 py-0.5 rounded text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+            thread.is_resolved
+              ? "bg-[#262629] hover:bg-[#323236] border border-vscode-border/70 text-vscode-textBright"
+              : "bg-emerald-700 hover:bg-emerald-600 text-white"
+          }`}
+          title={thread.is_resolved ? "重新打开此讨论" : "标记为已解决 (Resolve conversation)"}
+        >
+          {resolving ? (
+            <Loader2 className="w-3 h-3 animate-spin" />
+          ) : thread.is_resolved ? (
+            <RotateCcw className="w-3 h-3" />
+          ) : (
+            <Check className="w-3 h-3" />
+          )}
+          <span>{thread.is_resolved ? "Reopen" : "Resolve"}</span>
+        </button>
+      </div>
+
+      {/* Thread Comments */}
+      <div className="divide-y divide-vscode-border/30">
+        {thread.comments.map((cm) => (
+          <div key={cm.id} className="px-2.5 py-2 space-y-1">
+            <div className="flex items-center justify-between gap-2 text-[10.5px] text-vscode-textMuted">
+              <span className="font-semibold text-white inline-flex items-center gap-1">
+                <User className="w-2.5 h-2.5 text-sky-400" />
+                {cm.author_login}
+              </span>
+              <div className="flex items-center gap-2">
+                {cm.created_at && <span>{formatRelativeTime(cm.created_at)}</span>}
+                {cm.url && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenExternalUrl(cm.url)}
+                    className="text-sky-400 hover:text-sky-300 cursor-pointer"
+                    title="在 GitHub 中查看此评论"
+                  >
+                    <ExternalLink className="w-2.5 h-2.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+            <div
+              className={MARKDOWN_PROSE_CLASSES}
+              dangerouslySetInnerHTML={{ __html: renderSafeMarkdownHtml(cm.body) }}
+            />
+          </div>
+        ))}
+      </div>
+
+      {/* Reply Input */}
+      <div className="px-2.5 py-2 bg-[#141416] border-t border-vscode-border/40 flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5">
+        <input
+          type="text"
+          value={replyDraft}
+          onChange={(e) => onReplyDraftChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && replyDraft.trim() && !busy) {
+              e.preventDefault();
+              onSendReply(thread, false);
+            }
+          }}
+          disabled={busy}
+          placeholder="回复此讨论（支持 Markdown）..."
+          className="flex-1 bg-[#1b1b1e] border border-vscode-border/70 focus:border-sky-500 rounded px-2 py-1 text-[11px] text-white placeholder-vscode-textMuted/60 outline-hidden"
+        />
+        <div className="flex items-center gap-1 flex-shrink-0">
+          <button
+            type="button"
+            onClick={() => onSendReply(thread, false)}
+            disabled={busy || !replyDraft.trim()}
+            className="px-2 py-1 rounded bg-[#2a2a2e] hover:bg-[#35353a] border border-vscode-border/70 text-[10.5px] text-vscode-textBright inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {replying ? <Loader2 className="w-3 h-3 animate-spin" /> : <Send className="w-3 h-3" />}
+            <span>回复</span>
+          </button>
+          {!thread.is_resolved && (
+            <button
+              type="button"
+              onClick={() => onSendReply(thread, true)}
+              disabled={busy || !replyDraft.trim()}
+              className="px-2 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-[10.5px] text-white font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              title="发送回复并同时将此讨论标记为已解决"
+            >
+              <Check className="w-3 h-3" />
+              <span>回复并 Resolve</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
 
 function getSavedMergeMethod(): PrMergeMethod {
   if (typeof localStorage !== "undefined") {
@@ -183,6 +368,8 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
     prMerging,
     fetchPrDetail,
     submitPrReview,
+    resolvePrReviewThread,
+    replyPrReviewThread,
     mergePr,
   } = useGitStore();
 
@@ -194,10 +381,28 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
   const [showBody, setShowBody] = useState(true);
   const [showCommits, setShowCommits] = useState(false);
   const [showReviews, setShowReviews] = useState(false);
+  const [showThreadsPanel, setShowThreadsPanel] = useState(true);
+  const [threadFilter, setThreadFilter] = useState<"unresolved" | "all">("unresolved");
   const [expandedFiles, setExpandedFiles] = useState<Record<string, boolean>>({});
+  const fileSectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  // Inline comment & review thread interaction state
+  const [pendingInlineComments, setPendingInlineComments] = useState<PendingInlineComment[]>([]);
+  const [activeComposer, setActiveComposer] = useState<{
+    path: string;
+    line: number;
+    side: "LEFT" | "RIGHT";
+  } | null>(null);
+  const [composerBody, setComposerBody] = useState("");
+  const [inlineSending, setInlineSending] = useState(false);
+  const [threadReplyDrafts, setThreadReplyDrafts] = useState<Record<string, string>>({});
+  const [resolvingThreadIds, setResolvingThreadIds] = useState<Record<string, boolean>>({});
+  const [replyingThreadIds, setReplyingThreadIds] = useState<Record<string, boolean>>({});
 
   // AI review + comment editor state
   const [reviewerNote, setReviewerNote] = useState("");
+  const [deepAudit, setDeepAudit] = useState(false);
+  const [auditProgress, setAuditProgress] = useState<PrReviewProgress | null>(null);
   const [aiGenerating, setAiGenerating] = useState(false);
   const [aiReview, setAiReview] = useState<GeneratedPrReview | null>(null);
   const [overrideBlock, setOverrideBlock] = useState(false);
@@ -241,6 +446,7 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
   // Reset per-PR review/AI state when switching selected PR
   useEffect(() => {
     setAiReview(null);
+    setAuditProgress(null);
     setOverrideBlock(false);
     setReviewBody("");
     setReviewerNote("");
@@ -250,9 +456,15 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
     setApprovedPrNumber(null);
     setLastReviewFeedback(null);
     setMergeResult(null);
+    setPendingInlineComments([]);
+    setActiveComposer(null);
+    setComposerBody("");
+    setThreadReplyDrafts({});
+    setResolvingThreadIds({});
+    setReplyingThreadIds({});
   }, [selectedOpenPrNumber]);
 
-  // Expand first 2 diff files by default when PR detail loads
+  // Expand first 2 diff files plus any file with unresolved review threads when PR detail loads
   useEffect(() => {
     if (!prDetail) {
       setExpandedFiles({});
@@ -263,6 +475,11 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
     sections.slice(0, 2).forEach((s) => {
       next[s.path] = true;
     });
+    for (const thread of prDetail.review_threads || []) {
+      if (!thread.is_resolved && thread.path) {
+        next[thread.path] = true;
+      }
+    }
     setExpandedFiles(next);
   }, [prDetail]);
 
@@ -328,6 +545,7 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
   const handleAiGenerateReview = async () => {
     if (!prDetail || aiGenerating) return;
     setAiGenerating(true);
+    setAuditProgress(null);
     setLocalError(null);
     setOverrideBlock(false);
     setConfirmDraftApprove(false);
@@ -335,6 +553,8 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
       const res = await generatePrReview(prDetail, {
         language: commitLang,
         reviewerNote,
+        deepAudit,
+        onProgress: (p) => setAuditProgress(p),
       });
       setAiReview(res);
       setReviewBody(res.message);
@@ -342,11 +562,26 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
       setLocalError(formatErrorMessage(err) || "AI 生成 PR 评审失败");
     } finally {
       setAiGenerating(false);
+      setAuditProgress(null);
     }
   };
 
   const activeDetail =
     prDetail && prDetail.summary.number === selectedOpenPrNumber ? prDetail : null;
+
+  const reviewThreads = useMemo(
+    () => activeDetail?.review_threads ?? [],
+    [activeDetail]
+  );
+  const unresolvedThreadsCount = useMemo(
+    () => reviewThreads.filter((t) => !t.is_resolved).length,
+    [reviewThreads]
+  );
+
+  const deepAuditBatchSummary = useMemo(
+    () => (activeDetail ? splitReviewDiffIntoBatches(activeDetail) : null),
+    [activeDetail]
+  );
 
   const isSelfPr = Boolean(
     activeDetail &&
@@ -371,23 +606,127 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
       activeDetail &&
       !prDetailLoading &&
       !prReviewSubmitting &&
-      !prMerging
+      !prMerging &&
+      !inlineSending
   );
+
+  const handleAddPendingInlineComment = () => {
+    if (!activeComposer || !composerBody.trim()) return;
+    setPendingInlineComments((prev) => [
+      ...prev,
+      {
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        path: activeComposer.path,
+        line: activeComposer.line,
+        side: activeComposer.side,
+        body: composerBody.trim(),
+      },
+    ]);
+    setActiveComposer(null);
+    setComposerBody("");
+  };
+
+  const handleSubmitImmediateInlineComment = async () => {
+    if (!activeComposer || !composerBody.trim() || !serverId || !repoPath || !activeDetail) return;
+    setInlineSending(true);
+    setLocalError(null);
+    try {
+      await submitPrReview({
+        serverId,
+        repoPath,
+        prNumber: activeDetail.summary.number,
+        event: "comment",
+        body: "",
+        comments: [
+          {
+            path: activeComposer.path,
+            line: activeComposer.line,
+            side: activeComposer.side,
+            body: composerBody.trim(),
+          },
+        ],
+      });
+      setActiveComposer(null);
+      setComposerBody("");
+    } catch (err: any) {
+      setLocalError(formatErrorMessage(err) || "发表行内评论失败");
+    } finally {
+      setInlineSending(false);
+    }
+  };
+
+  const handleToggleResolveThread = async (thread: GitPrReviewThread) => {
+    if (!serverId || !repoPath || resolvingThreadIds[thread.id]) return;
+    setResolvingThreadIds((prev) => ({ ...prev, [thread.id]: true }));
+    setLocalError(null);
+    try {
+      await resolvePrReviewThread({
+        serverId,
+        repoPath,
+        threadId: thread.id,
+        resolved: !thread.is_resolved,
+      });
+    } catch (err: any) {
+      setLocalError(formatErrorMessage(err) || "更新讨论 Resolve 状态失败");
+    } finally {
+      setResolvingThreadIds((prev) => ({ ...prev, [thread.id]: false }));
+    }
+  };
+
+  const handleSendThreadReply = async (thread: GitPrReviewThread, alsoResolve: boolean) => {
+    if (!serverId || !repoPath || replyingThreadIds[thread.id]) return;
+    const draft = (threadReplyDrafts[thread.id] || "").trim();
+    if (!draft) return;
+    setReplyingThreadIds((prev) => ({ ...prev, [thread.id]: true }));
+    setLocalError(null);
+    try {
+      await replyPrReviewThread({
+        serverId,
+        repoPath,
+        threadId: thread.id,
+        body: draft,
+      });
+      setThreadReplyDrafts((prev) => ({ ...prev, [thread.id]: "" }));
+      if (alsoResolve && !thread.is_resolved) {
+        await resolvePrReviewThread({
+          serverId,
+          repoPath,
+          threadId: thread.id,
+          resolved: true,
+        });
+      }
+    } catch (err: any) {
+      setLocalError(formatErrorMessage(err) || "回复讨论失败");
+    } finally {
+      setReplyingThreadIds((prev) => ({ ...prev, [thread.id]: false }));
+    }
+  };
+
+  const handleJumpToThread = (thread: GitPrReviewThread) => {
+    setExpandedFiles((prev) => ({ ...prev, [thread.path]: true }));
+    setTimeout(() => {
+      fileSectionRefs.current[thread.path]?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    }, 60);
+  };
 
   const handleSubmitReview = async (event: PrReviewEvent) => {
     if (!canSubmitReview || !serverId || !repoPath || !activeDetail) return;
     if (event === "approve") {
-      if (isSelfPr || approveLockedByRisk) return;
+      if (isSelfPr || approveLockedByRisk || isAlreadyApprovedByViewer) return;
       if (activeDetail.summary.is_draft && !confirmDraftApprove) {
         setConfirmDraftApprove(true);
         return;
       }
     }
-    if ((event === "comment" || event === "request_changes") && !reviewBody.trim()) {
+    const hasInline = pendingInlineComments.length > 0;
+    if ((event === "comment" || event === "request_changes") && !reviewBody.trim() && !hasInline) {
       setLocalError(
         event === "request_changes"
-          ? "请求修改 (Request Changes) 时请填写具体修改意见"
-          : "仅评论 (Comment) 时请填写评论内容"
+          ? "请求修改 (Request Changes) 时请填写具体修改意见或添加行内批注"
+          : "仅评论 (Comment) 时请填写评论内容或添加行内批注"
       );
       return;
     }
@@ -395,17 +734,24 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
     setLocalError(null);
     setConfirmDraftApprove(false);
     try {
+      const commentsPayload: GitPrInlineCommentInput[] = pendingInlineComments.map(
+        ({ path, line, side, body }) => ({ path, line, side, body })
+      );
       await submitPrReview({
         serverId,
         repoPath,
         prNumber: activeDetail.summary.number,
         event,
         body: reviewBody.trim(),
+        comments: commentsPayload,
       });
       setLastReviewFeedback({
         prNumber: activeDetail.summary.number,
         event,
       });
+      if (commentsPayload.length > 0) {
+        setPendingInlineComments([]);
+      }
       if (event === "approve") {
         setApprovedPrNumber(activeDetail.summary.number);
       }
@@ -442,6 +788,102 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
       next[p] = expand;
     }
     setExpandedFiles(next);
+  };
+
+  const renderMergeControls = (compact: boolean = false) => {
+    if (!activeDetail) return null;
+    const isMerged = mergeResult?.pr_number === activeDetail.summary.number;
+    if (isMerged) {
+      return (
+        <div className="flex items-center gap-2 flex-shrink-0">
+          <span className="px-2 py-1 rounded bg-purple-950/70 border border-purple-700/60 text-purple-200 text-[11px] font-medium inline-flex items-center gap-1">
+            <GitMerge className="w-3.5 h-3.5 text-purple-300" />
+            <span>已合并 #{mergeResult.pr_number}</span>
+          </span>
+          {mergeResult.pr?.url && (
+            <button
+              type="button"
+              onClick={() => onOpenExternalUrl(mergeResult.pr!.url)}
+              className="px-2.5 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+            >
+              <ExternalLink className="w-3 h-3" />
+              <span>查看 PR</span>
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 flex-shrink-0">
+        {unresolvedThreadsCount > 0 && (
+          <span
+            className="px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-700/60 text-amber-200 text-[10px]"
+            title="仍有未 Resolve 的行内讨论"
+          >
+            {unresolvedThreadsCount} 未解决
+          </span>
+        )}
+        <select
+          value={mergeMethod}
+          onChange={(e) => {
+            const next = e.target.value as PrMergeMethod;
+            setMergeMethod(next);
+            saveMergeMethod(next);
+          }}
+          disabled={prMerging}
+          className="bg-[#141414] border border-emerald-700/60 rounded px-2 py-1 text-[11px] text-emerald-100 outline-hidden cursor-pointer"
+          title="选择合并策略"
+        >
+          <option value="squash">Squash & Merge</option>
+          <option value="merge">Create Merge Commit</option>
+          <option value="rebase">Rebase & Merge</option>
+        </select>
+
+        <label className="flex items-center gap-1 text-[10.5px] text-emerald-200/90 cursor-pointer px-1">
+          <input
+            type="checkbox"
+            checked={deleteBranchOnMerge}
+            onChange={(e) => setDeleteBranchOnMerge(e.target.checked)}
+            disabled={prMerging}
+            className="accent-emerald-500 cursor-pointer"
+          />
+          <span>删源分支</span>
+        </label>
+
+        <button
+          type="button"
+          onClick={handleMergePr}
+          disabled={
+            prMerging ||
+            prReviewSubmitting ||
+            activeDetail.summary.is_draft ||
+            activeDetail.summary.mergeable === "CONFLICTING"
+          }
+          title={
+            activeDetail.summary.is_draft
+              ? "Draft PR 无法直接合并"
+              : activeDetail.summary.mergeable === "CONFLICTING"
+              ? "存在合并冲突，无法直接合并"
+              : `使用 ${mergeMethod} 合并 PR #${activeDetail.summary.number}`
+          }
+          className={`${
+            compact ? "px-3 py-1.5 text-xs" : "px-3 py-1 text-[11px]"
+          } rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shadow-2xs`}
+        >
+          {prMerging ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <GitMerge className="w-3.5 h-3.5" />
+          )}
+          <span>
+            {prMerging
+              ? "合并中..."
+              : `Merge PR #${activeDetail.summary.number}`}
+          </span>
+        </button>
+      </div>
+    );
   };
 
   const combinedError = localError || openPrsError || prDetailError;
@@ -684,66 +1126,7 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
                         </div>
                       </div>
 
-                      {isAlreadyApprovedByViewer && (
-                        <div className="flex flex-wrap items-center gap-1.5 flex-shrink-0">
-                          <select
-                            value={mergeMethod}
-                            onChange={(e) => {
-                              const next = e.target.value as PrMergeMethod;
-                              setMergeMethod(next);
-                              saveMergeMethod(next);
-                            }}
-                            disabled={prMerging}
-                            className="bg-[#141414] border border-emerald-700/60 rounded px-2 py-1 text-[11px] text-emerald-100 outline-hidden cursor-pointer"
-                            title="选择合并策略"
-                          >
-                            <option value="squash">Squash & Merge</option>
-                            <option value="merge">Create Merge Commit</option>
-                            <option value="rebase">Rebase & Merge</option>
-                          </select>
-
-                          <label className="flex items-center gap-1 text-[10.5px] text-emerald-200/90 cursor-pointer px-1">
-                            <input
-                              type="checkbox"
-                              checked={deleteBranchOnMerge}
-                              onChange={(e) => setDeleteBranchOnMerge(e.target.checked)}
-                              disabled={prMerging}
-                              className="accent-emerald-500 cursor-pointer"
-                            />
-                            <span>删源分支</span>
-                          </label>
-
-                          <button
-                            type="button"
-                            onClick={handleMergePr}
-                            disabled={
-                              prMerging ||
-                              prReviewSubmitting ||
-                              activeDetail.summary.is_draft ||
-                              activeDetail.summary.mergeable === "CONFLICTING"
-                            }
-                            title={
-                              activeDetail.summary.is_draft
-                                ? "Draft PR 无法直接合并"
-                                : activeDetail.summary.mergeable === "CONFLICTING"
-                                ? "存在合并冲突，无法直接合并"
-                                : `使用 ${mergeMethod} 合并 PR #${activeDetail.summary.number}`
-                            }
-                            className="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shadow-2xs"
-                          >
-                            {prMerging ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <GitMerge className="w-3.5 h-3.5" />
-                            )}
-                            <span>
-                              {prMerging
-                                ? "合并中..."
-                                : `Merge PR #${activeDetail.summary.number}`}
-                            </span>
-                          </button>
-                        </div>
-                      )}
+                      {isAlreadyApprovedByViewer && renderMergeControls(false)}
                     </div>
                   )}
                 </div>
@@ -852,7 +1235,7 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
                   </div>
                   {showBody && (
                     <div
-                      className="p-3 max-h-52 overflow-y-auto text-xs text-vscode-textBright leading-relaxed select-text prose prose-invert prose-sm max-w-none [&_h2]:text-sm [&_h2]:font-semibold [&_ul]:list-disc [&_ul]:pl-5 [&_code]:bg-[#252526] [&_code]:px-1 [&_code]:rounded"
+                      className={`p-3 max-h-52 overflow-y-auto ${MARKDOWN_PROSE_CLASSES}`}
                       dangerouslySetInnerHTML={{ __html: sanitizedPrBodyHtml }}
                     />
                   )}
@@ -941,13 +1324,150 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
                 </div>
               )}
 
-              {/* Changed Files & Inline Colorized Diff */}
+              {/* Review Threads Summary & Resolve Panel */}
+              {reviewThreads.length > 0 && (
+                <div className="border border-vscode-border/70 rounded-lg overflow-hidden bg-[#181819]">
+                  <div className="px-3 py-2 bg-[#222224] flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowThreadsPanel((v) => !v)}
+                      className="flex items-center gap-1.5 text-[11px] font-semibold text-vscode-textBright cursor-pointer"
+                    >
+                      {showThreadsPanel ? (
+                        <ChevronDown className="w-3.5 h-3.5 text-vscode-textMuted" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 text-vscode-textMuted" />
+                      )}
+                      <MessageSquare className="w-3.5 h-3.5 text-amber-400" />
+                      <span>
+                        行内审查讨论 (
+                        {unresolvedThreadsCount > 0
+                          ? `${unresolvedThreadsCount} 未解决 / 共 ${reviewThreads.length}`
+                          : `全部 ${reviewThreads.length} 条已解决`}
+                        )
+                      </span>
+                    </button>
+
+                    <div className="flex items-center gap-1 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => setThreadFilter("unresolved")}
+                        className={`px-2 py-0.5 rounded cursor-pointer ${
+                          threadFilter === "unresolved"
+                            ? "bg-amber-950/80 border border-amber-700/70 text-amber-200 font-medium"
+                            : "bg-[#2a2a2d] text-vscode-textMuted hover:text-white"
+                        }`}
+                      >
+                        未解决 ({unresolvedThreadsCount})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setThreadFilter("all")}
+                        className={`px-2 py-0.5 rounded cursor-pointer ${
+                          threadFilter === "all"
+                            ? "bg-vscode-activityBarActive text-white font-medium"
+                            : "bg-[#2a2a2d] text-vscode-textMuted hover:text-white"
+                        }`}
+                      >
+                        全部 ({reviewThreads.length})
+                      </button>
+                    </div>
+                  </div>
+
+                  {showThreadsPanel && (
+                    <div className="p-2 max-h-60 overflow-y-auto space-y-1.5">
+                      {reviewThreads
+                        .filter((t) => threadFilter === "all" || !t.is_resolved)
+                        .map((t) => {
+                          const firstComment = t.comments[0];
+                          const lineNum = t.line ?? t.original_line;
+                          return (
+                            <div
+                              key={t.id}
+                              className={`p-2 rounded border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                                t.is_resolved
+                                  ? "bg-[#141916] border-emerald-900/50 text-vscode-textMuted"
+                                  : "bg-[#1c1814] border-amber-800/50 text-vscode-textBright"
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handleJumpToThread(t)}
+                                className="min-w-0 flex-1 text-left cursor-pointer space-y-0.5"
+                                title="点击定位到对应文件"
+                              >
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span
+                                    className={`px-1.5 py-0.2 rounded text-[9.5px] font-medium ${
+                                      t.is_resolved
+                                        ? "bg-emerald-950/70 text-emerald-300"
+                                        : "bg-amber-950/80 text-amber-200"
+                                    }`}
+                                  >
+                                    {t.is_resolved ? "已解决" : "未解决"}
+                                  </span>
+                                  <span className="font-mono text-[10.5px] text-sky-300 truncate">
+                                    {t.path}
+                                    {lineNum ? `:${lineNum}` : ""}
+                                  </span>
+                                  {t.comments.length > 1 && (
+                                    <span className="text-[10px] text-vscode-textMuted">
+                                      ({t.comments.length} 条回复)
+                                    </span>
+                                  )}
+                                </div>
+                                {firstComment && (
+                                  <div className="text-[10.5px] text-vscode-textMuted truncate">
+                                    <span className="text-white/80 font-medium mr-1">
+                                      {firstComment.author_login}:
+                                    </span>
+                                    {firstComment.body.replace(/\s+/g, " ")}
+                                  </div>
+                                )}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleToggleResolveThread(t)}
+                                disabled={Boolean(resolvingThreadIds[t.id])}
+                                className={`px-2 py-1 rounded text-[10.5px] font-medium inline-flex items-center gap-1 flex-shrink-0 cursor-pointer disabled:opacity-45 ${
+                                  t.is_resolved
+                                    ? "bg-[#262629] hover:bg-[#323236] border border-vscode-border/70 text-vscode-textBright"
+                                    : "bg-emerald-700 hover:bg-emerald-600 text-white"
+                                }`}
+                              >
+                                {resolvingThreadIds[t.id] ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : t.is_resolved ? (
+                                  <RotateCcw className="w-3 h-3" />
+                                ) : (
+                                  <Check className="w-3 h-3" />
+                                )}
+                                <span>{t.is_resolved ? "Reopen" : "Resolve"}</span>
+                              </button>
+                            </div>
+                          );
+                        })}
+                      {threadFilter === "unresolved" && unresolvedThreadsCount === 0 && (
+                        <div className="py-3 text-center text-[11px] text-emerald-300/80">
+                          当前没有未解决的行内讨论，点击「全部」可查看历史已解决讨论。
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Changed Files & Interactive Inline Diff + Threads */}
               <div className="border border-vscode-border/70 rounded-lg overflow-hidden bg-[#181819]">
-                <div className="px-3 py-2 bg-[#222224] flex items-center justify-between gap-2">
+                <div className="px-3 py-2 bg-[#222224] flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-[11px] font-semibold text-vscode-textBright">
                     <FileCode className="w-3.5 h-3.5 text-amber-400" />
                     <span>
                       代码变更审查 ({activeDetail.files.length || diffSections.length} 个文件)
+                    </span>
+                    <span className="text-[10px] font-normal text-vscode-textMuted hidden sm:inline">
+                      （悬停代码行点击 + 可在具体位置发表或暂存行内评论）
                     </span>
                   </div>
                   <div className="flex items-center gap-2 text-[10.5px]">
@@ -980,8 +1500,64 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
                   ).map((file) => {
                     const isOpen = Boolean(expandedFiles[file.path]);
                     const patch = diffMap.get(file.path) || "";
+                    const parsedLines = isOpen && patch ? parseUnifiedDiffLines(patch) : [];
+                    const fileThreads = reviewThreads.filter((t) => t.path === file.path);
+                    const fileUnresolvedCount = fileThreads.filter((t) => !t.is_resolved).length;
+                    const filePending = pendingInlineComments.filter((c) => c.path === file.path);
+
+                    // Track which threads matched a visible diff line so unmatched/outdated ones still show
+                    const matchedThreadIds = new Set<string>();
+                    const threadsByLineIdx = new Map<number, GitPrReviewThread[]>();
+                    const pendingByLineIdx = new Map<number, PendingInlineComment[]>();
+                    let composerLineIdx: number | null = null;
+
+                    if (isOpen && parsedLines.length > 0) {
+                      parsedLines.forEach((dl, idx) => {
+                        if (dl.targetLine === null || dl.side === null) return;
+                        if (
+                          activeComposer &&
+                          activeComposer.path === file.path &&
+                          activeComposer.line === dl.targetLine &&
+                          activeComposer.side === dl.side &&
+                          composerLineIdx === null
+                        ) {
+                          composerLineIdx = idx;
+                        }
+                        const matchingPending = filePending.filter((p) =>
+                          p.side === "LEFT"
+                            ? dl.oldNum === p.line
+                            : dl.newNum === p.line && dl.side === "RIGHT"
+                        );
+                        if (matchingPending.length > 0) {
+                          pendingByLineIdx.set(idx, matchingPending);
+                        }
+                        const matchingThreads = fileThreads.filter((t) => {
+                          if (matchedThreadIds.has(t.id)) return false;
+                          const target = t.line ?? t.original_line;
+                          if (!target) return false;
+                          if (t.diff_side === "LEFT") {
+                            return dl.oldNum === target;
+                          }
+                          return dl.newNum === target && dl.side === "RIGHT";
+                        });
+                        if (matchingThreads.length > 0) {
+                          matchingThreads.forEach((t) => matchedThreadIds.add(t.id));
+                          threadsByLineIdx.set(idx, matchingThreads);
+                        }
+                      });
+                    }
+
+                    const unmatchedFileThreads = fileThreads.filter(
+                      (t) => !matchedThreadIds.has(t.id)
+                    );
+
                     return (
-                      <div key={file.path}>
+                      <div
+                        key={file.path}
+                        ref={(el) => {
+                          fileSectionRefs.current[file.path] = el;
+                        }}
+                      >
                         <button
                           type="button"
                           onClick={() =>
@@ -1001,6 +1577,21 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
                             <span className="truncate" title={file.path}>
                               {file.path}
                             </span>
+                            {fileUnresolvedCount > 0 && (
+                              <span className="px-1.5 py-0.2 rounded bg-amber-950/80 border border-amber-700/60 text-amber-200 font-sans text-[9.5px] flex-shrink-0">
+                                {fileUnresolvedCount} 未解决
+                              </span>
+                            )}
+                            {fileThreads.length > 0 && fileUnresolvedCount === 0 && (
+                              <span className="px-1.5 py-0.2 rounded bg-emerald-950/70 border border-emerald-800/50 text-emerald-300 font-sans text-[9.5px] flex-shrink-0">
+                                {fileThreads.length} 已解决
+                              </span>
+                            )}
+                            {filePending.length > 0 && (
+                              <span className="px-1.5 py-0.2 rounded bg-sky-950/80 border border-sky-700/60 text-sky-300 font-sans text-[9.5px] flex-shrink-0">
+                                {filePending.length} 待提交批注
+                              </span>
+                            )}
                           </div>
                           <div className="flex items-center gap-1.5 font-mono text-[10px] flex-shrink-0">
                             {file.additions > 0 && (
@@ -1013,34 +1604,204 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
                         </button>
 
                         {isOpen && (
-                          <div className="bg-[#141414] max-h-64 overflow-auto font-mono text-[10.5px] leading-relaxed select-text border-t border-vscode-border/30">
+                          <div className="bg-[#141414] max-h-96 overflow-auto font-mono text-[10.5px] leading-relaxed select-text border-t border-vscode-border/30">
                             {!patch ? (
-                              <div className="px-3 py-2 text-vscode-textMuted italic">
+                              <div className="px-3 py-2 text-vscode-textMuted italic font-sans">
                                 （该文件无文本 Diff 内容或因体积上限被截断）
                               </div>
                             ) : (
-                              patch.split("\n").map((line, idx) => {
-                                let cls = "text-vscode-textMuted/90 px-3";
-                                if (line.startsWith("+") && !line.startsWith("+++ ")) {
-                                  cls = "bg-emerald-950/40 text-emerald-200 px-3";
-                                } else if (line.startsWith("-") && !line.startsWith("--- ")) {
-                                  cls = "bg-rose-950/40 text-rose-200 px-3";
-                                } else if (line.startsWith("@@")) {
-                                  cls = "bg-sky-950/35 text-sky-300 px-3";
-                                } else if (
-                                  line.startsWith("diff --git") ||
-                                  line.startsWith("index ") ||
-                                  line.startsWith("--- ") ||
-                                  line.startsWith("+++ ")
-                                ) {
-                                  cls = "text-vscode-textMuted/60 px-3";
+                              parsedLines.map((dl, idx) => {
+                                let rowCls = "text-vscode-textMuted/90";
+                                if (dl.kind === "add") {
+                                  rowCls = "bg-emerald-950/40 text-emerald-200";
+                                } else if (dl.kind === "del") {
+                                  rowCls = "bg-rose-950/40 text-rose-200";
+                                } else if (dl.kind === "hunk") {
+                                  rowCls = "bg-sky-950/35 text-sky-300";
+                                } else if (dl.kind === "header") {
+                                  rowCls = "text-vscode-textMuted/60";
                                 }
+                                const canCommentLine =
+                                  dl.targetLine !== null && dl.side !== null;
+                                const lineThreads = threadsByLineIdx.get(idx) || [];
+                                const linePending = pendingByLineIdx.get(idx) || [];
+                                const showComposerHere = composerLineIdx === idx;
+
                                 return (
-                                  <div key={idx} className={`whitespace-pre ${cls}`}>
-                                    {line || " "}
-                                  </div>
+                                  <React.Fragment key={idx}>
+                                    <div className={`group flex items-stretch ${rowCls}`}>
+                                      {/* Line numbers & hover + button */}
+                                      <div className="w-[74px] flex-shrink-0 select-none flex items-center justify-end gap-1 px-1.5 border-r border-vscode-border/25 text-[9.5px] text-vscode-textMuted/60 bg-[#111113]/60">
+                                        {canCommentLine && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              if (dl.targetLine && dl.side) {
+                                                setActiveComposer({
+                                                  path: file.path,
+                                                  line: dl.targetLine,
+                                                  side: dl.side,
+                                                });
+                                                setComposerBody("");
+                                              }
+                                            }}
+                                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-4 h-4 rounded bg-sky-600 hover:bg-sky-500 text-white flex items-center justify-center cursor-pointer transition-opacity mr-auto"
+                                            title={`在第 ${dl.targetLine} 行添加行内评论`}
+                                          >
+                                            <MessageSquarePlus className="w-2.5 h-2.5" />
+                                          </button>
+                                        )}
+                                        <span className="w-6 text-right">
+                                          {dl.oldNum ?? ""}
+                                        </span>
+                                        <span className="w-6 text-right">
+                                          {dl.newNum ?? ""}
+                                        </span>
+                                      </div>
+
+                                      <div className="flex-1 whitespace-pre px-2.5 py-0.2">
+                                        {dl.rawLine || " "}
+                                      </div>
+                                    </div>
+
+                                    {/* Existing GitHub Review Threads at this line */}
+                                    {lineThreads.map((t) => (
+                                      <ReviewThreadCard
+                                        key={t.id}
+                                        thread={t}
+                                        resolving={Boolean(resolvingThreadIds[t.id])}
+                                        replying={Boolean(replyingThreadIds[t.id])}
+                                        replyDraft={threadReplyDrafts[t.id] || ""}
+                                        onReplyDraftChange={(val) =>
+                                          setThreadReplyDrafts((prev) => ({
+                                            ...prev,
+                                            [t.id]: val,
+                                          }))
+                                        }
+                                        onToggleResolve={handleToggleResolveThread}
+                                        onSendReply={handleSendThreadReply}
+                                        onOpenExternalUrl={onOpenExternalUrl}
+                                      />
+                                    ))}
+
+                                    {/* Pending inline comments queued for next review submission */}
+                                    {linePending.map((pc) => (
+                                      <div
+                                        key={pc.id}
+                                        className="my-1 mx-2 p-2 rounded-lg bg-sky-950/35 border border-sky-700/60 text-[11px] font-sans space-y-1"
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="text-sky-300 font-medium text-[10.5px]">
+                                            待提交行内批注 · {pc.path}:{pc.line} (
+                                            {pc.side === "LEFT" ? "旧行" : "新行"})
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setPendingInlineComments((prev) =>
+                                                prev.filter((item) => item.id !== pc.id)
+                                              )
+                                            }
+                                            className="text-vscode-textMuted hover:text-rose-300 cursor-pointer"
+                                            title="移除该待提交批注"
+                                          >
+                                            <Trash2 className="w-3 h-3" />
+                                          </button>
+                                        </div>
+                                        <div className="text-vscode-textBright whitespace-pre-wrap">
+                                          {pc.body}
+                                        </div>
+                                      </div>
+                                    ))}
+
+                                    {/* Inline Comment Composer */}
+                                    {showComposerHere && activeComposer && (
+                                      <div className="my-1.5 mx-2 p-2.5 rounded-lg bg-[#1c1d22] border border-sky-600/70 font-sans space-y-2">
+                                        <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                                          <span className="text-sky-300 font-semibold">
+                                            在 {activeComposer.path}:{activeComposer.line} (
+                                            {activeComposer.side === "LEFT" ? "旧行" : "新行"}) 添加行内评论
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setActiveComposer(null);
+                                              setComposerBody("");
+                                            }}
+                                            className="text-vscode-textMuted hover:text-white cursor-pointer"
+                                          >
+                                            <X className="w-3.5 h-3.5" />
+                                          </button>
+                                        </div>
+                                        <textarea
+                                          value={composerBody}
+                                          onChange={(e) => setComposerBody(e.target.value)}
+                                          rows={3}
+                                          autoFocus
+                                          placeholder="输入具体位置的问题说明或修改建议（支持 Markdown）..."
+                                          className="w-full bg-[#121215] border border-vscode-border/80 focus:border-sky-500 rounded p-2 text-[11px] text-white placeholder-vscode-textMuted/60 outline-hidden resize-y"
+                                        />
+                                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={handleAddPendingInlineComment}
+                                            disabled={!composerBody.trim() || inlineSending}
+                                            className="px-2.5 py-1 rounded bg-[#2b2b30] hover:bg-[#37373e] border border-vscode-border/70 text-[10.5px] text-vscode-textBright cursor-pointer disabled:opacity-40"
+                                            title="加入待提交批注列表，随下方「仅评论 / 请求修改 / Approve」一并提交"
+                                          >
+                                            加入待提交批注
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={handleSubmitImmediateInlineComment}
+                                            disabled={
+                                              !composerBody.trim() ||
+                                              inlineSending ||
+                                              prReviewSubmitting
+                                            }
+                                            className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-[10.5px] text-white font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                                            title="立即作为单条行内评论发往 GitHub（可被 Reply / Resolve）"
+                                          >
+                                            {inlineSending ? (
+                                              <Loader2 className="w-3 h-3 animate-spin" />
+                                            ) : (
+                                              <Send className="w-3 h-3" />
+                                            )}
+                                            <span>立即行内评论</span>
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </React.Fragment>
                                 );
                               })
+                            )}
+
+                            {/* Unmatched / Outdated threads for this file */}
+                            {unmatchedFileThreads.length > 0 && (
+                              <div className="border-t border-vscode-border/40 py-1.5 bg-[#121214]">
+                                <div className="px-3 py-1 text-[10px] font-sans text-vscode-textMuted">
+                                  该文件的其他 / 过期行内讨论 ({unmatchedFileThreads.length})
+                                </div>
+                                {unmatchedFileThreads.map((t) => (
+                                  <ReviewThreadCard
+                                    key={t.id}
+                                    thread={t}
+                                    resolving={Boolean(resolvingThreadIds[t.id])}
+                                    replying={Boolean(replyingThreadIds[t.id])}
+                                    replyDraft={threadReplyDrafts[t.id] || ""}
+                                    onReplyDraftChange={(val) =>
+                                      setThreadReplyDrafts((prev) => ({
+                                        ...prev,
+                                        [t.id]: val,
+                                      }))
+                                    }
+                                    onToggleResolve={handleToggleResolveThread}
+                                    onSendReply={handleSendThreadReply}
+                                    onOpenExternalUrl={onOpenExternalUrl}
+                                  />
+                                ))}
+                              </div>
                             )}
                           </div>
                         )}
@@ -1060,7 +1821,31 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {/* Deep / Chunked Multi-Pass Audit Toggle */}
+                    <label
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[10.5px] cursor-pointer select-none ${
+                        deepAudit
+                          ? "bg-purple-950/60 border-purple-500/70 text-purple-200"
+                          : "bg-[#141414] border-vscode-border/70 text-vscode-textMuted hover:text-white"
+                      }`}
+                      title="当文件或改动较多时，自动拆分文件分批多次 AI 审查再汇总，避免上下文过长或模型注意力下降"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={deepAudit}
+                        onChange={(e) => setDeepAudit(e.target.checked)}
+                        disabled={aiGenerating}
+                        className="accent-purple-500 cursor-pointer"
+                      />
+                      <span>加强审计</span>
+                      {deepAuditBatchSummary && deepAuditBatchSummary.batches.length > 1 && (
+                        <span className="text-[9.5px] text-purple-300/90">
+                          ({deepAuditBatchSummary.batches.length}批)
+                        </span>
+                      )}
+                    </label>
+
                     {/* Edit / Preview Toggle */}
                     <div className="flex items-center bg-[#141414] p-0.5 rounded border border-vscode-border/70 text-[10px]">
                       <button
@@ -1111,7 +1896,13 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
                         }`}
                       />
                       <span>
-                        {aiGenerating ? "AI 审查中..." : "AI 审查 & 生成评语"}
+                        {aiGenerating
+                          ? auditProgress?.stage === "synthesizing"
+                            ? "正在汇总审计结果..."
+                            : auditProgress?.stage === "batch"
+                            ? `加强审计 (${auditProgress.current}/${auditProgress.total} 批)...`
+                            : "AI 审查中..."
+                          : "AI 审查 & 生成评语"}
                       </span>
                     </button>
 
@@ -1205,22 +1996,67 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
                   </div>
                 )}
 
+                {/* Pending Inline Comments Summary */}
+                {pendingInlineComments.length > 0 && (
+                  <div className="p-2 rounded-lg bg-sky-950/30 border border-sky-700/50 space-y-1.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-2 text-sky-200 font-medium">
+                      <span>
+                        已暂存 {pendingInlineComments.length} 条行内批注（将随本次 Review 提交）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setPendingInlineComments([])}
+                        className="text-[10px] text-vscode-textMuted hover:text-rose-300 cursor-pointer"
+                      >
+                        清空批注
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {pendingInlineComments.map((pc) => (
+                        <span
+                          key={pc.id}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#14161a] border border-sky-800/60 text-[10.5px] text-sky-100 max-w-full"
+                          title={pc.body}
+                        >
+                          <span className="font-mono text-sky-300 flex-shrink-0">
+                            {pc.path}:{pc.line}
+                          </span>
+                          <span className="truncate max-w-[160px] text-vscode-textMuted">
+                            {pc.body}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPendingInlineComments((prev) =>
+                                prev.filter((item) => item.id !== pc.id)
+                              )
+                            }
+                            className="text-vscode-textMuted hover:text-rose-300 cursor-pointer flex-shrink-0"
+                          >
+                            <X className="w-2.5 h-2.5" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* Editable Review Message */}
                 {commentMode === "edit" ? (
                   <textarea
                     value={reviewBody}
                     onChange={(e) => setReviewBody(e.target.value)}
-                    rows={4}
+                    rows={6}
                     placeholder={
                       commitLang === "zh"
-                        ? "输入 Review / Approve 评语（支持 Markdown，也可点击上方「AI 审查 & 生成评语」；Approve 时留空也可直接通过）..."
-                        : "Write your review or approve message (Markdown supported, or click AI Review above)..."
+                        ? "输入结构化 Review / Approve 评语（支持 Markdown 标题与分条列表，也可点击上方「AI 审查 & 生成评语」；Approve 时留空也可直接通过）..."
+                        : "Write your structured review message (Markdown headings & bullet lists supported, or click AI Review above)..."
                     }
-                    className="w-full bg-[#141414] border border-vscode-border/80 focus:border-emerald-500 rounded p-2.5 text-xs font-mono text-vscode-textBright placeholder-vscode-textMuted/60 outline-hidden resize-y min-h-[92px] max-h-56 leading-relaxed select-text"
+                    className="w-full bg-[#141414] border border-vscode-border/80 focus:border-emerald-500 rounded p-2.5 text-xs font-mono text-vscode-textBright placeholder-vscode-textMuted/60 outline-hidden resize-y min-h-[130px] max-h-80 leading-relaxed select-text"
                   />
                 ) : (
                   <div
-                    className="w-full min-h-[92px] max-h-56 overflow-y-auto bg-[#141414] border border-vscode-border/80 rounded p-2.5 text-xs text-vscode-textBright leading-relaxed select-text prose prose-invert prose-sm max-w-none"
+                    className={`w-full min-h-[130px] max-h-80 overflow-y-auto bg-[#141414] border border-vscode-border/80 rounded p-3 ${MARKDOWN_PROSE_CLASSES}`}
                     dangerouslySetInnerHTML={{ __html: sanitizedCommentPreviewHtml }}
                   />
                 )}
@@ -1260,31 +2096,45 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
               <div className="text-[11px] text-vscode-textMuted truncate">
                 {isSelfPr
                   ? "当前账号为 PR 作者，仅可发表 Comment"
+                  : isAlreadyApprovedByViewer
+                  ? `你已 Approve PR #${activeDetail.summary.number}`
                   : approveLockedByRisk
                   ? "Approve 已锁定（发现严重/致命风险）"
                   : `将以 ${activeAccount || "当前 gh 账号"} 身份提交评审`}
               </div>
 
-              <div className="flex items-center gap-2 flex-shrink-0">
+              <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
                 <button
                   type="button"
                   onClick={() => handleSubmitReview("comment")}
-                  disabled={!canSubmitReview || !reviewBody.trim()}
+                  disabled={
+                    !canSubmitReview ||
+                    (!reviewBody.trim() && pendingInlineComments.length === 0)
+                  }
                   title="仅发表评论，不改变 Approve 状态"
                   className="px-3 py-1.5 rounded bg-[#333333] hover:bg-[#3f3f42] text-vscode-textBright text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <MessageSquare className="w-3.5 h-3.5 text-sky-400" />
-                  <span>仅评论</span>
+                  <span>
+                    仅评论
+                    {pendingInlineComments.length > 0
+                      ? ` (+${pendingInlineComments.length})`
+                      : ""}
+                  </span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => handleSubmitReview("request_changes")}
-                  disabled={!canSubmitReview || isSelfPr || !reviewBody.trim()}
+                  disabled={
+                    !canSubmitReview ||
+                    isSelfPr ||
+                    (!reviewBody.trim() && pendingInlineComments.length === 0)
+                  }
                   title={
                     isSelfPr
                       ? "不能对自己的 PR 执行 Request Changes"
-                      : "退回并请求作者修改（需填写评语）"
+                      : "退回并请求作者修改（需填写评语或行内批注）"
                   }
                   className={`px-3 py-1.5 rounded border text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                     hasBlockingIssues && !isSelfPr
@@ -1297,24 +2147,42 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
                   ) : (
                     <AlertTriangle className="w-3.5 h-3.5" />
                   )}
-                  <span>请求修改</span>
+                  <span>
+                    请求修改
+                    {pendingInlineComments.length > 0
+                      ? ` (+${pendingInlineComments.length})`
+                      : ""}
+                  </span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => handleSubmitReview("approve")}
-                  disabled={!canSubmitReview || isSelfPr || approveLockedByRisk}
+                  disabled={
+                    !canSubmitReview ||
+                    isSelfPr ||
+                    approveLockedByRisk ||
+                    isAlreadyApprovedByViewer
+                  }
                   title={
-                    isSelfPr
+                    isAlreadyApprovedByViewer
+                      ? `你已 Approve 过 PR #${activeDetail.summary.number}`
+                      : isSelfPr
                       ? "GitHub 不允许 Approve 自己的 PR"
                       : approveLockedByRisk
                       ? "检测到严重/致命问题，已阻止 Approve（如需放行请先勾选人工确认）"
                       : `Approve PR #${activeDetail.summary.number}`
                   }
-                  className="px-4 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shadow-2xs"
+                  className={`px-4 py-1.5 rounded text-xs font-semibold flex items-center gap-1.5 shadow-2xs ${
+                    isAlreadyApprovedByViewer
+                      ? "bg-emerald-950/70 border border-emerald-700/60 text-emerald-300 cursor-not-allowed opacity-75"
+                      : "bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  }`}
                 >
                   {prReviewSubmitting ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : isAlreadyApprovedByViewer ? (
+                    <Check className="w-3.5 h-3.5" />
                   ) : approveLockedByRisk ? (
                     <Lock className="w-3.5 h-3.5" />
                   ) : (
@@ -1323,9 +2191,19 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
                   <span>
                     {prReviewSubmitting
                       ? "提交中..."
+                      : isAlreadyApprovedByViewer
+                      ? `已 Approve`
                       : `Approve #${activeDetail.summary.number}`}
                   </span>
                 </button>
+
+                {/* Bottom Merge Controls when already approved (or merged) */}
+                {(isAlreadyApprovedByViewer ||
+                  mergeResult?.pr_number === activeDetail.summary.number) && (
+                  <div className="pl-2 ml-0.5 border-l border-vscode-border/70">
+                    {renderMergeControls(true)}
+                  </div>
+                )}
               </div>
             </div>
           </>

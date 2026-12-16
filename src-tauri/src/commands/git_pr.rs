@@ -123,6 +123,48 @@ pub struct GitPrCommitItem {
     pub author_login: String,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GitPrReviewThreadComment {
+    pub id: String,
+    pub database_id: Option<u64>,
+    pub author_login: String,
+    pub body: String,
+    pub created_at: String,
+    pub url: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GitPrReviewThread {
+    pub id: String,
+    pub is_resolved: bool,
+    pub is_outdated: bool,
+    pub path: String,
+    pub line: Option<u64>,
+    pub original_line: Option<u64>,
+    pub diff_side: String,
+    pub comments: Vec<GitPrReviewThreadComment>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GitPrInlineCommentInput {
+    pub path: String,
+    pub line: u64,
+    pub side: Option<String>,
+    pub body: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct GitPrResolveThreadResult {
+    pub thread_id: String,
+    pub is_resolved: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct GitPrReplyThreadResult {
+    pub thread_id: String,
+    pub comment: GitPrReviewThreadComment,
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct GitPrDetailResult {
     pub summary: GitOpenPrSummary,
@@ -131,6 +173,8 @@ pub struct GitPrDetailResult {
     pub files: Vec<GitPrChangedFile>,
     pub commits: Vec<GitPrCommitItem>,
     pub reviews: Vec<GitPrReviewItem>,
+    #[serde(default)]
+    pub review_threads: Vec<GitPrReviewThread>,
     pub diff_patch: String,
     pub diff_truncated: bool,
     pub error: Option<String>,
@@ -1605,9 +1649,143 @@ const KNOWN_PR_DETAIL_SECTIONS: &[&str] = &[
     "PR_ERR",
     "GH_ACCOUNT",
     "PR_DETAIL_JSON",
+    "PR_THREADS_JSON",
     "PR_DIFF_TRUNCATED",
     "PR_DIFF_PATCH",
 ];
+
+#[derive(serde::Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct RawGhThreadCommentNode {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    database_id: Option<u64>,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    author: Option<RawGhUser>,
+}
+
+#[derive(serde::Deserialize, Debug, Default)]
+struct RawGhThreadCommentsConn {
+    #[serde(default)]
+    nodes: Vec<RawGhThreadCommentNode>,
+}
+
+#[derive(serde::Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct RawGhReviewThreadNode {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    is_resolved: bool,
+    #[serde(default)]
+    is_outdated: bool,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    line: Option<u64>,
+    #[serde(default)]
+    original_line: Option<u64>,
+    #[serde(default)]
+    diff_side: Option<String>,
+    #[serde(default)]
+    comments: Option<RawGhThreadCommentsConn>,
+}
+
+#[derive(serde::Deserialize, Debug, Default)]
+struct RawGhReviewThreadsConn {
+    #[serde(default)]
+    nodes: Vec<RawGhReviewThreadNode>,
+}
+
+#[derive(serde::Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct RawGhGraphqlPrThreads {
+    #[serde(default)]
+    review_threads: Option<RawGhReviewThreadsConn>,
+}
+
+#[derive(serde::Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct RawGhGraphqlRepoThreads {
+    #[serde(default)]
+    pull_request: Option<RawGhGraphqlPrThreads>,
+}
+
+#[derive(serde::Deserialize, Debug, Default)]
+struct RawGhGraphqlDataThreads {
+    #[serde(default)]
+    repository: Option<RawGhGraphqlRepoThreads>,
+}
+
+#[derive(serde::Deserialize, Debug, Default)]
+struct RawGhGraphqlThreadsResponse {
+    #[serde(default)]
+    data: Option<RawGhGraphqlDataThreads>,
+}
+
+fn parse_review_threads_json(raw_json: &str) -> Vec<GitPrReviewThread> {
+    let trimmed = raw_json.trim();
+    if trimmed.is_empty() || !trimmed.starts_with('{') {
+        return Vec::new();
+    }
+    let Ok(parsed) = serde_json::from_str::<RawGhGraphqlThreadsResponse>(trimmed) else {
+        return Vec::new();
+    };
+    let nodes = parsed
+        .data
+        .and_then(|d| d.repository)
+        .and_then(|r| r.pull_request)
+        .and_then(|pr| pr.review_threads)
+        .map(|conn| conn.nodes)
+        .unwrap_or_default();
+
+    nodes
+        .into_iter()
+        .filter(|t| !t.id.trim().is_empty())
+        .map(|t| {
+            let comments = t
+                .comments
+                .map(|c| c.nodes)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|cm| GitPrReviewThreadComment {
+                    id: cm.id,
+                    database_id: cm.database_id,
+                    author_login: cm
+                        .author
+                        .map(|a| a.login.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "unknown".to_string()),
+                    body: cm.body,
+                    created_at: cm.created_at,
+                    url: cm.url,
+                })
+                .collect();
+
+            GitPrReviewThread {
+                id: t.id,
+                is_resolved: t.is_resolved,
+                is_outdated: t.is_outdated,
+                path: t.path,
+                line: t.line,
+                original_line: t.original_line,
+                diff_side: t
+                    .diff_side
+                    .map(|s| s.trim().to_ascii_uppercase())
+                    .filter(|s| s == "LEFT" || s == "RIGHT")
+                    .unwrap_or_else(|| "RIGHT".to_string()),
+                comments,
+            }
+        })
+        .collect()
+}
 
 pub fn build_get_pr_detail_cmd(
     proxy_prefix: &str,
@@ -1645,18 +1823,22 @@ fi
 echo "==={m}PR_DETAIL_JSON==="
 printf "%s\n" "$PR_JSON"
 
+echo "==={m}PR_THREADS_JSON==="
+THREADS_QUERY='query($owner: String!, $repo: String!, $number: Int!) {{ repository(owner: $owner, name: $repo) {{ pullRequest(number: $number) {{ reviewThreads(first: 100) {{ nodes {{ id isResolved isOutdated path line originalLine diffSide comments(first: 50) {{ nodes {{ id databaseId body createdAt url author {{ login }} }} }} }} }} }} }} }}'
+gh api graphql -F owner='{{owner}}' -F repo='{{repo}}' -F number={pr_num} -f query="$THREADS_QUERY" </dev/null 2>/dev/null || echo "{{}}"
+
 DIFF_FILE=$(mktemp)
 trap 'rm -f "$DIFF_FILE"' EXIT
 gh pr diff {pr_num} --color=never </dev/null > "$DIFF_FILE" 2>/dev/null || true
 DIFF_BYTES=$(wc -c < "$DIFF_FILE" 2>/dev/null | tr -d '[:space:]')
 DIFF_TRUNC=0
-if [ -n "$DIFF_BYTES" ] && [ "$DIFF_BYTES" -gt 120000 ] 2>/dev/null; then
+if [ -n "$DIFF_BYTES" ] && [ "$DIFF_BYTES" -gt 240000 ] 2>/dev/null; then
     DIFF_TRUNC=1
 fi
 echo "==={m}PR_DIFF_TRUNCATED==="
 echo "$DIFF_TRUNC"
 echo "==={m}PR_DIFF_PATCH==="
-head -c 120000 "$DIFF_FILE" 2>/dev/null || true
+head -c 240000 "$DIFF_FILE" 2>/dev/null || true
 echo ""
 "##,
         proxy_prefix = proxy_prefix,
@@ -1754,6 +1936,8 @@ pub fn parse_get_pr_detail_output_with_marker(
         })
         .collect();
 
+    let review_threads = parse_review_threads_json(&get_joined("PR_THREADS_JSON"));
+
     let diff_truncated = get_first("PR_DIFF_TRUNCATED") == "1";
     let diff_patch = get_joined("PR_DIFF_PATCH").trim_end().to_string();
 
@@ -1764,6 +1948,7 @@ pub fn parse_get_pr_detail_output_with_marker(
         files,
         commits,
         reviews,
+        review_threads,
         diff_patch,
         diff_truncated,
         error: None,
@@ -1803,11 +1988,12 @@ pub fn build_submit_pr_review_cmd(
     pr_number: u64,
     event: &str,
     body: &str,
+    comments: &[GitPrInlineCommentInput],
 ) -> Result<String> {
-    let event_flag = match event {
-        "approve" => "--approve",
-        "comment" => "--comment",
-        "request_changes" => "--request-changes",
+    let (event_flag, api_event) = match event {
+        "approve" => ("--approve", "APPROVE"),
+        "comment" => ("--comment", "COMMENT"),
+        "request_changes" => ("--request-changes", "REQUEST_CHANGES"),
         _ => {
             return Err(AppError::InvalidArgument(format!(
                 "不支持的 Review 类型: {}",
@@ -1816,21 +2002,65 @@ pub fn build_submit_pr_review_cmd(
         }
     };
     let trimmed_body = body.trim();
-    if matches!(event, "comment" | "request_changes") && trimmed_body.is_empty() {
+    if comments.is_empty() && matches!(event, "comment" | "request_changes") && trimmed_body.is_empty() {
         return Err(AppError::InvalidArgument(
             "Comment 或 Request Changes 时必须填写评审意见".to_string(),
         ));
     }
 
     let quoted_path = shell_quote_path(repo_path);
-    let b64_body = base64::prelude::BASE64_STANDARD.encode(trimmed_body.as_bytes());
-    let review_exec = if trimmed_body.is_empty() {
+    let review_exec = if !comments.is_empty() {
+        let mut normalized_comments = Vec::with_capacity(comments.len());
+        for c in comments {
+            let path = c.path.trim();
+            let c_body = c.body.trim();
+            if path.is_empty() || path.contains('\0') {
+                return Err(AppError::InvalidArgument("行内评论文件路径无效".to_string()));
+            }
+            if c.line == 0 {
+                return Err(AppError::InvalidArgument(format!(
+                    "行内评论行号无效 ({}:{})",
+                    path, c.line
+                )));
+            }
+            if c_body.is_empty() {
+                return Err(AppError::InvalidArgument(format!(
+                    "行内评论内容不能为空 ({}:{})",
+                    path, c.line
+                )));
+            }
+            let side = match c.side.as_deref().map(str::trim) {
+                Some(s) if s.eq_ignore_ascii_case("LEFT") => "LEFT",
+                _ => "RIGHT",
+            };
+            normalized_comments.push(serde_json::json!({
+                "path": path,
+                "line": c.line,
+                "side": side,
+                "body": c_body,
+            }));
+        }
+
+        let payload = serde_json::json!({
+            "event": api_event,
+            "body": trimmed_body,
+            "comments": normalized_comments,
+        });
+        let b64_payload = base64::prelude::BASE64_STANDARD.encode(payload.to_string().as_bytes());
+        format!(
+            r##"decode_b64() {{ base64 -d 2>/dev/null || base64 --decode 2>/dev/null || base64 -D 2>/dev/null; }}
+REVIEW_OUT=$(printf '%s' "{b64}" | decode_b64 | gh api --method POST "repos/{{owner}}/{{repo}}/pulls/{pr_num}/reviews" --input - </dev/null 2>&1)"##,
+            b64 = b64_payload,
+            pr_num = pr_number,
+        )
+    } else if trimmed_body.is_empty() {
         format!(
             r#"REVIEW_OUT=$(gh pr review {pr_num} {flag} </dev/null 2>&1)"#,
             pr_num = pr_number,
             flag = event_flag
         )
     } else {
+        let b64_body = base64::prelude::BASE64_STANDARD.encode(trimmed_body.as_bytes());
         format!(
             r##"decode_b64() {{ base64 -d 2>/dev/null || base64 --decode 2>/dev/null || base64 -D 2>/dev/null; }}
 REVIEW_BODY_FILE=$(mktemp)
@@ -1913,14 +2143,23 @@ pub async fn gh_submit_pr_review(
     pr_number: u64,
     event: String,
     body: String,
+    comments: Option<Vec<GitPrInlineCommentInput>>,
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
 ) -> Result<GitPrReviewSubmitResult> {
     if pr_number == 0 {
         return Err(AppError::InvalidArgument("无效的 PR 编号".to_string()));
     }
+    let inline_comments = comments.unwrap_or_default();
     let proxy_prefix = build_remote_proxy_prefix(&state, &server_id);
-    let cmd = build_submit_pr_review_cmd(&proxy_prefix, &repo_path, pr_number, &event, &body)?;
+    let cmd = build_submit_pr_review_cmd(
+        &proxy_prefix,
+        &repo_path,
+        pr_number,
+        &event,
+        &body,
+        &inline_comments,
+    )?;
 
     let output = exec_git_command_with_reconnect(
         &server_id,
@@ -1932,6 +2171,304 @@ pub async fn gh_submit_pr_review(
     .await?;
 
     parse_submit_pr_review_output(&output, pr_number, &event)
+}
+
+fn validate_graphql_node_id(id: &str) -> Result<String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 256
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '=' | ':'))
+    {
+        return Err(AppError::InvalidArgument("无效的 Review Thread ID".to_string()));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn extract_graphql_error_message(raw_json: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(raw_json.trim()).ok()?;
+    let errs = val.get("errors")?.as_array()?;
+    let msgs: Vec<String> = errs
+        .iter()
+        .filter_map(|e| e.get("message").and_then(|m| m.as_str()).map(str::trim))
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
+    if msgs.is_empty() {
+        None
+    } else {
+        Some(msgs.join("; "))
+    }
+}
+
+pub fn build_resolve_thread_cmd(
+    proxy_prefix: &str,
+    repo_path: &str,
+    thread_id: &str,
+    resolved: bool,
+) -> Result<String> {
+    let valid_id = validate_graphql_node_id(thread_id)?;
+    let query = if resolved {
+        "mutation($threadId: ID!) { resolveReviewThread(input: { threadId: $threadId }) { thread { id isResolved } } }"
+    } else {
+        "mutation($threadId: ID!) { unresolveReviewThread(input: { threadId: $threadId }) { thread { id isResolved } } }"
+    };
+    let payload = serde_json::json!({
+        "query": query,
+        "variables": { "threadId": valid_id },
+    });
+    let b64 = base64::prelude::BASE64_STANDARD.encode(payload.to_string().as_bytes());
+    let quoted_path = shell_quote_path(repo_path);
+
+    Ok(format!(
+        r##"PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"
+export PATH
+{proxy_prefix}cd {path} 2>/dev/null || {{ echo "===REMORA_PR_ERR==="; echo "无法进入项目目录"; exit 0; }}
+if ! command -v gh >/dev/null 2>&1; then
+    echo "===REMORA_PR_ERR==="
+    echo "远端服务器未安装 GitHub CLI (gh)"
+    exit 0
+fi
+decode_b64() {{ base64 -d 2>/dev/null || base64 --decode 2>/dev/null || base64 -D 2>/dev/null; }}
+GQL_OUT=$(printf '%s' "{b64}" | decode_b64 | gh api graphql --input - </dev/null 2>&1)
+GQL_CODE=$?
+if [ $GQL_CODE -ne 0 ]; then
+    echo "===REMORA_PR_ERR==="
+    printf "%s\n" "$GQL_OUT"
+    exit 0
+fi
+echo "===REMORA_THREAD_RESOLVED=1==="
+echo "===REMORA_THREAD_JSON==="
+printf "%s\n" "$GQL_OUT"
+"##,
+        proxy_prefix = proxy_prefix,
+        path = quoted_path,
+        b64 = b64,
+    ))
+}
+
+pub fn parse_resolve_thread_output(
+    output: &str,
+    thread_id: &str,
+    expected_resolved: bool,
+) -> Result<GitPrResolveThreadResult> {
+    if let Some(pos) = output.find("===REMORA_PR_ERR===") {
+        let err_detail = output[pos + "===REMORA_PR_ERR===".len()..].trim();
+        return Err(AppError::Internal(if err_detail.is_empty() {
+            "更新讨论解决状态失败".to_string()
+        } else {
+            err_detail.to_string()
+        }));
+    }
+    if !output.contains("===REMORA_THREAD_RESOLVED=1===") {
+        let raw_trimmed = output.trim();
+        return Err(AppError::Internal(if raw_trimmed.is_empty() {
+            "更新讨论解决状态未收到远端响应".to_string()
+        } else {
+            format!("更新讨论解决状态失败:\n{}", raw_trimmed)
+        }));
+    }
+
+    let raw_json = output
+        .split("===REMORA_THREAD_JSON===")
+        .nth(1)
+        .unwrap_or("")
+        .trim();
+    if let Some(gql_err) = extract_graphql_error_message(raw_json) {
+        return Err(AppError::Internal(gql_err));
+    }
+
+    let field_key = if expected_resolved {
+        "resolveReviewThread"
+    } else {
+        "unresolveReviewThread"
+    };
+    let parsed: serde_json::Value = serde_json::from_str(raw_json).map_err(|e| {
+        AppError::Internal(format!("解析 Resolve 响应失败: {}", e))
+    })?;
+    let thread_val = parsed
+        .get("data")
+        .and_then(|d| d.get(field_key))
+        .and_then(|r| r.get("thread"))
+        .ok_or_else(|| AppError::Internal("GitHub 未返回更新后的 Thread 状态".to_string()))?;
+
+    let id = thread_val
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or(thread_id)
+        .to_string();
+    let is_resolved = thread_val
+        .get("isResolved")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(expected_resolved);
+
+    Ok(GitPrResolveThreadResult {
+        thread_id: id,
+        is_resolved,
+    })
+}
+
+#[tauri::command]
+pub async fn gh_resolve_pr_review_thread(
+    server_id: String,
+    repo_path: String,
+    thread_id: String,
+    resolved: bool,
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> Result<GitPrResolveThreadResult> {
+    let proxy_prefix = build_remote_proxy_prefix(&state, &server_id);
+    let cmd = build_resolve_thread_cmd(&proxy_prefix, &repo_path, &thread_id, resolved)?;
+
+    let output = exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(30),
+        &state,
+        Some(&app),
+    )
+    .await?;
+
+    parse_resolve_thread_output(&output, &thread_id, resolved)
+}
+
+pub fn build_reply_thread_cmd(
+    proxy_prefix: &str,
+    repo_path: &str,
+    thread_id: &str,
+    body: &str,
+) -> Result<String> {
+    let valid_id = validate_graphql_node_id(thread_id)?;
+    let trimmed_body = body.trim();
+    if trimmed_body.is_empty() {
+        return Err(AppError::InvalidArgument("回复内容不能为空".to_string()));
+    }
+    let query = "mutation($threadId: ID!, $body: String!) { addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $threadId, body: $body }) { comment { id databaseId body createdAt url author { login } } } }";
+    let payload = serde_json::json!({
+        "query": query,
+        "variables": { "threadId": valid_id, "body": trimmed_body },
+    });
+    let b64 = base64::prelude::BASE64_STANDARD.encode(payload.to_string().as_bytes());
+    let quoted_path = shell_quote_path(repo_path);
+
+    Ok(format!(
+        r##"PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"
+export PATH
+{proxy_prefix}cd {path} 2>/dev/null || {{ echo "===REMORA_PR_ERR==="; echo "无法进入项目目录"; exit 0; }}
+if ! command -v gh >/dev/null 2>&1; then
+    echo "===REMORA_PR_ERR==="
+    echo "远端服务器未安装 GitHub CLI (gh)"
+    exit 0
+fi
+decode_b64() {{ base64 -d 2>/dev/null || base64 --decode 2>/dev/null || base64 -D 2>/dev/null; }}
+GQL_OUT=$(printf '%s' "{b64}" | decode_b64 | gh api graphql --input - </dev/null 2>&1)
+GQL_CODE=$?
+if [ $GQL_CODE -ne 0 ]; then
+    echo "===REMORA_PR_ERR==="
+    printf "%s\n" "$GQL_OUT"
+    exit 0
+fi
+echo "===REMORA_THREAD_REPLIED=1==="
+echo "===REMORA_THREAD_JSON==="
+printf "%s\n" "$GQL_OUT"
+"##,
+        proxy_prefix = proxy_prefix,
+        path = quoted_path,
+        b64 = b64,
+    ))
+}
+
+pub fn parse_reply_thread_output(output: &str, thread_id: &str) -> Result<GitPrReplyThreadResult> {
+    if let Some(pos) = output.find("===REMORA_PR_ERR===") {
+        let err_detail = output[pos + "===REMORA_PR_ERR===".len()..].trim();
+        return Err(AppError::Internal(if err_detail.is_empty() {
+            "回复讨论失败".to_string()
+        } else {
+            err_detail.to_string()
+        }));
+    }
+    if !output.contains("===REMORA_THREAD_REPLIED=1===") {
+        let raw_trimmed = output.trim();
+        return Err(AppError::Internal(if raw_trimmed.is_empty() {
+            "回复讨论未收到远端响应".to_string()
+        } else {
+            format!("回复讨论失败:\n{}", raw_trimmed)
+        }));
+    }
+
+    let raw_json = output
+        .split("===REMORA_THREAD_JSON===")
+        .nth(1)
+        .unwrap_or("")
+        .trim();
+    if let Some(gql_err) = extract_graphql_error_message(raw_json) {
+        return Err(AppError::Internal(gql_err));
+    }
+
+    #[derive(serde::Deserialize, Default)]
+    struct ReplyPayload {
+        #[serde(default)]
+        comment: Option<RawGhThreadCommentNode>,
+    }
+    #[derive(serde::Deserialize, Default)]
+    struct ReplyData {
+        #[serde(default, rename = "addPullRequestReviewThreadReply")]
+        add_pull_request_review_thread_reply: Option<ReplyPayload>,
+    }
+    #[derive(serde::Deserialize, Default)]
+    struct ReplyResp {
+        #[serde(default)]
+        data: Option<ReplyData>,
+    }
+
+    let parsed: ReplyResp = serde_json::from_str(raw_json)
+        .map_err(|e| AppError::Internal(format!("解析回复响应失败: {}", e)))?;
+    let node = parsed
+        .data
+        .and_then(|d| d.add_pull_request_review_thread_reply)
+        .and_then(|p| p.comment)
+        .ok_or_else(|| AppError::Internal("GitHub 未返回新增回复内容".to_string()))?;
+
+    Ok(GitPrReplyThreadResult {
+        thread_id: thread_id.to_string(),
+        comment: GitPrReviewThreadComment {
+            id: node.id,
+            database_id: node.database_id,
+            author_login: node
+                .author
+                .map(|a| a.login.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "unknown".to_string()),
+            body: node.body,
+            created_at: node.created_at,
+            url: node.url,
+        },
+    })
+}
+
+#[tauri::command]
+pub async fn gh_reply_pr_review_thread(
+    server_id: String,
+    repo_path: String,
+    thread_id: String,
+    body: String,
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> Result<GitPrReplyThreadResult> {
+    let proxy_prefix = build_remote_proxy_prefix(&state, &server_id);
+    let cmd = build_reply_thread_cmd(&proxy_prefix, &repo_path, &thread_id, &body)?;
+
+    let output = exec_git_command_with_reconnect(
+        &server_id,
+        &cmd,
+        std::time::Duration::from_secs(30),
+        &state,
+        Some(&app),
+    )
+    .await?;
+
+    parse_reply_thread_output(&output, &thread_id)
 }
 
 pub fn build_merge_pr_cmd(
@@ -2396,6 +2933,7 @@ main
         let sample = format!(
             "==={m}GH_ACCOUNT===\nxzsean666\n\
              ==={m}PR_DETAIL_JSON===\n{{\"number\":101,\"title\":\"feat: review\",\"body\":\"### Summary\",\"url\":\"https://github.com/xzsean666/Remora/pull/101\",\"state\":\"OPEN\",\"isDraft\":false,\"baseRefName\":\"main\",\"headRefName\":\"feat/review\",\"author\":{{\"login\":\"alice\"}},\"createdAt\":\"2026-12-15T10:00:00Z\",\"updatedAt\":\"2026-12-16T01:00:00Z\",\"additions\":10,\"deletions\":2,\"changedFiles\":1,\"mergeable\":\"CONFLICTING\",\"reviewDecision\":\"\",\"reviewRequests\":[],\"reviews\":[],\"commits\":[{{\"oid\":\"1234567890abcdef\",\"messageHeadline\":\"feat: init\",\"authors\":[{{\"login\":\"alice\"}}]}}],\"files\":[{{\"path\":\"src/App.tsx\",\"additions\":10,\"deletions\":2,\"changeType\":\"MODIFIED\"}}],\"statusCheckRollup\":[{{\"status\":\"COMPLETED\",\"conclusion\":\"FAILURE\"}}]}}\n\
+             ==={m}PR_THREADS_JSON===\n{{\"data\":{{\"repository\":{{\"pullRequest\":{{\"reviewThreads\":{{\"nodes\":[{{\"id\":\"PRRT_kwDO123\",\"isResolved\":false,\"isOutdated\":false,\"path\":\"src/App.tsx\",\"line\":12,\"originalLine\":12,\"diffSide\":\"RIGHT\",\"comments\":{{\"nodes\":[{{\"id\":\"PRRC_1\",\"databaseId\":999,\"body\":\"Please guard null\",\"createdAt\":\"2026-12-16T01:10:00Z\",\"url\":\"https://github.com/xzsean666/Remora/pull/101#discussion_r999\",\"author\":{{\"login\":\"xzsean666\"}}}}]}}}}]}}}}}}}}}}\n\
              ==={m}PR_DIFF_TRUNCATED===\n0\n\
              ==={m}PR_DIFF_PATCH===\ndiff --git a/src/App.tsx b/src/App.tsx\n+===PR_ERR===\n+const x = 1;\n"
         );
@@ -2407,25 +2945,40 @@ main
         assert_eq!(detail.commits[0].short_oid, "1234567");
         assert_eq!(detail.files.len(), 1);
         assert_eq!(detail.files[0].path, "src/App.tsx");
+        assert_eq!(detail.review_threads.len(), 1);
+        assert_eq!(detail.review_threads[0].id, "PRRT_kwDO123");
+        assert!(!detail.review_threads[0].is_resolved);
+        assert_eq!(detail.review_threads[0].line, Some(12));
+        assert_eq!(detail.review_threads[0].comments[0].body, "Please guard null");
         assert!(!detail.diff_truncated);
         assert!(detail.diff_patch.contains("===PR_ERR==="));
     }
 
     #[test]
     fn test_submit_pr_review_and_merge_cmds_and_parsers() {
-        assert!(build_submit_pr_review_cmd("", "/repo", 12, "invalid", "ok").is_err());
-        assert!(build_submit_pr_review_cmd("", "/repo", 12, "request_changes", "   ").is_err());
+        assert!(build_submit_pr_review_cmd("", "/repo", 12, "invalid", "ok", &[]).is_err());
+        assert!(build_submit_pr_review_cmd("", "/repo", 12, "request_changes", "   ", &[]).is_err());
+
+        let inline_comments = vec![GitPrInlineCommentInput {
+            path: "src/App.tsx".to_string(),
+            line: 12,
+            side: Some("RIGHT".to_string()),
+            body: "Missing null guard".to_string(),
+        }];
 
         let approve_cmd =
-            build_submit_pr_review_cmd("", "/repo", 12, "approve", "LGTM!").unwrap();
+            build_submit_pr_review_cmd("", "/repo", 12, "approve", "LGTM!", &[]).unwrap();
         let empty_approve_cmd =
-            build_submit_pr_review_cmd("", "/repo", 12, "approve", "").unwrap();
+            build_submit_pr_review_cmd("", "/repo", 12, "approve", "", &[]).unwrap();
+        let inline_comment_cmd =
+            build_submit_pr_review_cmd("", "/repo", 12, "comment", "", &inline_comments).unwrap();
         let merge_cmd = build_merge_pr_cmd("", "/repo", 12, "squash", true).unwrap();
 
         if cfg!(unix) {
             for (label, script) in [
                 ("approve", &approve_cmd),
                 ("empty_approve", &empty_approve_cmd),
+                ("inline_comment", &inline_comment_cmd),
                 ("merge", &merge_cmd),
             ] {
                 let status = std::process::Command::new("bash")
@@ -2440,6 +2993,7 @@ main
 
         assert!(approve_cmd.contains("--approve --body-file"));
         assert!(empty_approve_cmd.contains("gh pr review 12 --approve </dev/null"));
+        assert!(inline_comment_cmd.contains("repos/{owner}/{repo}/pulls/12/reviews"));
         assert!(merge_cmd.contains("gh pr merge 12 --squash --delete-branch"));
 
         let rev_res = parse_submit_pr_review_output(
@@ -2461,5 +3015,52 @@ main
         assert_eq!(merge_res.pr_number, 12);
         assert_eq!(merge_res.method, "squash");
         assert_eq!(merge_res.pr.unwrap().state, "MERGED");
+    }
+
+    #[test]
+    fn test_resolve_and_reply_review_thread_cmds_and_parsers() {
+        assert!(build_resolve_thread_cmd("", "/repo", "bad id; rm -rf", true).is_err());
+        assert!(build_reply_thread_cmd("", "/repo", "PRRT_abc", "   ").is_err());
+
+        let resolve_cmd = build_resolve_thread_cmd("", "/repo", "PRRT_kwDO123", true).unwrap();
+        let reply_cmd = build_reply_thread_cmd("", "/repo", "PRRT_kwDO123", "Fixed in latest commit").unwrap();
+
+        if cfg!(unix) {
+            for (label, script) in [("resolve", &resolve_cmd), ("reply", &reply_cmd)] {
+                let status = std::process::Command::new("bash")
+                    .arg("-n")
+                    .arg("-c")
+                    .arg(script)
+                    .status()
+                    .expect("failed to run bash -n");
+                assert!(status.success(), "bash -n failed for {label}");
+            }
+        }
+
+        let resolved = parse_resolve_thread_output(
+            "===REMORA_THREAD_RESOLVED=1===\n===REMORA_THREAD_JSON===\n{\"data\":{\"resolveReviewThread\":{\"thread\":{\"id\":\"PRRT_kwDO123\",\"isResolved\":true}}}}\n",
+            "PRRT_kwDO123",
+            true,
+        )
+        .unwrap();
+        assert_eq!(resolved.thread_id, "PRRT_kwDO123");
+        assert!(resolved.is_resolved);
+
+        let gql_err = parse_resolve_thread_output(
+            "===REMORA_THREAD_RESOLVED=1===\n===REMORA_THREAD_JSON===\n{\"errors\":[{\"message\":\"Resource not accessible\"}]}\n",
+            "PRRT_kwDO123",
+            true,
+        )
+        .unwrap_err();
+        assert!(gql_err.to_string().contains("Resource not accessible"));
+
+        let replied = parse_reply_thread_output(
+            "===REMORA_THREAD_REPLIED=1===\n===REMORA_THREAD_JSON===\n{\"data\":{\"addPullRequestReviewThreadReply\":{\"comment\":{\"id\":\"PRRC_2\",\"databaseId\":1000,\"body\":\"Fixed in latest commit\",\"createdAt\":\"2026-12-16T02:30:00Z\",\"url\":\"https://github.com/a/b/pull/12#discussion_r1000\",\"author\":{\"login\":\"alice\"}}}}}\n",
+            "PRRT_kwDO123",
+        )
+        .unwrap();
+        assert_eq!(replied.thread_id, "PRRT_kwDO123");
+        assert_eq!(replied.comment.author_login, "alice");
+        assert_eq!(replied.comment.body, "Fixed in latest commit");
     }
 }

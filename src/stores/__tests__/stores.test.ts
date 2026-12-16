@@ -544,6 +544,30 @@ describe("gitStore PR submit/close lifecycle locks", () => {
     const detail = await useGitStore.getState().fetchPrDetail("srv-1", "/repo", targetPrNum);
     expect(detail?.summary.number).toBe(targetPrNum);
     expect(useGitStore.getState().selectedOpenPrNumber).toBe(targetPrNum);
+    expect(detail?.review_threads.length).toBeGreaterThan(0);
+
+    const firstThreadId = detail!.review_threads[0].id;
+    const replyRes = await useGitStore.getState().replyPrReviewThread({
+      serverId: "srv-1",
+      repoPath: "/repo",
+      threadId: firstThreadId,
+      body: "已补充空值守卫",
+    });
+    expect(replyRes.comment.body).toBe("已补充空值守卫");
+    expect(
+      useGitStore.getState().prDetail?.review_threads[0].comments.some(
+        (c) => c.body === "已补充空值守卫"
+      )
+    ).toBe(true);
+
+    const resolveRes = await useGitStore.getState().resolvePrReviewThread({
+      serverId: "srv-1",
+      repoPath: "/repo",
+      threadId: firstThreadId,
+      resolved: true,
+    });
+    expect(resolveRes.is_resolved).toBe(true);
+    expect(useGitStore.getState().prDetail?.review_threads[0].is_resolved).toBe(true);
 
     const reviewRes = await useGitStore.getState().submitPrReview({
       serverId: "srv-1",

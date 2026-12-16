@@ -231,6 +231,8 @@ pub fn run() {
             commands::git_pr::gh_list_open_prs,
             commands::git_pr::gh_get_pr_detail,
             commands::git_pr::gh_submit_pr_review,
+            commands::git_pr::gh_resolve_pr_review_thread,
+            commands::git_pr::gh_reply_pr_review_thread,
             commands::git_pr::gh_merge_pr,
             commands::git_actions::gh_get_workflows_overview,
             commands::git_actions::gh_trigger_workflow,

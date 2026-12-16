@@ -5,6 +5,8 @@ import {
   generatePrReview,
   parseAiPrResponse,
   parseAiPrReviewResponse,
+  parseUnifiedDiffLines,
+  splitReviewDiffIntoBatches,
   splitUnifiedDiffByFile,
 } from "../aiPrService";
 import type { GitPrDetailResult, GitPrPreviewResult } from "../../utils/tauriBridge";
@@ -175,6 +177,7 @@ const SAMPLE_PR_DETAIL: GitPrDetailResult = {
     },
   ],
   reviews: [],
+  review_threads: [],
   diff_patch: `diff --git a/src/auth.ts b/src/auth.ts
 --- a/src/auth.ts
 +++ b/src/auth.ts
@@ -282,10 +285,155 @@ BLOCK
 
     const [, init] = fetchMock.mock.calls[0];
     const body = JSON.parse(String((init as RequestInit).body));
+    const systemPrompt = String(body.messages[0].content);
     const userPrompt = String(body.messages[1].content);
+    expect(systemPrompt).toContain("### 审查结论");
+    expect(systemPrompt).toContain("### 详细检查与建议");
     expect(userPrompt).toContain("Reviewer focus note: 关注空值边界");
     expect(userPrompt).toContain("verifyToken");
     expect(userPrompt).toContain("[Skipped lock/minified files (1): pnpm-lock.yaml]");
     expect(userPrompt).not.toContain("lockfileVersion: '9.0'");
+  });
+
+  it("splits multi-file diffs into bounded batches and runs multi-pass deepAudit with BLOCK preservation", async () => {
+    const multiFileDetail: GitPrDetailResult = {
+      ...SAMPLE_PR_DETAIL,
+      files: [
+        { path: "src/a.ts", additions: 50, deletions: 0, status: "MODIFIED" },
+        { path: "src/b.ts", additions: 50, deletions: 0, status: "MODIFIED" },
+        { path: "src/c.ts", additions: 50, deletions: 0, status: "MODIFIED" },
+        { path: "pnpm-lock.yaml", additions: 100, deletions: 0, status: "MODIFIED" },
+      ],
+      diff_patch: [
+        `diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,3 @@\n+export const a = "${"x".repeat(1400)}";`,
+        `diff --git a/src/b.ts b/src/b.ts\n--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1,1 +1,3 @@\n+export const b = "${"y".repeat(700)}";`,
+        `diff --git a/src/c.ts b/src/c.ts\n--- a/src/c.ts\n+++ b/src/c.ts\n@@ -1,1 +1,3 @@\n+export const c = "${"z".repeat(700)}";`,
+        `diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml\n--- a/pnpm-lock.yaml\n+++ b/pnpm-lock.yaml\n@@ -1,1 +1,2 @@\n+lockfileVersion: '9.0'`,
+      ].join("\n"),
+    };
+
+    const split = splitReviewDiffIntoBatches(multiFileDetail, 2000, 2);
+    expect(split.skippedFiles).toEqual(["pnpm-lock.yaml"]);
+    expect(split.batches.length).toBe(2);
+    expect(split.batches[0].files).toEqual(["src/a.ts"]);
+    expect(split.batches[1].files).toEqual(["src/b.ts", "src/c.ts"]);
+
+    // Now test generatePrReview with deepAudit=true across 3 files (maxFilesPerBatch=4, so force split with >9000 chars)
+    const hugeDetail: GitPrDetailResult = {
+      ...multiFileDetail,
+      diff_patch: [
+        `diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,2 @@\n+export const a = "${"a".repeat(5200)}";`,
+        `diff --git a/src/b.ts b/src/b.ts\n--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1,1 +1,2 @@\n+export const b = "${"b".repeat(5200)}";`,
+      ].join("\n"),
+    };
+
+    const fetchMock = vi
+      .fn()
+      // Batch 1 -> PASS
+      .mockResolvedValueOnce({
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        text: async () =>
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content:
+                    "===VERDICT===\nPASS\n===SUMMARY===\n- src/a.ts 正常\n===FINDINGS===\nNONE\n===MESSAGE===\nOK",
+                },
+              },
+            ],
+          }),
+      })
+      // Batch 2 -> BLOCK
+      .mockResolvedValueOnce({
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        text: async () =>
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content:
+                    "===VERDICT===\nBLOCK\n===SUMMARY===\n- src/b.ts 存在空指针风险\n===FINDINGS===\n- src/b.ts: 未校验输入可能崩溃\n===MESSAGE===\nBlocked",
+                },
+              },
+            ],
+          }),
+      })
+      // Synthesis -> even if synthesis says WARN, invariant preserves BLOCK!
+      .mockResolvedValueOnce({
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        text: async () =>
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content:
+                    "===VERDICT===\nWARN\n===SUMMARY===\n- 汇总两个批次结果\n===FINDINGS===\n- src/b.ts: 请补充空值检查\n===MESSAGE===\n### 审查结论\n- 需先修复空值问题",
+                },
+              },
+            ],
+          }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const progressEvents: string[] = [];
+    const res = await generatePrReview(hugeDetail, {
+      apiKey: "test-key",
+      baseUrl: "https://example.com/v1",
+      model: "test-model",
+      language: "zh",
+      deepAudit: true,
+      onProgress: (p) => progressEvents.push(`${p.stage}:${p.current}/${p.total}`),
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(progressEvents).toEqual(["batch:1/2", "batch:2/2", "synthesizing:2/2"]);
+    expect(res.verdict).toBe("BLOCK");
+    expect(res.findings).toContain("src/b.ts: 未校验输入可能崩溃");
+    expect(res.message).toContain("### 审查结论");
+  });
+
+  it("parseUnifiedDiffLines computes accurate old/new line numbers and LEFT/RIGHT sides", () => {
+    const patch = [
+      "diff --git a/src/demo.ts b/src/demo.ts",
+      "--- a/src/demo.ts",
+      "+++ b/src/demo.ts",
+      "@@ -10,3 +10,3 @@",
+      " const keep = 1;",
+      "-const oldVal = 2;",
+      "+const newVal = 3;",
+    ].join("\n");
+
+    const lines = parseUnifiedDiffLines(patch);
+    const hunkLines = lines.filter((l) => l.targetLine !== null);
+    expect(hunkLines).toEqual([
+      {
+        rawLine: " const keep = 1;",
+        kind: "ctx",
+        oldNum: 10,
+        newNum: 10,
+        side: "RIGHT",
+        targetLine: 10,
+      },
+      {
+        rawLine: "-const oldVal = 2;",
+        kind: "del",
+        oldNum: 11,
+        newNum: null,
+        side: "LEFT",
+        targetLine: 11,
+      },
+      {
+        rawLine: "+const newVal = 3;",
+        kind: "add",
+        oldNum: null,
+        newNum: 11,
+        side: "RIGHT",
+        targetLine: 11,
+      },
+    ]);
   });
 });
