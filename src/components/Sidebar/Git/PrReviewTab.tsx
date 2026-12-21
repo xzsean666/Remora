@@ -37,6 +37,7 @@ import {
 } from "lucide-react";
 import { useGitStore } from "../../../stores/gitStore";
 import {
+  countReviewDiscussionItems,
   detectDeterministicPrRisks,
   generatePrReview,
   GeneratedPrReview,
@@ -381,6 +382,7 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
   const [showBody, setShowBody] = useState(true);
   const [showCommits, setShowCommits] = useState(false);
   const [showReviews, setShowReviews] = useState(false);
+  const [showComments, setShowComments] = useState(true);
   const [showThreadsPanel, setShowThreadsPanel] = useState(true);
   const [threadFilter, setThreadFilter] = useState<"unresolved" | "all">("unresolved");
   const [expandedFiles, setExpandedFiles] = useState<Record<string, boolean>>({});
@@ -402,6 +404,7 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
   // AI review + comment editor state
   const [reviewerNote, setReviewerNote] = useState("");
   const [deepAudit, setDeepAudit] = useState(false);
+  const [includeDiscussions, setIncludeDiscussions] = useState(true);
   const [auditProgress, setAuditProgress] = useState<PrReviewProgress | null>(null);
   const [aiGenerating, setAiGenerating] = useState(false);
   const [aiReview, setAiReview] = useState<GeneratedPrReview | null>(null);
@@ -554,6 +557,7 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
         language: commitLang,
         reviewerNote,
         deepAudit,
+        includeDiscussions,
         onProgress: (p) => setAuditProgress(p),
       });
       setAiReview(res);
@@ -580,6 +584,16 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
 
   const deepAuditBatchSummary = useMemo(
     () => (activeDetail ? splitReviewDiffIntoBatches(activeDetail) : null),
+    [activeDetail]
+  );
+
+  const discussionCounts = useMemo(
+    () => (activeDetail ? countReviewDiscussionItems(activeDetail) : null),
+    [activeDetail]
+  );
+
+  const prComments = useMemo(
+    () => activeDetail?.comments ?? [],
     [activeDetail]
   );
 
@@ -1295,7 +1309,7 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
                         </span>
                       </div>
                       {showReviews && (
-                        <div className="p-2 max-h-36 overflow-y-auto space-y-1.5 text-[10.5px]">
+                        <div className="p-2 max-h-48 overflow-y-auto space-y-1.5 text-[10.5px]">
                           {activeDetail.reviews.map((r, idx) => (
                             <div key={idx} className="p-1.5 rounded bg-[#141414] border border-vscode-border/50">
                               <div className="flex items-center justify-between gap-1">
@@ -1313,12 +1327,71 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
                                 </span>
                               </div>
                               {r.body && (
-                                <div className="mt-1 text-vscode-textMuted line-clamp-2">{r.body}</div>
+                                <div className="mt-1 text-vscode-textMuted whitespace-pre-wrap break-words select-text">
+                                  {r.body}
+                                </div>
                               )}
                             </div>
                           ))}
                         </div>
                       )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* PR Conversation Comments */}
+              {prComments.length > 0 && (
+                <div className="border border-vscode-border/70 rounded-lg overflow-hidden bg-[#181819]">
+                  <div
+                    onClick={() => setShowComments((v) => !v)}
+                    className="px-3 py-2 bg-[#222224] hover:bg-[#272729] flex items-center justify-between gap-2 cursor-pointer select-none"
+                  >
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-vscode-textBright">
+                      {showComments ? (
+                        <ChevronDown className="w-3.5 h-3.5 text-vscode-textMuted" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 text-vscode-textMuted" />
+                      )}
+                      <MessageSquare className="w-3.5 h-3.5 text-sky-400" />
+                      <span>PR 讨论评论 ({prComments.length})</span>
+                    </div>
+                    <span className="text-[10px] text-vscode-textMuted">
+                      AI 复核时将自动读取并核验对方解释
+                    </span>
+                  </div>
+                  {showComments && (
+                    <div className="p-2 max-h-64 overflow-y-auto space-y-2">
+                      {prComments.map((cm, idx) => (
+                        <div
+                          key={cm.id || `${cm.author_login}_${cm.created_at}_${idx}`}
+                          className="p-2.5 rounded bg-[#141414] border border-vscode-border/60 space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[10.5px] text-vscode-textMuted">
+                            <span className="font-semibold text-white inline-flex items-center gap-1">
+                              <User className="w-2.5 h-2.5 text-sky-400" />
+                              {cm.author_login}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              {cm.created_at && <span>{formatRelativeTime(cm.created_at)}</span>}
+                              {cm.url && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenExternalUrl(cm.url)}
+                                  className="text-sky-400 hover:text-sky-300 cursor-pointer"
+                                  title="在 GitHub 中查看此评论"
+                                >
+                                  <ExternalLink className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <div
+                            className={MARKDOWN_PROSE_CLASSES}
+                            dangerouslySetInnerHTML={{ __html: renderSafeMarkdownHtml(cm.body) }}
+                          />
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -1822,6 +1895,30 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {/* Include Prior Reviews / Threads / Comments Context Toggle */}
+                    {discussionCounts && discussionCounts.total > 0 && (
+                      <label
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[10.5px] cursor-pointer select-none ${
+                          includeDiscussions
+                            ? "bg-sky-950/60 border-sky-600/70 text-sky-200"
+                            : "bg-[#141414] border-vscode-border/70 text-vscode-textMuted hover:text-white"
+                        }`}
+                        title={`将把已有 ${discussionCounts.reviews} 条评审、${discussionCounts.threads} 个行内讨论（${discussionCounts.threadComments} 条回复）与 ${discussionCounts.comments} 条 PR 评论传给 AI，结合 Diff 核验对方解释并判断是否继续 BLOCK 或改为 Approve`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={includeDiscussions}
+                          onChange={(e) => setIncludeDiscussions(e.target.checked)}
+                          disabled={aiGenerating}
+                          className="accent-sky-500 cursor-pointer"
+                        />
+                        <span>参考评论复核</span>
+                        <span className="text-[9.5px] text-sky-300/90">
+                          ({discussionCounts.total})
+                        </span>
+                      </label>
+                    )}
+
                     {/* Deep / Chunked Multi-Pass Audit Toggle */}
                     <label
                       className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[10.5px] cursor-pointer select-none ${

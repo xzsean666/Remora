@@ -103,20 +103,23 @@
 | **TASK-092** | PR 弹窗新增 Open PRs 评审 Tab、AI 致命错误门禁拦截、Approve 评语生成与合并支持 | TASK-086, TASK-087, TASK-088, TASK-090 | **DONE** | `docs/AI/tasks/TASK-092.md` |
 | **TASK-093** | 桌面端低功耗与 Linux WebKitGTK 待机/多窗口 CPU 占用深度优化（移除常驻脉冲动画、最小化/失焦感知暂停、按需光标闪烁与自适应轮询） | TASK-056, TASK-085, TASK-092 | **DONE** | `docs/AI/tasks/TASK-093.md` |
 | **TASK-094** | Open PRs 评审工作台全面增强（已 Approve 状态锁、底部 Merge、结构化详尽评语、加强审计与行内评论/Resolve） | TASK-092 | **DONE** | `docs/AI/tasks/TASK-094.md` |
+| **TASK-095** | PR 复核增强：拉取 PR 讨论评论并在 AI 审查时注入历史评审/行内回复/评论以判定继续 Block 或 Approve | TASK-094 | **DONE** | `docs/AI/tasks/TASK-095.md` |
 
 ---
 
 ## 2. 任务状态统计
 
-- **已完成 (DONE)**: 94
+- **已完成 (DONE)**: 95
 - **进行中 (IN_PROGRESS)**: 0
 - **待处理 (TODO)**: 0
 - **阻塞中 (BLOCKED)**: 0
-- **总任务数**: 94
+- **总任务数**: 95
 
 ---
 
 ## 3. 项目执行总结
+
+- **TASK-095** 圆满完成：PR 复核增强——读取对方评论与历史评审以判断是否继续 Block 或 Approve。核心落地：1) Rust 后端 (`src-tauri/src/commands/git_pr.rs`) 在 `gh_get_pr_detail` 新增 `GitPrCommentItem` 与 `comments` 字段拉取（保留老版本 `gh` 兼容回退）；2) `aiPrService.ts` 新增 `countReviewDiscussionItems` 与 `formatReviewDiscussionContext`，在单轮与 `deepAudit` 分批/汇总阶段默认注入历史 `reviews`、`review_threads`（含作者回复）及 `comments`，并在提示词中加入防提示注入约束与 `### 历史阻断项与回复复核` 判断规范；3) `PrReviewTab.tsx` 新增 `PR 讨论评论` 卡片（Markdown 安全渲染）、展开 `已有评审` 正文，并增加默认开启的 `参考评论复核 (N)` 开关；4) `cargo test`（91 单元 + 1 E2E）、`pnpm test`（5 文件 48 用例）、`pnpm exec tsc --noEmit` 与 `pnpm build` 全部通过。
 
 - **TASK-094** 圆满完成：Open PRs 评审工作台全面增强。核心落地：1) `PrReviewTab.tsx` 在 `isAlreadyApprovedByViewer` 为真时禁用底部 `Approve` 按钮并展示 `已 Approve`，同时在底部 sticky Footer 同步提供 Merge 策略、删源分支与 `Merge PR` 按钮；2) `aiPrService.ts` 升级 `generatePrReview` 为结构化分条详尽 Markdown 输出，新增 `splitReviewDiffIntoBatches` 与 `deepAudit` 多轮分批审计 + 汇总精炼（严格保持 `BLOCK` 单调性），新增 `parseUnifiedDiffLines` 精确解析新旧行号；3) Rust 后端 (`git_pr.rs`, `lib.rs`) 在 `gh_get_pr_detail` 中补充 `gh api graphql` 拉取 `reviewThreads`，扩展 `gh_submit_pr_review` 支持行内评论列表，新增 `gh_resolve_pr_review_thread` 与 `gh_reply_pr_review_thread`；4) 前端支持讨论串概览过滤定位、行内回复/Resolve/Reopen 及悬停代码行添加待提交批注或立即行内评论；5) `cargo test`（91 单元 + 1 E2E）、`pnpm test`（5 文件 47 用例）、`pnpm exec tsc --noEmit` 与 `pnpm build` 全部通过。
 

@@ -894,6 +894,15 @@ export async function safeInvoke<T = any>(cmd: string, args?: Record<string, any
           },
         ],
         reviews: [],
+        comments: [
+          {
+            id: "IC_mock_1",
+            author_login: isSelf ? "demo-user" : "teammate-dev",
+            body: "已按要求确认空态边界，这里不会返回 null，另外已在最新 commit 补了防护。",
+            created_at: new Date(Date.now() - 8 * 60 * 1000).toISOString(),
+            url: `https://github.com/xzsean666/Remora/pull/${num}#issuecomment-1`,
+          },
+        ],
         review_threads: [
           {
             id: "PRRT_mock_1",
@@ -1544,6 +1553,14 @@ export interface GitPrReviewItem {
   submitted_at: string;
 }
 
+export interface GitPrCommentItem {
+  id: string;
+  author_login: string;
+  body: string;
+  created_at: string;
+  url: string;
+}
+
 export interface GitPrCommitItem {
   oid: string;
   short_oid: string;
@@ -1596,6 +1613,7 @@ export interface GitPrDetailResult {
   commits: GitPrCommitItem[];
   reviews: GitPrReviewItem[];
   review_threads: GitPrReviewThread[];
+  comments: GitPrCommentItem[];
   diff_patch: string;
   diff_truncated: boolean;
   error?: string | null;

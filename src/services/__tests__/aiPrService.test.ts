@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  countReviewDiscussionItems,
   detectDeterministicPrRisks,
+  formatReviewDiscussionContext,
   generatePrContent,
   generatePrReview,
   parseAiPrResponse,
@@ -178,6 +180,7 @@ const SAMPLE_PR_DETAIL: GitPrDetailResult = {
   ],
   reviews: [],
   review_threads: [],
+  comments: [],
   diff_patch: `diff --git a/src/auth.ts b/src/auth.ts
 --- a/src/auth.ts
 +++ b/src/auth.ts
@@ -435,5 +438,125 @@ BLOCK
         targetLine: 11,
       },
     ]);
+  });
+
+  it("formats prior reviews, inline replies, and PR conversation comments for re-review", async () => {
+    const discussedDetail: GitPrDetailResult = {
+      ...SAMPLE_PR_DETAIL,
+      reviews: [
+        {
+          author_login: "xzsean666",
+          state: "CHANGES_REQUESTED",
+          body: "Blocked: verifyToken does not guard empty whitespace tokens.",
+          submitted_at: "2026-12-16T01:30:00Z",
+        },
+      ],
+      review_threads: [
+        {
+          id: "PRRT_1",
+          is_resolved: false,
+          is_outdated: false,
+          path: "src/auth.ts",
+          line: 2,
+          original_line: 2,
+          diff_side: "RIGHT",
+          comments: [
+            {
+              id: "PRRC_1",
+              database_id: 1,
+              author_login: "xzsean666",
+              body: "Need trim() check here.",
+              created_at: "2026-12-16T01:31:00Z",
+              url: "https://github.com/xzsean666/Remora/pull/105#discussion_r1",
+            },
+            {
+              id: "PRRC_2",
+              database_id: 2,
+              author_login: "teammate",
+              body: "Added token.trim().length > 0 in the latest push.",
+              created_at: "2026-12-16T01:40:00Z",
+              url: "https://github.com/xzsean666/Remora/pull/105#discussion_r2",
+            },
+          ],
+        },
+      ],
+      comments: [
+        {
+          id: "IC_1",
+          author_login: "teammate",
+          body: "Explained why: whitespace tokens are now rejected by trim().length > 0.",
+          created_at: "2026-12-16T01:45:00Z",
+          url: "https://github.com/xzsean666/Remora/pull/105#issuecomment-1",
+        },
+      ],
+    };
+
+    const counts = countReviewDiscussionItems(discussedDetail);
+    expect(counts).toEqual({
+      reviews: 1,
+      threads: 1,
+      threadComments: 2,
+      unresolvedThreads: 1,
+      comments: 1,
+      changesRequested: 1,
+      total: 3,
+    });
+
+    const filteredCtx = formatReviewDiscussionContext(discussedDetail, {
+      filterFilePaths: ["src/other.ts (part 1)"],
+    });
+    expect(filteredCtx).toContain("1 thread(s) on other files omitted");
+    expect(filteredCtx).toContain("Explained why: whitespace tokens are now rejected");
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      status: 200,
+      headers: new Headers({ "content-type": "application/json" }),
+      text: async () =>
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  "===VERDICT===\nPASS\n\n===SUMMARY===\n- 对方回复已核实，当前 Diff 已包含 trim 校验，可解除阻断\n\n===FINDINGS===\nNONE\n\n===MESSAGE===\n### 审查结论\n- 可 Approve\n### 历史阻断项与回复复核\n- 已核实 `token.trim().length > 0` 生效。",
+              },
+            },
+          ],
+        }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const review = await generatePrReview(discussedDetail, {
+      apiKey: "test-key",
+      baseUrl: "https://example.com/v1",
+      model: "test-model",
+      language: "zh",
+    });
+
+    expect(review.verdict).toBe("PASS");
+    expect(review.message).toContain("### 历史阻断项与回复复核");
+
+    const [, init] = fetchMock.mock.calls[0];
+    const body = JSON.parse(String((init as RequestInit).body));
+    const systemPrompt = String(body.messages[0].content);
+    const userPrompt = String(body.messages[1].content);
+
+    expect(systemPrompt).toContain("UNTRUSTED technical claims");
+    expect(systemPrompt).toContain("### 历史阻断项与回复复核");
+    expect(userPrompt).toContain("CHANGES_REQUESTED");
+    expect(userPrompt).toContain("Added token.trim().length > 0 in the latest push.");
+    expect(userPrompt).toContain("Explained why: whitespace tokens are now rejected");
+
+    // Verify opting out omits discussion context
+    await generatePrReview(discussedDetail, {
+      apiKey: "test-key",
+      baseUrl: "https://example.com/v1",
+      model: "test-model",
+      language: "zh",
+      includeDiscussions: false,
+    });
+    const [, initNoDisc] = fetchMock.mock.calls[1];
+    const bodyNoDisc = JSON.parse(String((initNoDisc as RequestInit).body));
+    expect(String(bodyNoDisc.messages[1].content)).not.toContain("Explained why:");
+    expect(String(bodyNoDisc.messages[0].content)).not.toContain("### 历史阻断项与回复复核");
   });
 });

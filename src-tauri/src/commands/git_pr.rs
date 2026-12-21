@@ -116,6 +116,15 @@ pub struct GitPrReviewItem {
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GitPrCommentItem {
+    pub id: String,
+    pub author_login: String,
+    pub body: String,
+    pub created_at: String,
+    pub url: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct GitPrCommitItem {
     pub oid: String,
     pub short_oid: String,
@@ -175,6 +184,8 @@ pub struct GitPrDetailResult {
     pub reviews: Vec<GitPrReviewItem>,
     #[serde(default)]
     pub review_threads: Vec<GitPrReviewThread>,
+    #[serde(default)]
+    pub comments: Vec<GitPrCommentItem>,
     pub diff_patch: String,
     pub diff_truncated: bool,
     pub error: Option<String>,
@@ -1270,6 +1281,21 @@ struct RawGhReview {
 
 #[derive(serde::Deserialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
+struct RawGhIssueComment {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    author: Option<RawGhUser>,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    url: String,
+}
+
+#[derive(serde::Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
 struct RawGhStatusCheck {
     #[serde(default)]
     status: Option<String>,
@@ -1342,6 +1368,8 @@ struct RawGhRichPr {
     review_requests: Vec<RawGhReviewRequest>,
     #[serde(default)]
     reviews: Vec<RawGhReview>,
+    #[serde(default)]
+    comments: Vec<RawGhIssueComment>,
     #[serde(default)]
     status_check_rollup: Vec<RawGhStatusCheck>,
     #[serde(default)]
@@ -1808,14 +1836,17 @@ GH_ACCOUNT=$(gh api user --jq .login 2>/dev/null || echo "")
 echo "==={m}GH_ACCOUNT==="
 printf "%s\n" "$GH_ACCOUNT"
 
-PR_JSON=$(gh pr view {pr_num} --json number,title,body,url,state,isDraft,baseRefName,headRefName,author,createdAt,updatedAt,additions,deletions,changedFiles,mergeable,reviewDecision,reviewRequests,reviews,commits,files,statusCheckRollup 2>&1)
+PR_JSON=$(gh pr view {pr_num} --json number,title,body,url,state,isDraft,baseRefName,headRefName,author,createdAt,updatedAt,additions,deletions,changedFiles,mergeable,reviewDecision,reviewRequests,reviews,comments,commits,files,statusCheckRollup 2>&1)
 PR_CODE=$?
 if [ $PR_CODE -ne 0 ]; then
-    PR_JSON_FALLBACK=$(gh pr view {pr_num} --json number,title,body,url,state,isDraft,baseRefName,headRefName,author,createdAt,updatedAt,reviewRequests,reviews,commits,files 2>&1)
+    PR_JSON_FALLBACK=$(gh pr view {pr_num} --json number,title,body,url,state,isDraft,baseRefName,headRefName,author,createdAt,updatedAt,reviewRequests,reviews,comments,commits,files 2>&1)
     if [ $? -ne 0 ]; then
-        echo "==={m}PR_ERR==="
-        printf "%s\n" "$PR_JSON"
-        exit 0
+        PR_JSON_FALLBACK=$(gh pr view {pr_num} --json number,title,body,url,state,isDraft,baseRefName,headRefName,author,createdAt,updatedAt,reviewRequests,reviews,commits,files 2>&1)
+        if [ $? -ne 0 ]; then
+            echo "==={m}PR_ERR==="
+            printf "%s\n" "$PR_JSON"
+            exit 0
+        fi
     fi
     PR_JSON="$PR_JSON_FALLBACK"
 fi
@@ -1938,6 +1969,23 @@ pub fn parse_get_pr_detail_output_with_marker(
 
     let review_threads = parse_review_threads_json(&get_joined("PR_THREADS_JSON"));
 
+    let comments = raw
+        .comments
+        .into_iter()
+        .filter(|c| !c.body.trim().is_empty())
+        .map(|c| GitPrCommentItem {
+            id: c.id,
+            author_login: c
+                .author
+                .map(|a| a.login.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "unknown".to_string()),
+            body: c.body,
+            created_at: c.created_at,
+            url: c.url,
+        })
+        .collect();
+
     let diff_truncated = get_first("PR_DIFF_TRUNCATED") == "1";
     let diff_patch = get_joined("PR_DIFF_PATCH").trim_end().to_string();
 
@@ -1949,6 +1997,7 @@ pub fn parse_get_pr_detail_output_with_marker(
         commits,
         reviews,
         review_threads,
+        comments,
         diff_patch,
         diff_truncated,
         error: None,
@@ -2932,7 +2981,7 @@ main
 
         let sample = format!(
             "==={m}GH_ACCOUNT===\nxzsean666\n\
-             ==={m}PR_DETAIL_JSON===\n{{\"number\":101,\"title\":\"feat: review\",\"body\":\"### Summary\",\"url\":\"https://github.com/xzsean666/Remora/pull/101\",\"state\":\"OPEN\",\"isDraft\":false,\"baseRefName\":\"main\",\"headRefName\":\"feat/review\",\"author\":{{\"login\":\"alice\"}},\"createdAt\":\"2026-12-15T10:00:00Z\",\"updatedAt\":\"2026-12-16T01:00:00Z\",\"additions\":10,\"deletions\":2,\"changedFiles\":1,\"mergeable\":\"CONFLICTING\",\"reviewDecision\":\"\",\"reviewRequests\":[],\"reviews\":[],\"commits\":[{{\"oid\":\"1234567890abcdef\",\"messageHeadline\":\"feat: init\",\"authors\":[{{\"login\":\"alice\"}}]}}],\"files\":[{{\"path\":\"src/App.tsx\",\"additions\":10,\"deletions\":2,\"changeType\":\"MODIFIED\"}}],\"statusCheckRollup\":[{{\"status\":\"COMPLETED\",\"conclusion\":\"FAILURE\"}}]}}\n\
+             ==={m}PR_DETAIL_JSON===\n{{\"number\":101,\"title\":\"feat: review\",\"body\":\"### Summary\",\"url\":\"https://github.com/xzsean666/Remora/pull/101\",\"state\":\"OPEN\",\"isDraft\":false,\"baseRefName\":\"main\",\"headRefName\":\"feat/review\",\"author\":{{\"login\":\"alice\"}},\"createdAt\":\"2026-12-15T10:00:00Z\",\"updatedAt\":\"2026-12-16T01:00:00Z\",\"additions\":10,\"deletions\":2,\"changedFiles\":1,\"mergeable\":\"CONFLICTING\",\"reviewDecision\":\"\",\"reviewRequests\":[],\"reviews\":[],\"comments\":[{{\"id\":\"IC_1\",\"author\":{{\"login\":\"alice\"}},\"body\":\"Already guarded upstream in middleware.\",\"createdAt\":\"2026-12-16T01:20:00Z\",\"url\":\"https://github.com/xzsean666/Remora/pull/101#issuecomment-1\"}},{{\"id\":\"IC_2\",\"author\":null,\"body\":\"   \",\"createdAt\":\"2026-12-16T01:25:00Z\",\"url\":\"\"}}],\"commits\":[{{\"oid\":\"1234567890abcdef\",\"messageHeadline\":\"feat: init\",\"authors\":[{{\"login\":\"alice\"}}]}}],\"files\":[{{\"path\":\"src/App.tsx\",\"additions\":10,\"deletions\":2,\"changeType\":\"MODIFIED\"}}],\"statusCheckRollup\":[{{\"status\":\"COMPLETED\",\"conclusion\":\"FAILURE\"}}]}}\n\
              ==={m}PR_THREADS_JSON===\n{{\"data\":{{\"repository\":{{\"pullRequest\":{{\"reviewThreads\":{{\"nodes\":[{{\"id\":\"PRRT_kwDO123\",\"isResolved\":false,\"isOutdated\":false,\"path\":\"src/App.tsx\",\"line\":12,\"originalLine\":12,\"diffSide\":\"RIGHT\",\"comments\":{{\"nodes\":[{{\"id\":\"PRRC_1\",\"databaseId\":999,\"body\":\"Please guard null\",\"createdAt\":\"2026-12-16T01:10:00Z\",\"url\":\"https://github.com/xzsean666/Remora/pull/101#discussion_r999\",\"author\":{{\"login\":\"xzsean666\"}}}}]}}}}]}}}}}}}}}}\n\
              ==={m}PR_DIFF_TRUNCATED===\n0\n\
              ==={m}PR_DIFF_PATCH===\ndiff --git a/src/App.tsx b/src/App.tsx\n+===PR_ERR===\n+const x = 1;\n"
@@ -2945,6 +2994,10 @@ main
         assert_eq!(detail.commits[0].short_oid, "1234567");
         assert_eq!(detail.files.len(), 1);
         assert_eq!(detail.files[0].path, "src/App.tsx");
+        assert_eq!(detail.comments.len(), 1);
+        assert_eq!(detail.comments[0].id, "IC_1");
+        assert_eq!(detail.comments[0].author_login, "alice");
+        assert_eq!(detail.comments[0].body, "Already guarded upstream in middleware.");
         assert_eq!(detail.review_threads.len(), 1);
         assert_eq!(detail.review_threads[0].id, "PRRT_kwDO123");
         assert!(!detail.review_threads[0].is_resolved);
