@@ -214,6 +214,24 @@ pub async fn tmux_kill_session(
     Ok(())
 }
 
+pub(crate) fn build_tmux_kill_all_cmd() -> &'static str {
+    "tmux kill-server 2>/dev/null || true"
+}
+
+#[tauri::command]
+pub async fn tmux_kill_all_sessions(
+    server_id: String,
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> Result<()> {
+    ensure_server_connected(&server_id, &state, Some(&app)).await?;
+    state
+        .connection
+        .exec_command(&server_id, build_tmux_kill_all_cmd())
+        .await?;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn tmux_new_session(
     server_id: String,
@@ -239,4 +257,17 @@ pub async fn tmux_new_session(
     cmd.push_str(" \\; set -g mouse on \\; unbind-key -n MouseDown3Pane \\; unbind-key -n MouseDown3Status \\; unbind-key -n MouseDown3StatusLeft \\; unbind-key -n M-MouseDown3Pane");
     state.connection.exec_command(&server_id, &cmd).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_tmux_kill_all_cmd;
+
+    #[test]
+    fn tmux_kill_all_cmd_is_idempotent() {
+        assert_eq!(
+            build_tmux_kill_all_cmd(),
+            "tmux kill-server 2>/dev/null || true"
+        );
+    }
 }

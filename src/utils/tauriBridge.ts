@@ -1236,6 +1236,10 @@ export async function killTmuxSession(serverId: string, sessionName: string): Pr
   await safeInvoke("tmux_kill_session", { serverId, sessionName });
 }
 
+export async function killAllTmuxSessions(serverId: string): Promise<void> {
+  await safeInvoke("tmux_kill_all_sessions", { serverId });
+}
+
 export async function createTmuxSession(
   serverId: string,
   sessionName: string,

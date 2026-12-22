@@ -15,6 +15,7 @@ import {
 import {
   listTmuxSessions,
   killTmuxSession,
+  killAllTmuxSessions,
   createTmuxSession,
   TmuxSessionInfo,
   formatErrorMessage,
@@ -54,6 +55,7 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
   const {
     openTmuxSession,
     closeTmuxTerminals,
+    closeAllTmuxTerminals,
     sendDataToActiveTerminal,
     sessions: terminalSessions,
     activeSessionId,
@@ -73,6 +75,8 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
   const [isCreating, setIsCreating] = useState(false);
   const [deletingName, setDeletingName] = useState<string | null>(null);
   const [confirmKillName, setConfirmKillName] = useState<string | null>(null);
+  const [isClearingAll, setIsClearingAll] = useState(false);
+  const [confirmKillAll, setConfirmKillAll] = useState(false);
   const wasOpenRef = React.useRef(false);
 
   const fetchSessions = useCallback(async () => {
@@ -86,7 +90,11 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
     try {
       const res = await listTmuxSessions(effectiveServerId);
       setInstalled(res.installed);
-      setSessions(res.sessions || []);
+      const nextSessions = res.sessions || [];
+      setSessions(nextSessions);
+      if (nextSessions.length === 0) {
+        setConfirmKillAll(false);
+      }
       if (res.error) {
         setError(res.error);
       }
@@ -102,6 +110,8 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
       if (!wasOpenRef.current) {
         setCustomDir(detectedCwd);
         setNewSessionName(getDefaultTmuxSessionName(detectedCwd));
+        setConfirmKillName(null);
+        setConfirmKillAll(false);
       }
       fetchSessions();
     }
@@ -158,6 +168,7 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
   const handleKillSession = async (sessionName: string) => {
     if (!effectiveServerId) return;
     setConfirmKillName(null);
+    setConfirmKillAll(false);
     setDeletingName(sessionName);
     setError(null);
     try {
@@ -169,6 +180,24 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
       setError(formatErrorMessage(err) || "终止会话失败");
     } finally {
       setDeletingName(null);
+    }
+  };
+
+  const handleKillAllSessions = async () => {
+    if (!effectiveServerId) return;
+    setConfirmKillAll(false);
+    setConfirmKillName(null);
+    setIsClearingAll(true);
+    setError(null);
+    try {
+      await killAllTmuxSessions(effectiveServerId);
+      // 同步清理当前服务器所有已终止的 TMUX 终端标签
+      closeAllTmuxTerminals(effectiveServerId);
+      await fetchSessions();
+    } catch (err: any) {
+      setError(formatErrorMessage(err) || "清除所有会话失败");
+    } finally {
+      setIsClearingAll(false);
     }
   };
 
@@ -333,14 +362,58 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
 
           {/* Sessions List */}
           <div>
-            <div className="flex items-center justify-between text-xs text-gray-400 mb-2">
-              <span className="font-medium">
-                服务器活跃会话 ({sessions.length})
-              </span>
-              {loading && (
-                <span className="text-[11px] text-amber-400 animate-pulse">
-                  正在同步...
+            <div className="flex items-center justify-between text-xs text-gray-400 mb-2 gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="font-medium truncate">
+                  服务器活跃会话 ({sessions.length})
                 </span>
+                {loading && (
+                  <span className="text-[11px] text-amber-400 animate-pulse flex-shrink-0">
+                    正在同步...
+                  </span>
+                )}
+              </div>
+
+              {installed && sessions.length > 0 && (
+                confirmKillAll ? (
+                  <div className="flex items-center gap-1.5 bg-rose-950/60 border border-rose-500/50 rounded px-2 py-0.5 text-[11px] flex-shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleKillAllSessions}
+                      disabled={isClearingAll}
+                      className="text-rose-300 hover:text-white font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      确认清除全部 {sessions.length} 个?
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmKillAll(false)}
+                      disabled={isClearingAll}
+                      className="text-gray-400 hover:text-white cursor-pointer disabled:opacity-50"
+                      title="取消"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmKillName(null);
+                      setConfirmKillAll(true);
+                    }}
+                    disabled={loading || isClearingAll || deletingName !== null}
+                    title="一键清除当前服务器上所有 TMUX 会话"
+                    className="flex items-center gap-1 px-2 py-0.5 rounded border border-red-900/60 bg-red-950/30 hover:bg-red-950/70 text-red-300 hover:text-red-200 text-[11px] transition-colors disabled:opacity-50 cursor-pointer flex-shrink-0"
+                  >
+                    {isClearingAll ? (
+                      <RefreshCw className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Trash2 className="w-3 h-3" />
+                    )}
+                    <span>{isClearingAll ? "清除中..." : "全部清除"}</span>
+                  </button>
+                )
               )}
             </div>
 
@@ -387,8 +460,9 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
                       <button
                         type="button"
                         onClick={() => handleEnterSession(s.name)}
+                        disabled={isClearingAll}
                         title="新建独立终端并进入该 TMUX 会话"
-                        className="px-3 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-black font-semibold text-xs transition-all active:scale-95 flex items-center gap-1.5 shadow-xs cursor-pointer"
+                        className="px-3 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-black font-semibold text-xs transition-all active:scale-95 flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
                       >
                         <Play className="w-3.5 h-3.5 fill-black" />
                         <span>进入</span>
@@ -399,8 +473,8 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
                           <button
                             type="button"
                             onClick={() => handleKillSession(s.name)}
-                            disabled={deletingName === s.name}
-                            className="text-rose-300 hover:text-white font-semibold cursor-pointer"
+                            disabled={deletingName === s.name || isClearingAll}
+                            className="text-rose-300 hover:text-white font-semibold cursor-pointer disabled:opacity-50"
                           >
                             确认终止?
                           </button>
@@ -416,8 +490,11 @@ export const TmuxManagerModal: React.FC<TmuxManagerModalProps> = ({
                       ) : (
                         <button
                           type="button"
-                          onClick={() => setConfirmKillName(s.name)}
-                          disabled={deletingName === s.name}
+                          onClick={() => {
+                            setConfirmKillAll(false);
+                            setConfirmKillName(s.name);
+                          }}
+                          disabled={deletingName === s.name || isClearingAll}
                           title="销毁该会话"
                           className="p-1.5 rounded hover:bg-red-950/50 text-gray-500 hover:text-red-400 transition-colors disabled:opacity-50 cursor-pointer"
                         >

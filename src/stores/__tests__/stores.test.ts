@@ -18,6 +18,7 @@ import {
   useGitStore,
 } from "../gitStore";
 import { useLayoutStore } from "../layoutStore";
+import { useTerminalStore } from "../terminalStore";
 import { getVisibleTreePaths } from "../../components/Sidebar/ProjectExplorer/ProjectExplorer";
 
 const { customInvokeOverride } = vi.hoisted(() => ({
@@ -690,5 +691,75 @@ describe("windowActivityStore & adaptive serverOverviewStore polling", () => {
       useServerOverviewStore.setState({ fetchOverview: originalFetch });
       vi.useRealTimers();
     }
+  });
+});
+
+describe("terminalStore closeAllTmuxTerminals", () => {
+  beforeEach(() => {
+    customInvokeOverride.fn = null;
+    useTerminalStore.setState({
+      sessions: [],
+      activeSessionId: null,
+      splitSessionId: null,
+    });
+  });
+
+  it("closes only tmux terminals for the target server and clears active/split references", async () => {
+    const closedBackendIds: string[] = [];
+    customInvokeOverride.fn = async (cmd, args) => {
+      if (cmd === "terminal_close") {
+        closedBackendIds.push(String(args?.sessionId));
+        return undefined;
+      }
+      throw new Error(`Unexpected cmd: ${cmd}`);
+    };
+
+    useTerminalStore.setState({
+      sessions: [
+        {
+          id: "t-srv1-normal",
+          title: "Terminal 1",
+          serverId: "srv-1",
+          status: "connected",
+          backendSessionId: "b-normal-1",
+        },
+        {
+          id: "t-srv1-tmux-a",
+          title: "dev (tmux) [srv-1]",
+          serverId: "srv-1",
+          status: "connected",
+          backendSessionId: "b-tmux-a",
+          tmuxSessionName: "dev",
+        },
+        {
+          id: "t-srv1-tmux-b",
+          title: "build (tmux) [srv-1]",
+          serverId: "srv-1",
+          status: "disconnected",
+          backendSessionId: "b-tmux-b",
+        },
+        {
+          id: "t-srv2-tmux",
+          title: "train (tmux) [srv-2]",
+          serverId: "srv-2",
+          status: "connected",
+          backendSessionId: "b-tmux-2",
+          tmuxSessionName: "train",
+        },
+      ],
+      activeSessionId: "t-srv1-tmux-a",
+      splitSessionId: "t-srv1-tmux-b",
+    });
+
+    useTerminalStore.getState().closeAllTmuxTerminals("srv-1");
+    await Promise.resolve();
+
+    const state = useTerminalStore.getState();
+    expect(state.sessions.map((s) => s.id)).toEqual(["t-srv1-normal", "t-srv2-tmux"]);
+    expect(state.activeSessionId).toBe("t-srv2-tmux");
+    expect(state.splitSessionId).toBeNull();
+    expect(closedBackendIds.sort()).toEqual(["b-tmux-a", "b-tmux-b"]);
+
+    customInvokeOverride.fn = null;
   });
 });

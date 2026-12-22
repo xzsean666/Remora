@@ -207,6 +207,7 @@ pub fn run() {
             commands::storage::import_quick_snippets,
             commands::terminal::tmux_list_sessions,
             commands::terminal::tmux_kill_session,
+            commands::terminal::tmux_kill_all_sessions,
             commands::terminal::tmux_new_session,
             commands::git::git_get_status,
             commands::git::git_checkout,

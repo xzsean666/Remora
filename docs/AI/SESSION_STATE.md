@@ -5,48 +5,45 @@
 ---
 
 ## 1. 当前目标与任务
-- **当前 Goal**: 全面优化 Open PRs 评审工作台交互与审查质量闭环
-- **当前 Task**: **TASK-095 — PR 复核增强：拉取 PR 讨论评论并在 AI 审查时注入历史评审/行内回复/评论以判定继续 Block 或 Approve** [DONE]
+- **当前 Goal**: 在服务器 TMUX 会话管理器中提供一键清除全部会话能力
+- **当前 Task**: **TASK-096 — TMUX 会话管理器支持一键清除全部会话** [DONE]
 - **当前状态**: DONE（`cargo test`、`pnpm test`、`pnpm exec tsc --noEmit` 与 `pnpm build` 全部通过）
 
 ---
 
 ## 2. 本次会话完成内容
 
-1. **后端拉取 PR 主讨论区评论 (`src-tauri/src/commands/git_pr.rs`)**:
-   - 新增 `GitPrCommentItem` / `RawGhIssueComment`，并在 `GitPrDetailResult` 新增 `comments` 字段。
-   - 在 `build_get_pr_detail_cmd` 的主 `gh pr view --json` 与第一级 fallback 中加入 `comments`（保留最简 fallback 兼容老版本 `gh`）。
-   - 在 `parse_get_pr_detail_output_with_marker` 解析 `comments`（过滤空白正文，缺失作者回退 `"unknown"`），并补充单测验证。
-2. **前端类型与 AI 复核上下文注入 (`src/utils/tauriBridge.ts`, `src/services/aiPrService.ts`)**:
-   - 在 `tauriBridge.ts` 同步增加 `GitPrCommentItem`、`GitPrDetailResult.comments` 及 Web 预览 mock 数据。
-   - 在 `aiPrService.ts` 新增 `countReviewDiscussionItems` 与 `formatReviewDiscussionContext`，汇总历史 `reviews`、`review_threads`（含作者回复）及 `comments`，按预算优先保留未解决讨论和最新评论，支持 `deepAudit` 按批次文件过滤并保留其他文件讨论省略提示。
-   - 升级 `buildReviewSystemPrompt` 与 `generatePrReview`（支持 `includeDiscussions`，默认 `true`），要求 AI 将外部评论作为待核验技术论据（防提示注入），逐项对照当前 Diff 判断对方解释是否成立，并输出 `### 历史阻断项与回复复核` 小节明确继续 `BLOCK` 或解除为 `PASS`/`WARN`。
-3. **UI 展示与复核开关 (`src/components/Sidebar/Git/PrReviewTab.tsx`)**:
-   - 新增可折叠的 `PR 讨论评论` 卡片（默认展开、使用 `DOMPurify` 安全渲染 Markdown）。
-   - 移除 `已有评审` 正文的 `line-clamp-2` 截断，改为完整换行展示。
-   - 在 AI 审查工具栏新增默认勾选的 `参考评论复核 (N)` 开关。
-4. **测试补充 (`src/services/__tests__/aiPrService.test.ts`, `src-tauri/src/commands/git_pr.rs`)**:
-   - 补充 Rust `comments` 解析与空评论过滤断言。
-   - 补充 `countReviewDiscussionItems`、`formatReviewDiscussionContext` 过滤提示、以及 `generatePrReview` 注入/关闭讨论上下文与反提示注入规则单测。
+1. **后端一键清除 TMUX 会话命令 (`src-tauri/src/commands/terminal.rs`, `src-tauri/src/lib.rs`)**:
+   - 新增 `build_tmux_kill_all_cmd()`（返回幂等命令 `tmux kill-server 2>/dev/null || true`）及 `tmux_kill_all_sessions` Tauri 命令并在 `lib.rs` 注册。
+   - 补充 Rust 单元测试 `tmux_kill_all_cmd_is_idempotent`。
+2. **前端桥接与终端状态清理 (`src/utils/tauriBridge.ts`, `src/stores/terminalStore.ts`)**:
+   - 在 `tauriBridge.ts` 新增 `killAllTmuxSessions(serverId)` 封装。
+   - 在 `terminalStore.ts` 新增 `closeAllTmuxTerminals(serverId)`，仅关闭目标服务器的 TMUX 终端标签页与对应后端 PTY（保留普通终端和其他服务器终端），并更新 `activeSessionId` 与 `splitSessionId`。
+3. **TMUX 管理器 UI 与二次确认 (`src/components/Terminal/TmuxManagerModal.tsx`)**:
+   - 在「服务器活跃会话 (N)」标题栏右侧新增 `全部清除` 按钮（仅在已安装 TMUX 且 `sessions.length > 0` 时展示）。
+   - 点击后切换为内联二次确认（`确认清除全部 N 个?` + 取消），与单会话删除确认互斥；执行期间禁用冲突操作并在完成后刷新会话列表。
+4. **前端单元测试 (`src/stores/__tests__/stores.test.ts`)**:
+   - 新增 `terminalStore.closeAllTmuxTerminals` 测试用例，验证跨服务器隔离、普通终端保留、`terminal_close` 调用以及 `activeSessionId` / `splitSessionId` 清理。
 
 ---
 
 ## 3. 修改与创建的文件
 - **创建文件**:
-  - `docs/AI/tasks/TASK-095.md`
+  - `docs/AI/tasks/TASK-096.md`
 - **修改文件**:
-  - `src-tauri/src/commands/git_pr.rs`
+  - `src-tauri/src/commands/terminal.rs`
+  - `src-tauri/src/lib.rs`
   - `src/utils/tauriBridge.ts`
-  - `src/services/aiPrService.ts`
-  - `src/components/Sidebar/Git/PrReviewTab.tsx`
-  - `src/services/__tests__/aiPrService.test.ts`
+  - `src/stores/terminalStore.ts`
+  - `src/components/Terminal/TmuxManagerModal.tsx`
+  - `src/stores/__tests__/stores.test.ts`
   - `docs/AI/TASK_INDEX.md`
   - `docs/AI/SESSION_STATE.md`
 
 ---
 
 ## 4. 已运行的验证命令及结果
-- `cargo test --manifest-path src-tauri/Cargo.toml`: 通过（91 个单元测试 + 1 个 E2E 集成测试全部通过）。
-- `pnpm test`: 通过（5 个测试文件，48 个测试用例全部通过）。
+- `cargo test --manifest-path src-tauri/Cargo.toml`: 通过（92 个单元测试 + 1 个 E2E 集成测试全部通过）。
+- `pnpm test`: 通过（5 个测试文件，49 个测试用例全部通过）。
 - `pnpm exec tsc --noEmit`: 通过（退出码 0）。
 - `pnpm build`: 通过（`vite build` 生产构建成功，退出码 0）。

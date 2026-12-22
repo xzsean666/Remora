@@ -42,6 +42,7 @@ interface TerminalState {
     remoteProxy?: string;
   }) => string;
   closeTmuxTerminals: (serverId: string, sessionName: string) => void;
+  closeAllTmuxTerminals: (serverId: string) => void;
   clearAllSessions: () => void;
   resetForProject: (serverId: string, projectPath: string, serverName?: string, remoteProxy?: string) => Promise<void>;
   sendDataToActiveTerminal: (data: string | number[]) => Promise<void>;
@@ -165,6 +166,41 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     }
 
     set({ sessions: remaining, activeSessionId: newActiveId });
+  },
+
+  closeAllTmuxTerminals: (serverId) => {
+    const { sessions, activeSessionId, splitSessionId } = get();
+    const toRemove = sessions.filter(
+      (s) =>
+        s.serverId === serverId &&
+        (Boolean(s.tmuxSessionName) ||
+          /\(tmux\)/i.test(s.title) ||
+          /tmux:\s*\S+/i.test(s.title))
+    );
+    if (toRemove.length === 0) return;
+
+    for (const old of toRemove) {
+      if (old.backendSessionId) {
+        safeInvoke("terminal_close", { sessionId: old.backendSessionId }).catch(() => {});
+      }
+    }
+
+    const removedIds = new Set(toRemove.map((r) => r.id));
+    const remaining = sessions.filter((s) => !removedIds.has(s.id));
+    const newActiveId =
+      activeSessionId && removedIds.has(activeSessionId)
+        ? remaining.length > 0
+          ? remaining[remaining.length - 1].id
+          : null
+        : activeSessionId;
+    const newSplitId =
+      splitSessionId && removedIds.has(splitSessionId) ? null : splitSessionId;
+
+    set({
+      sessions: remaining,
+      activeSessionId: newActiveId,
+      splitSessionId: newSplitId,
+    });
   },
 
   removeSession: (id) => {

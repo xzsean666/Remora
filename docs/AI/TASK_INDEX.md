@@ -104,20 +104,23 @@
 | **TASK-093** | 桌面端低功耗与 Linux WebKitGTK 待机/多窗口 CPU 占用深度优化（移除常驻脉冲动画、最小化/失焦感知暂停、按需光标闪烁与自适应轮询） | TASK-056, TASK-085, TASK-092 | **DONE** | `docs/AI/tasks/TASK-093.md` |
 | **TASK-094** | Open PRs 评审工作台全面增强（已 Approve 状态锁、底部 Merge、结构化详尽评语、加强审计与行内评论/Resolve） | TASK-092 | **DONE** | `docs/AI/tasks/TASK-094.md` |
 | **TASK-095** | PR 复核增强：拉取 PR 讨论评论并在 AI 审查时注入历史评审/行内回复/评论以判定继续 Block 或 Approve | TASK-094 | **DONE** | `docs/AI/tasks/TASK-095.md` |
+| **TASK-096** | TMUX 会话管理器支持一键清除全部会话 | TASK-033, TASK-075 | **DONE** | `docs/AI/tasks/TASK-096.md` |
 
 ---
 
 ## 2. 任务状态统计
 
-- **已完成 (DONE)**: 95
+- **已完成 (DONE)**: 96
 - **进行中 (IN_PROGRESS)**: 0
 - **待处理 (TODO)**: 0
 - **阻塞中 (BLOCKED)**: 0
-- **总任务数**: 95
+- **总任务数**: 96
 
 ---
 
 ## 3. 项目执行总结
+
+- **TASK-096** 圆满完成：TMUX 会话管理器支持一键清除全部会话。核心落地：1) Rust 后端 (`src-tauri/src/commands/terminal.rs`, `src-tauri/src/lib.rs`) 新增 `tmux_kill_all_sessions` 命令（执行幂等 `tmux kill-server 2>/dev/null || true`）并完成注册与单测；2) `tauriBridge.ts` 新增 `killAllTmuxSessions(serverId)`，`terminalStore.ts` 新增 `closeAllTmuxTerminals(serverId)` 仅清理目标服务器 TMUX 终端标签页（保留普通终端和其他服务器终端）并修正 `activeSessionId` / `splitSessionId`；3) `TmuxManagerModal.tsx` 在「服务器活跃会话 (N)」标题栏右侧新增 `全部清除` 按钮与内联二次确认（与单会话确认互斥，执行中禁用冲突操作）；4) `cargo test`（92 单元 + 1 E2E）、`pnpm test`（5 文件 49 用例）、`pnpm exec tsc --noEmit` 与 `pnpm build` 全部通过。
 
 - **TASK-095** 圆满完成：PR 复核增强——读取对方评论与历史评审以判断是否继续 Block 或 Approve。核心落地：1) Rust 后端 (`src-tauri/src/commands/git_pr.rs`) 在 `gh_get_pr_detail` 新增 `GitPrCommentItem` 与 `comments` 字段拉取（保留老版本 `gh` 兼容回退）；2) `aiPrService.ts` 新增 `countReviewDiscussionItems` 与 `formatReviewDiscussionContext`，在单轮与 `deepAudit` 分批/汇总阶段默认注入历史 `reviews`、`review_threads`（含作者回复）及 `comments`，并在提示词中加入防提示注入约束与 `### 历史阻断项与回复复核` 判断规范；3) `PrReviewTab.tsx` 新增 `PR 讨论评论` 卡片（Markdown 安全渲染）、展开 `已有评审` 正文，并增加默认开启的 `参考评论复核 (N)` 开关；4) `cargo test`（91 单元 + 1 E2E）、`pnpm test`（5 文件 48 用例）、`pnpm exec tsc --noEmit` 与 `pnpm build` 全部通过。
 
