@@ -51,6 +51,7 @@ import {
   GitOpenPrSummary,
   GitPrInlineCommentInput,
   GitPrMergeResult,
+  GitPrReviewItem,
   GitPrReviewThread,
   PrMergeMethod,
   PrReviewEvent,
@@ -314,12 +315,77 @@ function renderCiBadge(ciStatus: string) {
   return null;
 }
 
+export interface PrApprovalSummary {
+  approvedBy: string[];
+  changesRequestedBy: string[];
+  hasOtherApproval: boolean;
+}
+
+/**
+ * Summarizes each non-author reviewer's latest strong review state
+ * (`APPROVED` / `CHANGES_REQUESTED` / `DISMISSED`), ignoring follow-up comments.
+ */
+export function summarizePrApprovals(
+  reviews: GitPrReviewItem[],
+  authorLogin: string,
+  reviewDecision: string
+): PrApprovalSummary {
+  const normalizedAuthor = (authorLogin || "").trim().toLowerCase();
+  const ordered = (reviews || [])
+    .map((r, idx) => ({ r, idx, ts: Date.parse(r.submitted_at || "") }))
+    .sort((a, b) => {
+      const aValid = !Number.isNaN(a.ts);
+      const bValid = !Number.isNaN(b.ts);
+      if (aValid && bValid && a.ts !== b.ts) return a.ts - b.ts;
+      return a.idx - b.idx;
+    });
+
+  const latestStrongByLogin = new Map<string, { login: string; state: string }>();
+  for (const { r } of ordered) {
+    const login = (r.author_login || "").trim();
+    if (!login) continue;
+    const key = login.toLowerCase();
+    if (normalizedAuthor && key === normalizedAuthor) continue;
+    const state = (r.state || "").trim().toUpperCase();
+    if (state === "APPROVED" || state === "CHANGES_REQUESTED" || state === "DISMISSED") {
+      latestStrongByLogin.set(key, { login, state });
+    }
+  }
+
+  const approvedBy: string[] = [];
+  const changesRequestedBy: string[] = [];
+  for (const entry of latestStrongByLogin.values()) {
+    if (entry.state === "APPROVED") {
+      approvedBy.push(entry.login);
+    } else if (entry.state === "CHANGES_REQUESTED") {
+      changesRequestedBy.push(entry.login);
+    }
+  }
+
+  const decisionUpper = (reviewDecision || "").trim().toUpperCase();
+  const hasOtherApproval = decisionUpper === "APPROVED" || approvedBy.length > 0;
+
+  return {
+    approvedBy,
+    changesRequestedBy,
+    hasOtherApproval,
+  };
+}
+
 function renderViewerBadge(pr: GitOpenPrSummary, isMine: boolean) {
   if (isMine) {
     return (
-      <span className="px-1.5 py-0.2 rounded bg-[#252528] border border-vscode-border/70 text-vscode-textMuted text-[10px]">
-        我的 PR
-      </span>
+      <>
+        <span className="px-1.5 py-0.2 rounded bg-[#252528] border border-vscode-border/70 text-vscode-textMuted text-[10px]">
+          我的 PR
+        </span>
+        {pr.review_decision === "APPROVED" && (
+          <span className="px-1.5 py-0.2 rounded bg-emerald-950/70 border border-emerald-700/60 text-emerald-300 text-[10px] inline-flex items-center gap-0.5">
+            <Check className="w-2.5 h-2.5" />
+            <span>已获 Approve</span>
+          </span>
+        )}
+      </>
     );
   }
   if (pr.viewer_review_state === "APPROVED") {
@@ -613,6 +679,21 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
       (approvedPrNumber === activeDetail.summary.number ||
         activeDetail.summary.viewer_review_state === "APPROVED")
   );
+
+  const approvalSummary = useMemo(
+    () =>
+      activeDetail
+        ? summarizePrApprovals(
+            activeDetail.reviews || [],
+            activeDetail.summary.author_login,
+            activeDetail.summary.review_decision
+          )
+        : { approvedBy: [], changesRequestedBy: [], hasOtherApproval: false },
+    [activeDetail]
+  );
+
+  const isSelfPrApprovedByOthers = isSelfPr && approvalSummary.hasOtherApproval;
+  const canShowMergeControls = isAlreadyApprovedByViewer || isSelfPrApprovedByOthers;
 
   const canSubmitReview = Boolean(
     serverId &&
@@ -1091,7 +1172,7 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
               {/* Post-Approve & Merge Card */}
               {(mergeResult?.pr_number === activeDetail.summary.number ||
                 lastReviewFeedback?.prNumber === activeDetail.summary.number ||
-                isAlreadyApprovedByViewer) && (
+                canShowMergeControls) && (
                 <div
                   className={`p-3 rounded-lg border space-y-2.5 ${
                     mergeResult?.pr_number === activeDetail.summary.number
@@ -1127,7 +1208,7 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
                     </div>
                   ) : (
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
                         <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
                         <div className="text-xs font-semibold">
                           {lastReviewFeedback?.prNumber === activeDetail.summary.number
@@ -1136,11 +1217,29 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
                               : lastReviewFeedback.event === "request_changes"
                               ? `已提交 Request Changes (PR #${activeDetail.summary.number})`
                               : `已发表评审评论 (PR #${activeDetail.summary.number})`
-                            : `你已 Approve PR #${activeDetail.summary.number}`}
+                            : isAlreadyApprovedByViewer
+                            ? `你已 Approve PR #${activeDetail.summary.number}`
+                            : `PR #${activeDetail.summary.number} 已获 ${
+                                approvalSummary.approvedBy.length > 0
+                                  ? approvalSummary.approvedBy.join("、")
+                                  : "评审"
+                              } Approve`}
                         </div>
+                        {isSelfPrApprovedByOthers &&
+                          approvalSummary.changesRequestedBy.length > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-700/60 text-amber-200 text-[10px]">
+                              {approvalSummary.changesRequestedBy.join("、")} 仍请求修改
+                            </span>
+                          )}
+                        {isSelfPrApprovedByOthers &&
+                          activeDetail.summary.review_decision === "REVIEW_REQUIRED" && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-700/60 text-amber-200 text-[10px]">
+                              仓库可能仍需更多 Approve
+                            </span>
+                          )}
                       </div>
 
-                      {isAlreadyApprovedByViewer && renderMergeControls(false)}
+                      {canShowMergeControls && renderMergeControls(false)}
                     </div>
                   )}
                 </div>
@@ -2192,7 +2291,13 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
             <div className="px-4 py-2.5 bg-[#252526] border-t border-vscode-border flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
               <div className="text-[11px] text-vscode-textMuted truncate">
                 {isSelfPr
-                  ? "当前账号为 PR 作者，仅可发表 Comment"
+                  ? isSelfPrApprovedByOthers
+                    ? `PR #${activeDetail.summary.number} 已获 ${
+                        approvalSummary.approvedBy.length > 0
+                          ? approvalSummary.approvedBy.join("、")
+                          : "评审"
+                      } Approve，可直接合并`
+                    : "当前账号为 PR 作者，仅可发表 Comment"
                   : isAlreadyApprovedByViewer
                   ? `你已 Approve PR #${activeDetail.summary.number}`
                   : approveLockedByRisk
@@ -2294,8 +2399,8 @@ export const PrReviewTab: React.FC<PrReviewTabProps> = ({
                   </span>
                 </button>
 
-                {/* Bottom Merge Controls when already approved (or merged) */}
-                {(isAlreadyApprovedByViewer ||
+                {/* Bottom Merge Controls when viewer approved, author's PR is approved by others, or merged */}
+                {(canShowMergeControls ||
                   mergeResult?.pr_number === activeDetail.summary.number) && (
                   <div className="pl-2 ml-0.5 border-l border-vscode-border/70">
                     {renderMergeControls(true)}

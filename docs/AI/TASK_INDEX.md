@@ -105,20 +105,23 @@
 | **TASK-094** | Open PRs 评审工作台全面增强（已 Approve 状态锁、底部 Merge、结构化详尽评语、加强审计与行内评论/Resolve） | TASK-092 | **DONE** | `docs/AI/tasks/TASK-094.md` |
 | **TASK-095** | PR 复核增强：拉取 PR 讨论评论并在 AI 审查时注入历史评审/行内回复/评论以判定继续 Block 或 Approve | TASK-094 | **DONE** | `docs/AI/tasks/TASK-095.md` |
 | **TASK-096** | TMUX 会话管理器支持一键清除全部会话 | TASK-033, TASK-075 | **DONE** | `docs/AI/tasks/TASK-096.md` |
+| **TASK-097** | 自己发起的 PR 在他人 Approve 后展示 Merge 按钮（无轮询，手动刷新生效） | TASK-095 | **DONE** | `docs/AI/tasks/TASK-097.md` |
 
 ---
 
 ## 2. 任务状态统计
 
-- **已完成 (DONE)**: 96
+- **已完成 (DONE)**: 97
 - **进行中 (IN_PROGRESS)**: 0
 - **待处理 (TODO)**: 0
 - **阻塞中 (BLOCKED)**: 0
-- **总任务数**: 96
+- **总任务数**: 97
 
 ---
 
 ## 3. 项目执行总结
+
+- **TASK-097** 圆满完成：自己发起的 PR 在他人 Approve 后展示 Merge 按钮。核心落地：1) 在 `PrReviewTab.tsx` 新增并导出 `summarizePrApprovals`，按时间取每位非作者评审人的最新强状态（`APPROVED` / `CHANGES_REQUESTED` / `DISMISSED`），兼容无分支保护仓库 `review_decision` 为空的场景；2) 当 `isSelfPr && approvalSummary.hasOtherApproval` 时，顶部状态卡片与底部操作栏同步展示 Merge 控件与 Approver 名单，并对仍存在的 `CHANGES_REQUESTED` / `REVIEW_REQUIRED` 附加提示标签，左侧列表在 `isMine && pr.review_decision === "APPROVED"` 时展示 `已获 Approve` 徽标；3) 沿用现有手动刷新机制，无任何持续轮询；4) 新增 `prApproval.test.ts` 单测，`pnpm test`（6 文件 53 用例）、`pnpm exec tsc --noEmit` 与 `pnpm build` 全部通过。
 
 - **TASK-096** 圆满完成：TMUX 会话管理器支持一键清除全部会话。核心落地：1) Rust 后端 (`src-tauri/src/commands/terminal.rs`, `src-tauri/src/lib.rs`) 新增 `tmux_kill_all_sessions` 命令（执行幂等 `tmux kill-server 2>/dev/null || true`）并完成注册与单测；2) `tauriBridge.ts` 新增 `killAllTmuxSessions(serverId)`，`terminalStore.ts` 新增 `closeAllTmuxTerminals(serverId)` 仅清理目标服务器 TMUX 终端标签页（保留普通终端和其他服务器终端）并修正 `activeSessionId` / `splitSessionId`；3) `TmuxManagerModal.tsx` 在「服务器活跃会话 (N)」标题栏右侧新增 `全部清除` 按钮与内联二次确认（与单会话确认互斥，执行中禁用冲突操作）；4) `cargo test`（92 单元 + 1 E2E）、`pnpm test`（5 文件 49 用例）、`pnpm exec tsc --noEmit` 与 `pnpm build` 全部通过。
 

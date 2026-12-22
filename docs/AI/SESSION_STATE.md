@@ -5,45 +5,36 @@
 ---
 
 ## 1. 当前目标与任务
-- **当前 Goal**: 在服务器 TMUX 会话管理器中提供一键清除全部会话能力
-- **当前 Task**: **TASK-096 — TMUX 会话管理器支持一键清除全部会话** [DONE]
-- **当前状态**: DONE（`cargo test`、`pnpm test`、`pnpm exec tsc --noEmit` 与 `pnpm build` 全部通过）
+- **当前 Goal**: 全面优化 Open PRs 评审工作台交互与审查质量闭环
+- **当前 Task**: **TASK-097 — 自己发起的 PR 在他人 Approve 后展示 Merge 按钮（无轮询，手动刷新生效）** [DONE]
+- **当前状态**: DONE（`pnpm test`、`pnpm exec tsc --noEmit` 与 `pnpm build` 全部通过）
 
 ---
 
 ## 2. 本次会话完成内容
 
-1. **后端一键清除 TMUX 会话命令 (`src-tauri/src/commands/terminal.rs`, `src-tauri/src/lib.rs`)**:
-   - 新增 `build_tmux_kill_all_cmd()`（返回幂等命令 `tmux kill-server 2>/dev/null || true`）及 `tmux_kill_all_sessions` Tauri 命令并在 `lib.rs` 注册。
-   - 补充 Rust 单元测试 `tmux_kill_all_cmd_is_idempotent`。
-2. **前端桥接与终端状态清理 (`src/utils/tauriBridge.ts`, `src/stores/terminalStore.ts`)**:
-   - 在 `tauriBridge.ts` 新增 `killAllTmuxSessions(serverId)` 封装。
-   - 在 `terminalStore.ts` 新增 `closeAllTmuxTerminals(serverId)`，仅关闭目标服务器的 TMUX 终端标签页与对应后端 PTY（保留普通终端和其他服务器终端），并更新 `activeSessionId` 与 `splitSessionId`。
-3. **TMUX 管理器 UI 与二次确认 (`src/components/Terminal/TmuxManagerModal.tsx`)**:
-   - 在「服务器活跃会话 (N)」标题栏右侧新增 `全部清除` 按钮（仅在已安装 TMUX 且 `sessions.length > 0` 时展示）。
-   - 点击后切换为内联二次确认（`确认清除全部 N 个?` + 取消），与单会话删除确认互斥；执行期间禁用冲突操作并在完成后刷新会话列表。
-4. **前端单元测试 (`src/stores/__tests__/stores.test.ts`)**:
-   - 新增 `terminalStore.closeAllTmuxTerminals` 测试用例，验证跨服务器隔离、普通终端保留、`terminal_close` 调用以及 `activeSessionId` / `splitSessionId` 清理。
+1. **作者视角已获 Approve 时展示 Merge 控件 (`src/components/Sidebar/Git/PrReviewTab.tsx`)**:
+   - 新增并导出 `summarizePrApprovals(reviews, authorLogin, reviewDecision)`，按时间戳排序提取每位非作者评审人的最新强状态（`APPROVED` / `CHANGES_REQUESTED` / `DISMISSED`），忽略后续 `COMMENTED`；即使仓库未启用分支保护导致 `review_decision` 为空，也能准确识别他人已 Approve。
+   - 当 `isSelfPr && approvalSummary.hasOtherApproval` 时，顶部状态卡片与底部操作栏同步展示 Merge 控件（合并策略、删源分支、`Merge PR #N`）并显示 Approver 名单；若仍有其他评审人 `CHANGES_REQUESTED` 或 `review_decision === "REVIEW_REQUIRED"`，附带醒目提示标签。
+   - 左侧 PR 列表在 `isMine && pr.review_decision === "APPROVED"` 时补充展示 `已获 Approve` 徽标。
+   - 复用弹窗顶部现有手动「刷新」按钮，未增加任何定时轮询。
+2. **单元测试补充 (`src/components/Sidebar/Git/__tests__/prApproval.test.ts`)**:
+   - 覆盖无分支保护空 `review_decision`、后续 `COMMENTED` 不覆盖 `APPROVED`、`CHANGES_REQUESTED`/`DISMISSED` 撤销、忽略作者自身、乱序时间戳排序与混合状态、空 `reviews` 回退 `reviewDecision === "APPROVED"` 等场景。
 
 ---
 
 ## 3. 修改与创建的文件
 - **创建文件**:
-  - `docs/AI/tasks/TASK-096.md`
+  - `src/components/Sidebar/Git/__tests__/prApproval.test.ts`
+  - `docs/AI/tasks/TASK-097.md`
 - **修改文件**:
-  - `src-tauri/src/commands/terminal.rs`
-  - `src-tauri/src/lib.rs`
-  - `src/utils/tauriBridge.ts`
-  - `src/stores/terminalStore.ts`
-  - `src/components/Terminal/TmuxManagerModal.tsx`
-  - `src/stores/__tests__/stores.test.ts`
+  - `src/components/Sidebar/Git/PrReviewTab.tsx`
   - `docs/AI/TASK_INDEX.md`
   - `docs/AI/SESSION_STATE.md`
 
 ---
 
 ## 4. 已运行的验证命令及结果
-- `cargo test --manifest-path src-tauri/Cargo.toml`: 通过（92 个单元测试 + 1 个 E2E 集成测试全部通过）。
-- `pnpm test`: 通过（5 个测试文件，49 个测试用例全部通过）。
+- `pnpm test`: 通过（6 个测试文件，53 个测试用例全部通过）。
 - `pnpm exec tsc --noEmit`: 通过（退出码 0）。
 - `pnpm build`: 通过（`vite build` 生产构建成功，退出码 0）。
